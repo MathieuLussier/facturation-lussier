@@ -1,5 +1,7 @@
 # Report d'échéance après un paiement partiel
 
+> Hors de la première passe. Les règles ci-dessous concernent les reports ultérieurs après paiement partiel, pas l'échéance initiale. Pour celle-ci, appliquer les jours calendaires sans décalage, selon le [workflow de facturation](workflow.md).
+
 ## Décision métier confirmée
 
 Lorsqu'un client effectue un paiement partiel, Transport Lussier et Fils lui accorde un nouveau délai pour régler le solde restant.

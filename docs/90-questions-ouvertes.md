@@ -195,7 +195,9 @@ Confirmé :
 
 - Quelles valeurs exactes offrir dans le sélecteur?
 - Comment confirmer la date d'envoi d'une facture expédiée hors de l'application?
-- Comment traiter les jours non ouvrables et les renvois, sans reprendre automatiquement les règles d'un report?
+- Comment traiter les renvois d'une facture déjà envoyée?
+
+Décision confirmée : l'échéance initiale tombe exactement après le nombre de jours calendaires prévu, sans décalage pour une fin de semaine, un jour férié ou une fermeture. Le report après paiement partiel est hors de la première passe et ne doit pas servir de règle de calcul pour la facture initiale.
 
 ## Reprise Odoo
 

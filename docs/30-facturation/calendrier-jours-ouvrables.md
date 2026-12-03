@@ -1,5 +1,7 @@
 # Calendrier des jours ouvrables
 
+> Hors de la première passe. Les règles ci-dessous concernent les reports ultérieurs après paiement partiel, pas l'échéance initiale. Pour celle-ci, appliquer les jours calendaires sans décalage, selon le [workflow de facturation](workflow.md).
+
 ## Décision métier confirmée
 
 Le calendrier utilisé pour ajuster les échéances doit être basé par défaut sur les jours fériés applicables au Québec.

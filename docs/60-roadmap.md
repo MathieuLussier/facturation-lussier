@@ -2,7 +2,7 @@
 
 ## Phase 1 — Premier parcours hebdomadaire utilisable
 
-Priorité : terminer un parcours de bout en bout avec un client et des chantiers fictifs, du regroupement hebdomadaire et des justificatifs jusqu’au PDF vérifiable. Valider l’échéance initiale (facture, projet, client, puis 30 jours à compter de l’envoi) et les lignes par date, camion et heures. Réutiliser l’existant. L’envoi peut rester manuel pour ce premier essai et toute vérification d’envoi utilise un transport simulé.
+Priorité : terminer un parcours de bout en bout avec un client et des chantiers fictifs, du regroupement hebdomadaire et des justificatifs jusqu’au PDF vérifiable. Valider l’échéance initiale (facture, projet, client, puis 30 jours calendaires à compter de l’envoi réussi, sans décalage pour un jour non ouvrable) et les lignes par date, camion et heures. Réutiliser l’existant. L’envoi peut rester manuel pour ce premier essai et toute vérification d’envoi utilise un transport simulé.
 
 Après le premier parcours, compléter les fonctionnalités suivantes :
 

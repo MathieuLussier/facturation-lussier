@@ -29,7 +29,7 @@
 - **RM-027** — Le SMS original doit être conservé avec le call.
 - **RM-028** — Le système doit soutenir l'impression d'un dossier physique complet.
 - **RM-029** — Les courriels de facture et de relance sont préparés automatiquement, mais envoyés après validation humaine.
-- **RM-030** — Le délai initial court à l'envoi. Priorité : facture, chantier, entreprise cliente, puis 30 jours. Un choix sur la facture ne modifie que celle-ci.
+- **RM-030** — Le délai initial court à l'envoi. Priorité : facture, chantier, entreprise cliente, puis 30 jours. Ajouter le nombre retenu en jours calendaires à la date d'envoi réussi, sans décalage pour les fins de semaine, les jours fériés ou les fermetures. Un choix sur la facture ne modifie que celle-ci.
 - **RM-031** — Les chauffeurs remettent normalement à la responsable les bons et billets papier de la semaine le vendredi.
 - **RM-032** — La date de remise d'un bon est distincte de la date à laquelle le travail a été exécuté.
 - **RM-033** — Un spécimen de chèque peut être joint à un courriel de facture afin de permettre le dépôt direct.

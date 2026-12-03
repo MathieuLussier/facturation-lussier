@@ -182,6 +182,13 @@ Avec des factures fictives envoyées à la même date :
 
 Un brouillon n'active pas le délai; l'exception n'affecte que sa facture. Les dates manuelles existantes sont préservées lors de la transition.
 
+## SC-ÉCH-02 — Ne pas décaler un jour non ouvrable
+
+- Facture sans réglage particulier, envoyée avec succès le 3 décembre 2026 : un délai de 30 jours donne le samedi 2 janvier 2027, pas le lundi suivant.
+- Facture sans réglage particulier, envoyée avec succès le 25 novembre 2026 : un délai de 30 jours donne le vendredi 25 décembre 2026, même si c'est un jour férié.
+- Une exception de 45 jours sur une facture envoyée le 18 novembre 2026 donne aussi le samedi 2 janvier 2027. Le réglage de l'autre facture ne change pas.
+- Ni la création d'un brouillon ni un échec d'envoi ne déclenche le calcul.
+
 ## SC-IMP-01 — Prévisualiser et réimporter un export fictif
 
 L'aperçu ne modifie rien. Après un import d'essai, les références, dates, montants, statuts et soldes correspondent à la source. Une deuxième importation de la même source ne crée pas de doublons.

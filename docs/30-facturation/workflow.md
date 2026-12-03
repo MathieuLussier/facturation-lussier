@@ -53,7 +53,7 @@ Retenir le premier délai défini : **facture → chantier (projet) → entrepri
 
 Le délai commence à la date d'envoi de la facture, jamais à la création du brouillon. Un échec d'envoi intégré ne déclenche pas le délai. La méthode de confirmation d'un envoi manuel reste à valider. Préserver les échéances manuelles des factures existantes pendant la transition.
 
-Les valeurs offertes dans le sélecteur, les jours non ouvrables et les renvois restent à confirmer pour l'échéance initiale. Ne pas reprendre automatiquement les règles de [report après paiement partiel](report-echeance-apres-paiement-partiel.md).
+L'échéance initiale est la date d'envoi réussi plus le nombre de jours calendaires retenu. Par défaut : 30 jours pile. Aucun décalage si la date tombe un samedi, un dimanche, un jour férié ou une fermeture interne. Un délai configuré change le nombre de jours, pas le calcul. Seuls les choix exacts du sélecteur et le traitement des renvois restent à confirmer. Le [report après paiement partiel](report-echeance-apres-paiement-partiel.md) est un parcours distinct et hors de cette première passe.
 
 ## Finalisation
 
