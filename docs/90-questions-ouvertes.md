@@ -127,7 +127,8 @@ Confirmé :
 
 - Combien de destinataires une facture peut-elle avoir?
 - Les copies conformes sont-elles fréquentes?
-- Le courriel dépend-il du client, du projet ou de la facture?
+- Que faire si aucun modèle n'existe dans la langue choisie?
+- Les scans des bons sont-ils joints séparément ou combinés?
 - Quels documents doivent toujours être joints?
 - Quel texte est utilisé aujourd'hui?
 
@@ -189,3 +190,14 @@ Confirmé :
 - Qui peut consulter les courriels, avis et références Interac?
 - Qui peut gérer le calendrier des jours fériés et des fermetures internes?
 - Quelle durée de conservation est requise pour les documents?
+
+## Échéance initiale
+
+- Quelles valeurs exactes offrir dans le sélecteur?
+- Comment confirmer la date d'envoi d'une facture expédiée hors de l'application?
+- Comment traiter les jours non ouvrables et les renvois, sans reprendre automatiquement les règles d'un report?
+
+## Reprise Odoo
+
+- Quel format d'export et quelle période faut-il reprendre?
+- Les pièces jointes, les paiements et leurs affectations font-ils partie du premier import?

@@ -12,11 +12,11 @@
 - **RM-010** — Les modes de facturation soutenus sont l'heure, le voyage, la tonne, le forfait et une unité exceptionnelle.
 - **RM-011** — La facturation à l'heure représente le scénario principal.
 - **RM-012** — Les heures peuvent être calculées automatiquement à partir du début, de la fin et des pauses, mais doivent rester vérifiables.
-- **RM-013** — Plusieurs bons peuvent être regroupés lorsqu'ils concernent le même profil de facturation, le même projet, une même période et des conditions compatibles.
-- **RM-014** — Des lieux de travail différents produisent généralement des factures séparées.
+- **RM-013** — Les bons du même client, chantier et de la même semaine sont regroupés sur une facture; les lignes distinguent camion, date et heures.
+- **RM-014** — Deux chantiers distincts donnent deux factures, même pour un même client.
 - **RM-015** — Chaque projet peut posséder son propre profil de facturation; sinon, celui du client est utilisé.
 - **RM-016** — Le tarif de base est défini par projet.
-- **RM-017** — Une facture est généralement produite par semaine.
+- **RM-017** — La facturation est hebdomadaire, et non quotidienne.
 - **RM-018** — La surcharge carburant est saisie manuellement en pourcentage au niveau de la facture hebdomadaire.
 - **RM-019** — La surcharge augmente le taux horaire avant multiplication par les heures.
 - **RM-020** — Les taxes sont calculées sur le montant incluant la surcharge.
@@ -29,7 +29,7 @@
 - **RM-027** — Le SMS original doit être conservé avec le call.
 - **RM-028** — Le système doit soutenir l'impression d'un dossier physique complet.
 - **RM-029** — Les courriels de facture et de relance sont préparés automatiquement, mais envoyés après validation humaine.
-- **RM-030** — Les conditions de paiement peuvent varier par client, projet ou facture.
+- **RM-030** — Le délai initial court à l'envoi. Priorité : facture, chantier, entreprise cliente, puis 30 jours. Un choix sur la facture ne modifie que celle-ci.
 - **RM-031** — Les chauffeurs remettent normalement à la responsable les bons et billets papier de la semaine le vendredi.
 - **RM-032** — La date de remise d'un bon est distincte de la date à laquelle le travail a été exécuté.
 - **RM-033** — Un spécimen de chèque peut être joint à un courriel de facture afin de permettre le dépôt direct.

@@ -42,19 +42,11 @@ Chaque affectation doit pouvoir évoluer indépendamment : acceptée, en cours, 
 
 ## SC-004 — Regrouper deux camions sur une facture hebdomadaire
 
-**Étant donné** deux bons vérifiés qui concernent le même profil de facturation, le même projet, le même lieu et la même semaine,
+Deux camions ont des bons signés et numérisés pour un même client et chantier pendant une même semaine. Une seule facture est proposée pour ce chantier, avec les dates et les heures par camion et les bons correspondants.
 
-**quand** la responsable crée la facture,
+## SC-005 — Séparer deux chantiers d'un même client
 
-**alors** l'application propose une seule facture contenant une section ou ligne traçable par camion et par bon.
-
-## SC-005 — Séparer des lieux différents
-
-**Étant donné** deux bons pour le même client, mais pour des lieux de travail différents,
-
-**quand** la responsable prépare la facturation,
-
-**alors** le système propose des factures séparées, sauf décision explicite autorisant leur regroupement.
+Si un des camions travaille aussi sur un second chantier pendant la même semaine, le second chantier a sa propre facture. Aucun bon signé ne passe d'une facture à l'autre.
 
 ## SC-006 — Appliquer une surcharge carburant hebdomadaire
 
@@ -104,13 +96,7 @@ En l'absence de profil de projet, les valeurs du client sont utilisées.
 
 ## SC-010 — Préparer un courriel de facture
 
-**Étant donné** une facture prête à envoyer,
-
-**quand** la responsable clique sur **Préparer le courriel**,
-
-**alors** l'application prépare le destinataire, l'objet, le message et les pièces jointes, sans envoyer le courriel.
-
-L'envoi exige une action explicite et crée une entrée d'historique.
+Sélectionner une langue (français ou anglais) : le premier modèle disponible correspond au chantier, au client ou aux réglages généraux, dans cet ordre. Modifier le sujet ou le message ne change que le courriel courant. Le PDF et les scans du bon chantier sont visibles avant l'envoi. Préparer ne déclenche pas l'envoi. Un échec d'envoi simulé ne marque pas la facture comme envoyée et ne démarre pas le délai.
 
 ## SC-011 — Préparer une relance
 
@@ -182,3 +168,20 @@ Après confirmation, l'application :
 - n'effectue aucune modification automatique uniquement parce qu'un courriel a été reçu.
 
 Le format détaillé des scénarios de paiements partiels ou de dépôts couvrant plusieurs factures demeure à compléter pendant la découverte.
+
+## SC-ÉCH-01 — Résoudre l'échéance initiale
+
+Avec des factures fictives envoyées à la même date :
+
+| Facture | Chantier | Client | Délai attendu |
+| --- | --- | --- | --- |
+| 45 jours | 15 jours | 60 jours | 45 jours |
+| Hérité | 15 jours | 60 jours | 15 jours |
+| Hérité | Aucun | 60 jours | 60 jours |
+| Hérité | Aucun | Aucun | 30 jours |
+
+Un brouillon n'active pas le délai; l'exception n'affecte que sa facture. Les dates manuelles existantes sont préservées lors de la transition.
+
+## SC-IMP-01 — Prévisualiser et réimporter un export fictif
+
+L'aperçu ne modifie rien. Après un import d'essai, les références, dates, montants, statuts et soldes correspondent à la source. Une deuxième importation de la même source ne crée pas de doublons.

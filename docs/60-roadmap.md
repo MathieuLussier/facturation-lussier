@@ -1,16 +1,24 @@
 # Roadmap fonctionnelle
 
-## Phase 1 — Compléter la facturation existante
+## Phase 1 — Premier parcours hebdomadaire utilisable
+
+Priorité : terminer un parcours de bout en bout avec un client et des chantiers fictifs, du regroupement hebdomadaire et des justificatifs jusqu’au PDF vérifiable. Valider l’échéance initiale (facture, projet, client, puis 30 jours à compter de l’envoi) et les lignes par date, camion et heures. Réutiliser l’existant. L’envoi peut rester manuel pour ce premier essai et toute vérification d’envoi utilise un transport simulé.
+
+Après le premier parcours, compléter les fonctionnalités suivantes :
 
 - conditions de paiement par client et projet;
 - date d'échéance;
 - surcharge carburant hebdomadaire visible;
 - historique des tarifs appliqués;
 - impression du dossier client;
-- préparation du courriel;
+- composeur FR/EN et envoi explicite du courriel;
 - historique des envois;
 - tableau des factures échues;
 - brouillons de relance avec validation humaine.
+
+### Reprise Odoo avant la bascule
+
+Priorité secondaire, après le premier parcours : concevoir l’import des factures Odoo existantes et le valider avant de remplacer Odoo. Prévisualiser sans écrire, préserver références et dates, rapprocher montants, statuts et soldes, et empêcher les doublons à la réimportation. Confirmer le format et la portée avant de figer la reprise. Commencer avec des exports fictifs.
 
 ## Phase 2 — Dossiers et numérisation
 
@@ -19,7 +27,7 @@
 - numérisation depuis Electron;
 - checklist de complétude;
 - PDF combiné;
-- regroupement proposé par client, projet et lieu;
+- regroupement par semaine, entreprise cliente et chantier;
 - traçabilité ligne de facture vers justificatifs.
 
 ## Phase 3 — Calls et partage de SMS
@@ -52,7 +60,6 @@
 - paiements partiels;
 - rapprochement bancaire;
 - portail client;
-- intégration Odoo éventuelle;
 - tableaux de rentabilité.
 
 ## Stratégie de livraison

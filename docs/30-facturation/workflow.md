@@ -2,7 +2,7 @@
 
 ## Fréquence
 
-Une facture est généralement produite par semaine pour un projet donné.
+Une facture regroupe les journées travaillées pour une même entreprise cliente et un même chantier pendant la semaine. On ne facture pas chaque journée séparément.
 
 Les chauffeurs remettent normalement les bons et billets de la semaine le vendredi. Cette remise alimente la vérification et la préparation des factures hebdomadaires.
 
@@ -17,15 +17,9 @@ Le projet peut donc définir son propre nom légal, son adresse, son contact, so
 
 ## Regroupement
 
-Plusieurs bons peuvent être regroupés sur une facture lorsqu'ils concernent :
+Les bons du même client, du même chantier et de la même semaine sont regroupés sur une facture. Deux chantiers distincts produisent deux factures, même pour le même client.
 
-- le même destinataire de facturation;
-- le même projet;
-- le même lieu ou un regroupement autorisé;
-- la même période hebdomadaire;
-- des conditions compatibles.
-
-Des travaux réalisés à des endroits différents produisent généralement des factures distinctes.
+Les interventions des deux camions peuvent figurer sur la même facture. Les lignes distinguent le camion, la date de travail et les heures. Chaque intervention reste liée au bon papier signé par le contremaître et numérisé.
 
 ## Création
 
@@ -35,7 +29,7 @@ L'application propose :
 
 - client et profil du projet;
 - date de facture;
-- échéance;
+- délai hérité ou remplacé sur cette facture;
 - lignes par camion;
 - plaque;
 - date du travail;
@@ -53,22 +47,13 @@ Chaque ligne doit référencer explicitement le ou les documents qui la justifie
 
 La facture doit permettre au client de retrouver le numéro visible sur sa copie papier.
 
-## Conditions de paiement
+## Conditions de paiement de la facture initiale
 
-Les délais peuvent varier selon le client ou le projet :
+Retenir le premier délai défini : **facture → chantier (projet) → entreprise cliente → 30 jours**. Le sélecteur de la facture permet de garder le délai hérité ou de le remplacer pour cette facture seulement. Par exemple, choisir 45 jours ne modifie ni le chantier, ni le client, ni les autres factures.
 
-- sur réception;
-- 15 jours;
-- 30 jours;
-- 45 jours;
-- valeur personnalisée.
+Le délai commence à la date d'envoi de la facture, jamais à la création du brouillon. Un échec d'envoi intégré ne déclenche pas le délai. La méthode de confirmation d'un envoi manuel reste à valider. Préserver les échéances manuelles des factures existantes pendant la transition.
 
-Ordre de résolution :
-
-1. valeur remplacée sur la facture;
-2. valeur du projet;
-3. valeur du client;
-4. valeur par défaut de l'entreprise.
+Les valeurs offertes dans le sélecteur, les jours non ouvrables et les renvois restent à confirmer pour l'échéance initiale. Ne pas reprendre automatiquement les règles de [report après paiement partiel](report-echeance-apres-paiement-partiel.md).
 
 ## Finalisation
 
@@ -80,7 +65,7 @@ Avant finalisation, vérifier :
 - surcharge;
 - taxes;
 - destinataire;
-- échéance;
+- délai, ainsi que l’échéance si l’envoi a été confirmé;
 - pièces obligatoires.
 
 À la finalisation :
@@ -108,18 +93,13 @@ Options :
 - copie interne;
 - copie client.
 
-## Courriel
+## Courriel (cible après le premier essai interne)
 
-Le bouton **Préparer le courriel** génère un brouillon contenant :
+L'envoi peut rester manuel pendant le premier essai. À terme, **Préparer le courriel** ouvre le composeur sans envoyer. La responsable choisit le français ou l'anglais; le sujet et le message proviennent du premier modèle disponible dans cette langue : chantier, entreprise cliente, réglages généraux. La responsable peut les modifier pour cette facture sans changer le modèle enregistré. La langue du courriel ne détermine pas la langue du PDF.
 
-- destinataire et copies;
-- objet;
-- message;
-- facture PDF;
-- justificatifs sélectionnés;
-- spécimen de chèque, selon la politique applicable.
+Avant l'envoi, le composeur affiche le destinataire, le PDF de la facture et les scans des bons signés correspondant aux interventions facturées. Ne jamais joindre un bon de l'autre chantier. Le format des scans (séparés ou combinés) reste à confirmer. La politique du spécimen de chèque demeure distincte.
 
-La responsable voit toutes les pièces jointes, peut les retirer, relit le message et déclenche l'envoi.
+Seule l'action explicite **Envoyer la facturation** expédie le courriel depuis l'application. Un échec ne laisse pas une nouvelle facture marquée envoyée et ne démarre pas le délai. Valider le parcours avec un transport simulé.
 
 ## Spécimen de chèque
 
