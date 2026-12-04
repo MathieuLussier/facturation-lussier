@@ -135,7 +135,7 @@ async function main() {
     env,
   );
   await run('Seed local admin user', ['exec', '--', 'tsx', 'packages/db/prisma/seed.ts'], env);
-  await run('Run workspace tests', ['test'], env);
+  await run('Run workspace tests', ['test'], { ...env, TURBO_FORCE: 'true' });
 }
 
 main().catch((error) => {

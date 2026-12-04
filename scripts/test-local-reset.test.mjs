@@ -9,25 +9,54 @@ const target =
 const probe = `data:text/javascript,${encodeURIComponent(`
   import net from 'node:net';
   import children from 'node:child_process';
+  import { EventEmitter } from 'node:events';
   import { syncBuiltinESMExports } from 'node:module';
-  net.createConnection = ({ host, port }) => {
-    throw new Error('TEST: network probe ' + host + ':' + port + ' intercepted');
-  };
-  children.spawn = () => { throw new Error('TEST: subprocess blocked'); };
+  if (process.argv.includes('--mock-success')) {
+    const calls = [];
+    net.createConnection = () => {
+      const socket = new EventEmitter();
+      socket.end = () => {};
+      process.nextTick(() => socket.emit('connect'));
+      return socket;
+    };
+    children.spawn = (_command, args, { env }) => {
+      const npmArgs = process.platform === 'win32' ? args.at(-1).split(' ').slice(1) : args;
+      calls.push({ step: npmArgs[2] ?? npmArgs[0], force: env.TURBO_FORCE ?? null });
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit('exit', 0));
+      return child;
+    };
+    process.on('exit', () => {
+      console.log('TEST: ' + JSON.stringify({ calls, parentForce: process.env.TURBO_FORCE ?? null }));
+    });
+  } else {
+    net.createConnection = ({ host, port }) => {
+      throw new Error('TEST: network probe ' + host + ':' + port + ' intercepted');
+    };
+    children.spawn = () => { throw new Error('TEST: subprocess blocked'); };
+  }
   syncBuiltinESMExports();
 `)}`;
 
-function run(localUrl) {
+function run(localUrl, { mockSuccess = false } = {}) {
   const env = { ...process.env, DATABASE_URL: target };
   delete env.NODE_OPTIONS;
   delete env.LOCAL_TEST_DATABASE_URL;
+  delete env.TURBO_FORCE;
   if (localUrl !== undefined) env.LOCAL_TEST_DATABASE_URL = localUrl;
-  const result = spawnSync(process.execPath, ['--import', probe, script], {
+  const args = ['--import', probe, script];
+  if (mockSuccess) args.push('--mock-success');
+  const result = spawnSync(process.execPath, args, {
     encoding: 'utf8',
     env,
     timeout: 5_000,
   });
   assert.ifError(result.error);
+  return result;
+}
+
+function runRejected(localUrl) {
+  const result = run(localUrl);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   return result.stderr;
 }
@@ -51,7 +80,7 @@ for (const [name, url, message] of [
   ['malformed URL', 'not-a-url-with-private-values', /not a valid PostgreSQL URL/],
 ]) {
   test(`rejects ${name} without opening a connection or starting a subprocess`, () => {
-    const stderr = run(url);
+    const stderr = runRejected(url);
     assert.match(stderr, message);
     assert.doesNotMatch(stderr, /TEST:|test-password|private-values/);
   });
@@ -59,7 +88,22 @@ for (const [name, url, message] of [
 
 test('the dedicated test target reaches only the mocked network probe', () => {
   assert.match(
-    run(target + '?schema=public'),
+    runRejected(target + '?schema=public'),
     /TEST: network probe 127\.0\.0\.1:55432 intercepted/,
   );
+});
+
+test('forces Turbo only for npm test after the reset and seed', () => {
+  const { status, stdout, stderr } = run(target, { mockSuccess: true });
+  assert.equal(status, 0, stdout + stderr);
+  const report = stdout.match(/^TEST: (.+)$/m);
+  assert.ok(report, stdout);
+  assert.deepEqual(JSON.parse(report[1]), {
+    calls: [
+      { step: 'prisma', force: null },
+      { step: 'tsx', force: null },
+      { step: 'test', force: 'true' },
+    ],
+    parentForce: null,
+  });
 });
