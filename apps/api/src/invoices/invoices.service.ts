@@ -17,6 +17,7 @@ import {
   type UpdateInvoiceRequest,
 } from '@facturation/core';
 import * as fs from 'fs';
+import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceNumberingService } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
@@ -61,10 +62,7 @@ export class InvoicesService {
     private readonly numbering: InvoiceNumberingService,
   ) {}
 
-  async list(params: ListParams): Promise<Paginated<Invoice>> {
-    const page = params.page ?? DEFAULT_PAGE;
-    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
-    const db = this.prisma.client;
+  private listWhere(params: ListParams) {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
@@ -76,6 +74,15 @@ export class InvoicesService {
           }
         : {}),
     };
+
+    return where;
+  }
+
+  async list(params: ListParams): Promise<Paginated<Invoice>> {
+    const page = params.page ?? DEFAULT_PAGE;
+    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+    const db = this.prisma.client;
+    const where = this.listWhere(params);
 
     const [rows, total] = await db.$transaction([
       db.invoice.findMany({
@@ -89,6 +96,47 @@ export class InvoicesService {
     ]);
 
     return { items: rows.map(toInvoice), total, page, pageSize };
+  }
+
+  async exportCsv(params: ListParams): Promise<string> {
+    const rows = await this.prisma.client.invoice.findMany({
+      where: this.listWhere(params),
+      orderBy: { number: 'desc' },
+      select: {
+        reference: true,
+        client: { select: { companyName: true } },
+        status: true,
+        issueDate: true,
+        dueDate: true,
+        subtotalCents: true,
+        gstCents: true,
+        qstCents: true,
+        totalCents: true,
+        paidAt: true,
+        paymentMethod: true,
+      },
+    });
+
+    return accountingCsv(
+      [
+        'Référence', 'Client', 'Statut', 'Date de facturation', 'Échéance',
+        'Sous-total (CAD)', 'TPS (CAD)', 'TVQ (CAD)', 'Total (CAD)',
+        'Date de paiement', 'Mode de paiement',
+      ],
+      rows.map((invoice) => [
+        invoice.reference,
+        invoice.client.companyName,
+        invoice.status,
+        invoice.issueDate.toISOString().slice(0, 10),
+        invoice.dueDate?.toISOString().slice(0, 10) ?? null,
+        invoice.subtotalCents,
+        invoice.gstCents,
+        invoice.qstCents,
+        invoice.totalCents,
+        invoice.paidAt?.toISOString().slice(0, 10) ?? null,
+        invoice.paymentMethod,
+      ]),
+    );
   }
 
   /** Agrégats pour le tableau de bord. */

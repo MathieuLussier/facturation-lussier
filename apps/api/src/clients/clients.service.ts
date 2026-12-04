@@ -5,9 +5,11 @@ import type {
   Client,
   CreateClientRequest,
   DirectoryEntry,
+  DirectoryPage,
   Paginated,
   UpdateClientRequest,
 } from '@facturation/core';
+import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 
 /** Extension de la ligne Prisma pour inclure les compteurs de relations. */
@@ -25,6 +27,21 @@ interface ListParams {
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
+
+function directorySearchPattern(search?: string): string | null {
+  const term = search?.trim();
+  return term ? `%${term}%` : null;
+}
+
+/** Sélection des fiches clients pour l’annuaire et son export. */
+function directoryClientWhere(params: ListParams): Prisma.Sql {
+  const archived = params.archivedOnly
+    ? Prisma.sql`"archivedAt" IS NOT NULL`
+    : Prisma.sql`"archivedAt" IS NULL`;
+  const like = directorySearchPattern(params.search);
+  const search = like ? Prisma.sql`AND "companyName" ILIKE ${like}` : Prisma.empty;
+  return Prisma.sql`${archived} ${search}`;
+}
 
 /** Include des compteurs de relations (pour calcul de deletable). */
 const COUNT_INCLUDE = {
@@ -63,11 +80,7 @@ function toClient(row: ClientRow): Client {
 export class ClientsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async list(params: ListParams): Promise<Paginated<Client>> {
-    const page = params.page ?? DEFAULT_PAGE;
-    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
-    const db = this.prisma.client;
-
+  private listWhere(params: ListParams) {
     // Filtre de recherche textuelle
     const searchFilter = params.search
       ? { companyName: { contains: params.search, mode: 'insensitive' as const } }
@@ -76,7 +89,14 @@ export class ClientsService {
     // Filtre d'archivage : par défaut les actifs ; archivedOnly → uniquement les archivés
     const archivedFilter = params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null };
 
-    const where = { ...searchFilter, ...archivedFilter };
+    return { ...searchFilter, ...archivedFilter };
+  }
+
+  async list(params: ListParams): Promise<Paginated<Client>> {
+    const page = params.page ?? DEFAULT_PAGE;
+    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+    const db = this.prisma.client;
+    const where = this.listWhere(params);
 
     const [rows, total] = await db.$transaction([
       db.client.findMany({
@@ -92,6 +112,43 @@ export class ClientsService {
     return { items: rows.map(toClient), total, page, pageSize };
   }
 
+  async exportCsv(params: ListParams): Promise<string> {
+    type CsvClient = Pick<
+      DbClient,
+      | 'type'
+      | 'companyName'
+      | 'email'
+      | 'phone'
+      | 'addressLine'
+      | 'city'
+      | 'province'
+      | 'postalCode'
+      | 'country'
+    >;
+    const rows = await this.prisma.client.$queryRaw<CsvClient[]>`
+      SELECT type::text AS type, "companyName", email, phone, "addressLine",
+        city, province, "postalCode", country
+      FROM "clients"
+      WHERE ${directoryClientWhere(params)}
+      ORDER BY "companyName" ASC, id ASC
+    `;
+
+    return accountingCsv(
+      ['Type', 'Nom', 'Courriel', 'Téléphone', 'Adresse', 'Ville', 'Province', 'Code postal', 'Pays'],
+      rows.map((client) => [
+        client.type,
+        client.companyName,
+        client.email,
+        client.phone,
+        client.addressLine,
+        client.city,
+        client.province,
+        client.postalCode,
+        client.country,
+      ]),
+    );
+  }
+
   /**
    * Annuaire unifié : entreprises + particuliers (Client) + contacts rattachés,
    * trié par nom, filtré par recherche/archivage. La fusion, le tri et la
@@ -99,22 +156,16 @@ export class ClientsService {
    * plus toutes les tables en mémoire. Le terme de recherche est paramétré
    * (aucune injection) ; les noms de colonnes sont statiques.
    */
-  async directory(params: ListParams): Promise<Paginated<DirectoryEntry>> {
+  async directory(params: ListParams): Promise<DirectoryPage> {
     const page = params.page ?? DEFAULT_PAGE;
     const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
     const skip = (page - 1) * pageSize;
     const db = this.prisma.client;
-    const search = params.search?.trim();
-    const like = search ? `%${search}%` : null;
+    const like = directorySearchPattern(params.search);
 
-    // Conditions d'archivage (statiques) et de recherche (paramétrées).
-    const clientArchived = params.archivedOnly
-      ? Prisma.sql`"archivedAt" IS NOT NULL`
-      : Prisma.sql`"archivedAt" IS NULL`;
     const contactArchived = params.archivedOnly
       ? Prisma.sql`c."archivedAt" IS NOT NULL`
       : Prisma.sql`c."archivedAt" IS NULL`;
-    const clientSearch = like ? Prisma.sql`AND "companyName" ILIKE ${like}` : Prisma.empty;
     const contactSearch = like ? Prisma.sql`AND c.name ILIKE ${like}` : Prisma.empty;
 
     // Sous-requête fusionnée (entreprises/particuliers + contacts).
@@ -127,7 +178,7 @@ export class ClientsService {
         NULL::text AS "companyId",
         "archivedAt"
       FROM "clients"
-      WHERE ${clientArchived} ${clientSearch}
+      WHERE ${directoryClientWhere(params)}
       UNION ALL
       SELECT
         c.id,
@@ -154,8 +205,12 @@ export class ClientsService {
       db.$queryRaw<DirRow[]>(
         Prisma.sql`SELECT * FROM (${union}) AS dir ORDER BY name ASC LIMIT ${pageSize} OFFSET ${skip}`,
       ),
-      db.$queryRaw<Array<{ count: bigint }>>(
-        Prisma.sql`SELECT COUNT(*)::bigint AS count FROM (${union}) AS dir`,
+      db.$queryRaw<Array<{ total: bigint; clientTotal: bigint }>>(
+        Prisma.sql`
+          SELECT COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE kind IN ('company', 'individual')) AS "clientTotal"
+          FROM (${union}) AS dir
+        `,
       ),
     ]);
 
@@ -168,7 +223,13 @@ export class ClientsService {
       archivedAt: r.archivedAt ? r.archivedAt.toISOString() : null,
     }));
 
-    return { items, total: Number(countRows[0]?.count ?? 0), page, pageSize };
+    return {
+      items,
+      total: Number(countRows[0]?.total ?? 0),
+      clientTotal: Number(countRows[0]?.clientTotal ?? 0),
+      page,
+      pageSize,
+    };
   }
 
   async findById(id: string): Promise<Client> {

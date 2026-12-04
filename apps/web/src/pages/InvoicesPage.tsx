@@ -5,10 +5,12 @@ import { Layers, Plus } from 'lucide-react';
 import type { Invoice, InvoiceStatus, PaymentMethod } from '@facturation/core';
 import {
   archiveInvoice,
+  buildInvoicesQuery,
   listInvoices,
   unarchiveInvoice,
   updateInvoiceStatus,
 } from '../lib/invoices';
+import { CsvExportButton } from '../components/CsvExportButton';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { InvoiceTable } from './invoices/InvoiceTable';
@@ -35,11 +37,14 @@ export function InvoicesPage() {
   const [pendingPayeeId, setPendingPayeeId] = useState<string | null>(null);
   const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
 
+  const filters = {
+    status: activeFilter !== 'all' && activeFilter !== 'overdue' ? activeFilter : undefined,
+    overdue: activeFilter === 'overdue',
+    archivedOnly: showArchived,
+  };
+
   const { data, loading, error, reload } = useApiResource(() => {
-    const status: InvoiceStatus | undefined =
-      activeFilter !== 'all' && activeFilter !== 'overdue' ? activeFilter : undefined;
-    const overdue = activeFilter === 'overdue' ? true : undefined;
-    return listInvoices({ status, overdue, archivedOnly: showArchived, pageSize: 500 });
+    return listInvoices({ ...filters, pageSize: 500 });
   }, [activeFilter, showArchived]);
 
   const items = data?.items ?? [];
@@ -90,15 +95,22 @@ export function InvoicesPage() {
   return (
     <div className="space-y-6">
       {/* Page header */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-fg">Factures</h1>
           <p className="text-sm text-muted">Facturation B2B (TPS/TVQ)</p>
         </div>
-        <Link to="/invoices/new" className={buttonClasses('primary')}>
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Nouvelle facture
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <CsvExportButton
+            path={`/invoices/export.csv${buildInvoicesQuery(filters)}`}
+            fileName="factures.csv"
+            label="Exporter les factures (CSV)"
+          />
+          <Link to="/invoices/new" className={buttonClasses('primary')}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nouvelle facture
+          </Link>
+        </div>
       </div>
 
       {/* Error banner */}

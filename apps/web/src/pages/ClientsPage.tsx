@@ -3,8 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Button, Input } from '@facturation/ui';
 import { Search, UserPlus } from 'lucide-react';
 import type { DirectoryEntry } from '@facturation/core';
-import { getClientsDirectory } from '../lib/clients';
+import { buildClientsQuery, getClientsDirectory } from '../lib/clients';
 import { useApiResource } from '../lib/useApiResource';
+import { CsvExportButton } from '../components/CsvExportButton';
 import { useToast } from '../components/Toast';
 import { EntityIcon } from '../components/EntityIcon';
 import { ClientCreateModal } from './clients/ClientCreateModal';
@@ -76,18 +77,14 @@ export function ClientsPage() {
   // Erreur remontée par le modal de création (distincte de l'erreur de liste).
   const [createError, setCreateError] = useState('');
 
+  const filters = { search: committedSearch, archivedOnly: showArchived };
   const { data, loading, error, reload } = useApiResource(
-    () =>
-      getClientsDirectory({
-        page,
-        pageSize: PAGE_SIZE,
-        search: committedSearch,
-        archivedOnly: showArchived,
-      }),
+    () => getClientsDirectory({ ...filters, page, pageSize: PAGE_SIZE }),
     [page, committedSearch, showArchived],
   );
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
+  const canExport = !loading && !error && (data?.clientTotal ?? 0) > 0;
   const listError = error ?? createError;
 
   const submitSearch = (): void => {
@@ -125,16 +122,35 @@ export function ClientsPage() {
   return (
     <div className="space-y-6">
       {/* En-tête */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-fg">Clients</h1>
           <p className="text-sm text-muted">Entreprises, particuliers et contacts</p>
         </div>
-        <Button onClick={() => setModalOpen(true)}>
-          <UserPlus className="h-4 w-4" aria-hidden="true" />
-          Nouveau client
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <CsvExportButton
+            path={`/clients/export.csv${buildClientsQuery(filters)}`}
+            fileName="clients.csv"
+            label="Exporter les fiches clients (CSV)"
+            disabled={!canExport}
+            aria-describedby="clients-csv-scope"
+          />
+          <Button onClick={() => setModalOpen(true)}>
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
+            Nouveau client
+          </Button>
+        </div>
       </div>
+
+      <p id="clients-csv-scope" className="text-sm text-muted">
+        Le CSV inclut uniquement les fiches d’entreprises et de particuliers qui correspondent aux
+        filtres, sur toutes les pages.
+      </p>
+      {!loading && !error && data?.clientTotal === 0 && total > 0 && (
+        <p role="status" className="text-sm text-muted">
+          Seuls des contacts correspondent aux filtres. Aucune fiche client à télécharger.
+        </p>
+      )}
 
       {/* Barre de filtres */}
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-sm">
