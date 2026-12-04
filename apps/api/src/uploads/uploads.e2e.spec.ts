@@ -269,21 +269,50 @@ describe('Téléversements API', () => {
     expect(downloaded.body).toEqual(pdf);
   });
 
-  it('refuse un bon PDF incomplet et nettoie le dépôt avant toute création de métadonnées', async () => {
-    const create = jest.spyOn(prisma.invoiceAttachment, 'create');
-    const incomplete = pdf.subarray(0, Math.floor(pdf.length / 2));
-    await request(app.getHttpServer())
-      .post(attachmentsUrl)
-      .set('Authorization', member)
-      .attach('file', incomplete, 'bon-incomplet.pdf')
-      .expect(400);
+  it.each(['png', 'jpeg'] as const)(
+    'joint et retélécharge un %s lisible à l’identique',
+    async (format) => {
+      const image = await sharp(png).toFormat(format).toBuffer();
+      const fileName = `bon-fictif.${format}`;
+      const mimeType = `image/${format}`;
+      const response = await request(app.getHttpServer())
+        .post(attachmentsUrl)
+        .set('Authorization', member)
+        .attach('file', image, { filename: fileName, contentType: mimeType })
+        .expect(201);
 
-    expect(create).not.toHaveBeenCalled();
-    expect(rows).toEqual([]);
-    const attachments = join(directory, 'storage', 'attachments');
-    expect(await readdir(attachments)).toEqual(['.incoming']);
-    expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
-  });
+      expect(response.body).toEqual([
+        expect.objectContaining({ fileName, mimeType, sizeBytes: image.length }),
+      ]);
+      const downloaded = await request(app.getHttpServer())
+        .get(`${attachmentsUrl}/${response.body[0].id}/download`)
+        .set('Authorization', member)
+        .expect('Content-Type', mimeType)
+        .expect(200);
+      expect(downloaded.body).toEqual(image);
+      expect(await readdir(join(directory, 'storage', 'attachments', '.incoming'))).toEqual([]);
+    },
+  );
+
+  it.each(['pdf', 'png'])(
+    'refuse un %s incomplet et nettoie le dépôt avant toute création de métadonnées',
+    async (format) => {
+      const create = jest.spyOn(prisma.invoiceAttachment, 'create');
+      const incomplete =
+        format === 'png' ? png.subarray(0, 45) : pdf.subarray(0, Math.floor(pdf.length / 2));
+      await request(app.getHttpServer())
+        .post(attachmentsUrl)
+        .set('Authorization', member)
+        .attach('file', incomplete, `bon-incomplet.${format}`)
+        .expect(400);
+
+      expect(create).not.toHaveBeenCalled();
+      expect(rows).toEqual([]);
+      const attachments = join(directory, 'storage', 'attachments');
+      expect(await readdir(attachments)).toEqual(['.incoming']);
+      expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+    },
+  );
 
   it("conserve l'accès authentifié aux pièces jointes existantes d'un autre format", async () => {
     const contents = 'Document texte fictif';

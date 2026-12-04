@@ -11,9 +11,12 @@ const MAX_LOGO_DIMENSION = 4096;
 const MAX_LOGO_PIXELS = 4 * 1024 * 1024;
 const LOGO_DECODE_TIMEOUT_SECONDS = 3;
 
-const runPdfCheck = promisify(execFile);
+const runCheck = promisify(execFile);
 const MAX_CONCURRENT_PDF_CHECKS = 2;
 let activePdfChecks = 0;
+const MAX_CONCURRENT_ATTACHMENT_IMAGE_CHECKS = 2;
+const ATTACHMENT_IMAGE_TIMEOUT_MS = 10_000;
+let activeAttachmentImageChecks = 0;
 
 const signatures = {
   'image/png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -71,10 +74,38 @@ export async function validateAttachmentUpload(file: Express.Multer.File) {
     const format = validateUpload(file, prefix.subarray(0, bytesRead), 'attachment');
     if (format.mimeType === 'application/pdf') {
       await validatePdf(file.path);
+    } else {
+      await validateAttachmentImage(file.path);
     }
     return format;
   } finally {
     await handle.close();
+  }
+}
+
+async function validateAttachmentImage(path: string): Promise<void> {
+  if (activeAttachmentImageChecks >= MAX_CONCURRENT_ATTACHMENT_IMAGE_CHECKS) {
+    throw new ServiceUnavailableException(
+      'Vérification des images occupée. Réessayez dans un instant.',
+    );
+  }
+  activeAttachmentImageChecks++;
+  try {
+    await runCheck(process.execPath, [require.resolve('./check-attachment-image.mjs'), path], {
+      env: {},
+      timeout: ATTACHMENT_IMAGE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024,
+      windowsHide: true,
+    });
+  } catch (error) {
+    const { code, signal } = error as { code?: number | string; signal?: string };
+    if (code === 2 || signal === 'SIGKILL' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new BadRequestException('Image illisible ou trop grande à vérifier.');
+    }
+    throw error;
+  } finally {
+    activeAttachmentImageChecks--;
   }
 }
 
@@ -86,7 +117,7 @@ async function validatePdf(path: string): Promise<void> {
   }
   activePdfChecks++;
   try {
-    const { stdout } = await runPdfCheck(
+    const { stdout } = await runCheck(
       process.execPath,
       [
         '--max-old-space-size=32',
