@@ -1,10 +1,8 @@
 /**
  * Pont vers les fonctions natives exposées par la coquille Electron (« desktop/ »).
  *
- * En navigateur classique, `window.facturationScan` / `window.facturationPrint`
- * sont absents : l'app retombe sur le sélecteur de fichier (scan) et l'ouverture
- * du PDF (impression). Dans l'app de bureau, le preload expose la numérisation
- * (choix du scanner + réglages) et l'impression native (sélection d'imprimante).
+ * En navigateur classique, `window.facturationScan` est absent : l'app ouvre
+ * le sélecteur de fichiers. Le preload expose le scanner dans l'app de bureau.
  */
 
 export interface DesktopScanResult {
@@ -34,25 +32,15 @@ export interface FacturationScanApi {
   scan: (opts?: ScanOptions) => Promise<DesktopScanResult>;
 }
 
-export interface FacturationPrintApi {
-  printPdf: (base64: string) => Promise<void>;
-}
-
 declare global {
   interface Window {
     facturationScan?: FacturationScanApi;
-    facturationPrint?: FacturationPrintApi;
   }
 }
 
 /** Vrai uniquement dans l'app de bureau (scanner natif disponible). */
 export function isDesktopScanAvailable(): boolean {
   return typeof window !== 'undefined' && typeof window.facturationScan?.scan === 'function';
-}
-
-/** Vrai uniquement dans l'app de bureau (impression native disponible). */
-export function isDesktopPrintAvailable(): boolean {
-  return typeof window !== 'undefined' && typeof window.facturationPrint?.printPdf === 'function';
 }
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
@@ -62,20 +50,6 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mimeType });
-}
-
-/** Convertit un blob (ex. PDF) en base64 sans préfixe data:. */
-export function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (): void => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.onerror = (): void => reject(reader.error ?? new Error('Lecture du fichier échouée.'));
-    reader.readAsDataURL(blob);
-  });
 }
 
 /** Reconstitue un File à partir d'un résultat de numérisation. */
@@ -120,11 +94,4 @@ export function scanViaDesktop(opts?: ScanOptions): Promise<DesktopScanResult> {
     150_000,
     'Délai de numérisation dépassé. Vérifie que le scanner est prêt, puis réessaie.',
   );
-}
-
-/** Imprime un PDF via le dialogue natif (app de bureau). */
-export async function printPdfViaDesktop(blob: Blob): Promise<void> {
-  if (!window.facturationPrint) throw new Error('Impression de bureau indisponible.');
-  const base64 = await blobToBase64(blob);
-  return window.facturationPrint.printPdf(base64);
 }

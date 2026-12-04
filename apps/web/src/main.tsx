@@ -16,6 +16,8 @@ import { InvoicesPage } from './pages/InvoicesPage';
 import { InvoiceFormPage } from './pages/InvoiceFormPage';
 import { InvoiceDetailPage } from './pages/InvoiceDetailPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { InvoicePdfViewer } from './pages/invoices/InvoicePdfViewer';
+import { INVOICE_PDF_VIEWER_PATH } from './lib/invoice-pdf';
 import { applyTheme, resolveInitialTheme } from './lib/theme';
 import './index.css';
 
@@ -27,7 +29,7 @@ if (!rootElement) {
   throw new Error('Élément racine #root introuvable.');
 }
 
-createRoot(rootElement).render(
+const app = (
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
@@ -75,5 +77,9 @@ createRoot(rootElement).render(
         </ToastProvider>
       </AuthProvider>
     </BrowserRouter>
-  </StrictMode>,
+  </StrictMode>
+);
+
+createRoot(rootElement).render(
+  window.location.pathname === INVOICE_PDF_VIEWER_PATH ? <InvoicePdfViewer /> : app,
 );

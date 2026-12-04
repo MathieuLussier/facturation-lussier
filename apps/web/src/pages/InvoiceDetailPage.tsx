@@ -12,14 +12,13 @@ import {
   archiveInvoice,
   deleteInvoice,
   downloadInvoicePdf,
-  fetchInvoicePdfBlob,
   getInvoice,
-  openInvoicePdf,
   unarchiveInvoice,
   updateInvoiceStatus,
   uploadInvoiceAttachment,
 } from '../lib/invoices';
-import { ArrowLeft, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
+import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
+import { showInvoicePdf, type InvoicePdfAction } from '../lib/invoice-pdf';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
@@ -29,11 +28,7 @@ import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
 import { InvoiceAttachments } from './invoices/InvoiceAttachments';
 import { InvoiceStatusBar } from './invoices/InvoiceStatusBar';
 import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
-import {
-  isDesktopPrintAvailable,
-  isDesktopScanAvailable,
-  printPdfViaDesktop,
-} from '../lib/desktop-scan';
+import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
 
 /** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
@@ -103,18 +98,12 @@ export function InvoiceDetailPage() {
     void changeStatus('PAYEE', paidAt, paymentMethod);
   };
 
-  // App de bureau : dialogue d'impression natif (aperçu + choix imprimante). Sinon : ouverture du PDF.
-  const imprimer = async (): Promise<void> => {
+  const handlePdf = async (action: InvoicePdfAction): Promise<void> => {
     if (!invoice) return;
     try {
-      if (isDesktopPrintAvailable()) {
-        const blob = await fetchInvoicePdfBlob(invoice.id);
-        await printPdfViaDesktop(blob);
-      } else {
-        await openInvoicePdf(invoice.id);
-      }
+      await showInvoicePdf(invoice.id, action);
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Erreur lors de l'impression.", 'error');
+      notify(err instanceof Error ? err.message : 'Impossible d’ouvrir le PDF de la facture.', 'error');
     }
   };
 
@@ -223,7 +212,11 @@ export function InvoiceDetailPage() {
           )}
           {invoice && (
             <>
-              <Button variant="secondary" disabled={busy} onClick={() => void imprimer()}>
+              <Button variant="secondary" disabled={busy} onClick={() => void handlePdf('preview')}>
+                <Eye className="h-4 w-4" aria-hidden="true" />
+                Voir le PDF
+              </Button>
+              <Button variant="secondary" disabled={busy} onClick={() => void handlePdf('print')}>
                 <Printer className="h-4 w-4" aria-hidden="true" />
                 Imprimer
               </Button>

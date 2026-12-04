@@ -120,32 +120,6 @@ export function fetchInvoicePdfBlob(id: string): Promise<Blob> {
   return apiFetchBlob(`/invoices/${id}/pdf`);
 }
 
-/** Ouvre le PDF d'une facture dans un nouvel onglet (pour impression). */
-export async function openInvoicePdf(id: string): Promise<void> {
-  // Ouvrir l'onglet de façon synchrone (geste utilisateur) pour éviter le bloqueur de popups.
-  const win = window.open('', '_blank');
-  let blob: Blob;
-  try {
-    blob = await fetchInvoicePdfBlob(id);
-  } catch (err) {
-    win?.close();
-    throw err;
-  }
-  const url = URL.createObjectURL(blob);
-  if (win) {
-    win.location.href = url;
-  } else {
-    // Popup bloquée : repli sur un téléchargement.
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `facture-${id}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
 /** Télécharge le PDF d'une facture (fetch authentifié → blob → téléchargement navigateur). */
 export async function downloadInvoicePdf(id: string, refOrNumber: string | number): Promise<void> {
   const blob = await fetchInvoicePdfBlob(id);
