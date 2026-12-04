@@ -36,6 +36,7 @@ function toProject(row: DbProjectWithContacts): Project {
     name: row.name,
     status: row.status as 'ACTIF' | 'TERMINE',
     notes: row.notes,
+    hourlyRateCents: row.hourlyRateCents,
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     billingContacts: row.billingContacts.map(toContact),
     createdAt: row.createdAt.toISOString(),
@@ -127,6 +128,7 @@ export class ProjectsService {
         name: data.name,
         ...(data.status ? { status: data.status } : {}),
         ...(data.notes !== undefined ? { notes: data.notes } : {}),
+        ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
         billingContacts: contactIds.length > 0
           ? { connect: contactIds.map((id) => ({ id })) }
           : undefined,
@@ -155,6 +157,7 @@ export class ProjectsService {
         ...(data.name !== undefined ? { name: data.name } : {}),
         ...(data.status !== undefined ? { status: data.status } : {}),
         ...(data.notes !== undefined ? { notes: data.notes } : {}),
+        ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
         ...(data.billingContactIds !== undefined
           ? { billingContacts: { set: data.billingContactIds.map((cid) => ({ id: cid })) } }
           : {}),

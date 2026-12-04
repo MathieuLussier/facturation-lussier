@@ -103,6 +103,7 @@ function toProject(p: DbProjectWithContacts): Project {
     name: p.name,
     status: p.status as ProjectStatus,
     notes: p.notes,
+    hourlyRateCents: p.hourlyRateCents,
     billingContacts: (p.billingContacts ?? []).map(toContact),
     archivedAt: p.archivedAt ? p.archivedAt.toISOString() : null,
     createdAt: p.createdAt.toISOString(),
