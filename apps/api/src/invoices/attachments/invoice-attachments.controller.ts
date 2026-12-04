@@ -14,17 +14,15 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
-import { diskStorage } from 'multer';
-import * as crypto from 'crypto';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
-import * as path from 'path';
 import type { Response } from 'express';
 import type { InvoiceAttachment } from '@facturation/core';
 import { InvoiceAttachmentsService } from './invoice-attachments.service';
 import { RenameAttachmentDto } from './dto/rename-attachment.dto';
-import { ATTACHMENTS_DIR, decodeOriginalName, ensureAttachmentsDir } from './attachment-storage';
-
-const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 Mo
+import { decodeOriginalName, privateAttachmentStorage } from './attachment-storage';
+import { discardUpload } from '../../uploads/upload-storage';
+import { MAX_ATTACHMENT_BYTES, validateAttachmentUpload } from '../../uploads/upload-validation';
 
 @ApiTags('Invoice attachments')
 @Controller('invoices/:invoiceId/attachments')
@@ -39,31 +37,29 @@ export class InvoiceAttachmentsController {
   @Post()
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          ensureAttachmentsDir();
-          cb(null, ATTACHMENTS_DIR);
-        },
-        filename: (_req, file, cb) => {
-          cb(null, `${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
-        },
-      }),
-      limits: { fileSize: MAX_ATTACHMENT_BYTES },
+      storage: privateAttachmentStorage,
+      limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 },
     }),
   )
   async upload(
     @Param('invoiceId') invoiceId: string,
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: Express.Multer.File | undefined,
   ): Promise<InvoiceAttachment[]> {
     if (!file) {
       throw new BadRequestException('Aucun fichier fourni.');
     }
-    return this.attachments.add(invoiceId, {
-      fileName: decodeOriginalName(file.originalname),
-      storedName: file.filename,
-      mimeType: file.mimetype,
-      sizeBytes: file.size,
-    });
+    try {
+      const { extension, mimeType } = await validateAttachmentUpload(file);
+      return await this.attachments.add(invoiceId, {
+        fileName: decodeOriginalName(file.originalname),
+        storedName: `${randomUUID()}${extension}`,
+        mimeType,
+        tempPath: file.path,
+        sizeBytes: file.size,
+      });
+    } finally {
+      await discardUpload(file.path);
+    }
   }
 
   @Patch(':attId')
@@ -93,6 +89,11 @@ export class InvoiceAttachmentsController {
     if (!fs.existsSync(absPath)) {
       throw new NotFoundException('Fichier introuvable');
     }
-    res.download(absPath, fileName);
+    res.download(absPath, fileName, {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
   }
 }

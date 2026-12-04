@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { IssuerController } from './issuer.controller';
+import { IssuerController, IssuerLogoController } from './issuer.controller';
 import { IssuerService } from './issuer.service';
 
 @Module({
-  controllers: [IssuerController],
+  controllers: [IssuerController, IssuerLogoController],
   providers: [IssuerService],
   exports: [IssuerService],
 })

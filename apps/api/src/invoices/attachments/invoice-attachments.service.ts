@@ -1,14 +1,17 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import * as fs from 'fs';
+import { link } from 'node:fs/promises';
 import type { InvoiceAttachment as DbAttachment } from '@prisma/client';
 import type { InvoiceAttachment } from '@facturation/core';
 import { PrismaService } from '../../prisma/prisma.service';
+import { discardUpload } from '../../uploads/upload-storage';
 import { attachmentAbsPath } from './attachment-storage';
 
 export interface UploadedAttachment {
   fileName: string;
   storedName: string;
   mimeType: string;
+  tempPath: string;
   sizeBytes: number;
 }
 
@@ -38,15 +41,23 @@ export class InvoiceAttachmentsService {
 
   async add(invoiceId: string, file: UploadedAttachment): Promise<InvoiceAttachment[]> {
     await this.ensureInvoice(invoiceId);
-    await this.prisma.client.invoiceAttachment.create({
-      data: {
-        invoiceId,
-        fileName: file.fileName,
-        storedName: file.storedName,
-        mimeType: file.mimeType,
-        sizeBytes: file.sizeBytes,
-      },
-    });
+    const absPath = attachmentAbsPath(file.storedName);
+    // Publie le fichier complet sur le même volume, sans remplacer de fichier existant.
+    await link(file.tempPath, absPath);
+    try {
+      await this.prisma.client.invoiceAttachment.create({
+        data: {
+          invoiceId,
+          fileName: file.fileName,
+          storedName: file.storedName,
+          mimeType: file.mimeType,
+          sizeBytes: file.sizeBytes,
+        },
+      });
+    } catch (error) {
+      await discardUpload(absPath);
+      throw error;
+    }
     return this.list(invoiceId);
   }
 

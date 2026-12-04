@@ -1,9 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import * as fs from 'fs';
-import * as path from 'path';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { lstat, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import type { IssuerProfile as DbIssuer } from '@prisma/client';
 import type { IssuerProfile, UpsertIssuerRequest } from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
+import { discardUpload, writeUpload } from '../uploads/upload-storage';
+import { MAX_LOGO_BYTES, logoMimeType, matchesFileSignature } from '../uploads/upload-validation';
+
+// Les versions précédentes utilisaient un horodatage au lieu d'un UUID.
+const LOGO_NAME = /^logo-(?:[0-9]+|[0-9a-f-]{36})\.(?:png|jpe?g)$/;
 
 function toIssuer(row: DbIssuer): IssuerProfile {
   return {
@@ -45,28 +51,70 @@ export class IssuerService {
     return toIssuer(row);
   }
 
-  /**
-   * Enregistre le chemin du logo téléversé sur le profil émetteur (singleton).
-   * Supprime l'ancien fichier au passage. Le profil doit déjà exister.
-   */
-  async updateLogo(logoPath: string): Promise<IssuerProfile> {
-    const existing = await this.prisma.client.issuerProfile.findFirst();
+  async updateLogo(contents: Buffer, extension: string): Promise<IssuerProfile> {
+    const profile = this.prisma.client.issuerProfile;
+    const existing = await profile.findFirst();
     if (!existing) {
       throw new NotFoundException(
         "Profil émetteur non configuré. Enregistrez d'abord les coordonnées de l'entreprise.",
       );
     }
-    if (existing.logoPath && existing.logoPath !== logoPath) {
-      try {
-        fs.unlinkSync(path.resolve(existing.logoPath));
-      } catch {
-        /* ancien logo déjà absent : on ignore */
+
+    const logoPath = `uploads/logo-${randomUUID()}${extension}`;
+    const absPath = resolve(process.cwd(), logoPath);
+    await writeUpload(absPath, contents);
+
+    // Rend le nouveau fichier public après son écriture. Une mise à jour concurrente
+    // doit repartir du logo courant avant de pouvoir le remplacer.
+    let row: DbIssuer;
+    try {
+      [row] = await profile.updateManyAndReturn({
+        where: { id: existing.id, logoPath: existing.logoPath },
+        data: { logoPath },
+      });
+      if (!row) {
+        throw new ConflictException("Le logo de l'émetteur a changé. Réessayez.");
+      }
+    } catch (error) {
+      await discardUpload(absPath);
+      throw error;
+    }
+
+    if (existing.logoPath?.startsWith('uploads/') && LOGO_NAME.test(existing.logoPath.slice(8))) {
+      await discardUpload(resolve(process.cwd(), existing.logoPath));
+    }
+    return toIssuer(row);
+  }
+
+  async getPublicLogo(fileName: string) {
+    const mimeType = logoMimeType(fileName);
+    if (!LOGO_NAME.test(fileName) || !mimeType) {
+      throw new NotFoundException('Logo introuvable.');
+    }
+
+    const logoPath = `uploads/${fileName}`;
+    const profile = await this.prisma.client.issuerProfile.findFirst({
+      where: { logoPath },
+      select: { id: true },
+    });
+    if (!profile) {
+      throw new NotFoundException('Logo introuvable.');
+    }
+
+    const absPath = resolve(process.cwd(), logoPath);
+    try {
+      const stat = await lstat(absPath);
+      if (stat.isFile() && stat.size <= MAX_LOGO_BYTES) {
+        const contents = await readFile(absPath);
+        if (matchesFileSignature(contents, mimeType)) {
+          return { contents, mimeType };
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
       }
     }
-    const row = await this.prisma.client.issuerProfile.update({
-      where: { id: existing.id },
-      data: { logoPath },
-    });
-    return toIssuer(row);
+    throw new NotFoundException('Logo introuvable.');
   }
 }
