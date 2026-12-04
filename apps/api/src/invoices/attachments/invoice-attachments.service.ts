@@ -3,13 +3,14 @@ import * as fs from 'fs';
 import type { InvoiceAttachment as DbAttachment } from '@prisma/client';
 import type { InvoiceAttachment } from '@facturation/core';
 import { PrismaService } from '../../prisma/prisma.service';
+import { discardUpload, writeUpload } from '../../uploads/upload-storage';
 import { attachmentAbsPath } from './attachment-storage';
 
 export interface UploadedAttachment {
   fileName: string;
   storedName: string;
   mimeType: string;
-  sizeBytes: number;
+  contents: Buffer;
 }
 
 function toAttachment(a: DbAttachment): InvoiceAttachment {
@@ -38,15 +39,22 @@ export class InvoiceAttachmentsService {
 
   async add(invoiceId: string, file: UploadedAttachment): Promise<InvoiceAttachment[]> {
     await this.ensureInvoice(invoiceId);
-    await this.prisma.client.invoiceAttachment.create({
-      data: {
-        invoiceId,
-        fileName: file.fileName,
-        storedName: file.storedName,
-        mimeType: file.mimeType,
-        sizeBytes: file.sizeBytes,
-      },
-    });
+    const absPath = attachmentAbsPath(file.storedName);
+    await writeUpload(absPath, file.contents);
+    try {
+      await this.prisma.client.invoiceAttachment.create({
+        data: {
+          invoiceId,
+          fileName: file.fileName,
+          storedName: file.storedName,
+          mimeType: file.mimeType,
+          sizeBytes: file.contents.length,
+        },
+      });
+    } catch (error) {
+      await discardUpload(absPath);
+      throw error;
+    }
     return this.list(invoiceId);
   }
 

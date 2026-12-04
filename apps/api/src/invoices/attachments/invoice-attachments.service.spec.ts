@@ -2,6 +2,9 @@ import 'reflect-metadata';
 import { NotFoundException } from '@nestjs/common';
 import { InvoiceAttachmentsService } from './invoice-attachments.service';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { writeUpload } from '../../uploads/upload-storage';
+
+jest.mock('../../uploads/upload-storage');
 
 function makeRow(over: Record<string, unknown> = {}) {
   return {
@@ -59,8 +62,9 @@ describe('InvoiceAttachmentsService', () => {
       fileName: 'scan.pdf',
       storedName: 'uuid-123.pdf',
       mimeType: 'application/pdf',
-      sizeBytes: 1234,
+      contents: Buffer.from('Document fictif'),
     });
+    expect(writeUpload).toHaveBeenCalledWith(expect.stringContaining('uuid-123.pdf'), expect.any(Buffer));
     expect(invoiceAttachment.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ invoiceId: 'inv1', fileName: 'scan.pdf' }) }),
     );
