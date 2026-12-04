@@ -17,14 +17,17 @@ import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
+import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
 interface LineDraft {
   description: string;
   quantity: string;
-  unitPrice: string;
+  /** Null tant qu'aucun prix n'a été choisi sur cette nouvelle ligne. */
+  unitPrice: string | null;
 }
 
-const EMPTY_LINE: LineDraft = { description: '', quantity: '1', unitPrice: '0' };
+const EMPTY_LINE: LineDraft = { description: '', quantity: '1', unitPrice: null };
+const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
 const SELECT_CLASS =
   'block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50';
 
@@ -72,9 +75,10 @@ export function InvoiceFormPage() {
   const [dueDate, setDueDate] = useState('');
   const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<LineDraft[]>([{ ...EMPTY_LINE }]);
+  const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -133,6 +137,8 @@ export function InvoiceFormPage() {
 
   const selectedProject = projectId ? (projects.find((p) => p.id === projectId) ?? null) : null;
   const effectiveClientId = selectedProject ? selectedProject.companyId : clientId;
+  const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
+  const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
 
   // Sans projet : charge les contacts de l'entreprise choisie pour proposer ses contacts de facturation.
   useEffect(() => {
@@ -165,7 +171,7 @@ export function InvoiceFormPage() {
     clients.find((c) => c.id === id)?.companyName ?? '—';
 
   const totals = computeInvoiceTotals(
-    lines.map((l) => ({ quantity: parseQty(l.quantity), unitPriceCents: dollarsToCents(l.unitPrice) })),
+    lines.map((l) => ({ quantity: parseQty(l.quantity), unitPriceCents: dollarsToCents(l.unitPrice ?? '0') })),
   );
 
   const onProjectChange = (id: string): void => {
@@ -177,8 +183,36 @@ export function InvoiceFormPage() {
   const setLine = (i: number, key: keyof LineDraft, value: string) =>
     setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, [key]: value } : l)));
   const addLine = () => setLines((prev) => [...prev, { ...EMPTY_LINE }]);
+  const addHourlyLine = () => {
+    const line = { ...EMPTY_LINE, unitPrice: hourlyUnitPrice };
+    // La ligne vide affichée à l'ouverture n'est encore qu'un emplacement de saisie.
+    setLines((prev) => (prev.length === 1 && prev[0] === EMPTY_LINE ? [line] : [...prev, line]));
+  };
   const removeLine = (i: number) =>
     setLines((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== i) : prev));
+
+  const selectProduct = (index: number, product: Product) => {
+    const usesHourlyRate =
+      hourlyUnitPrice !== null && HOURLY_UNITS.has(product.unit?.trim().toLowerCase() ?? '');
+    setLines((prev) =>
+      prev.map((line, i) =>
+        i === index
+          ? {
+              ...line,
+              description: product.description ? `${product.name} — ${product.description}` : product.name,
+              unitPrice: usesHourlyRate
+                ? (line.unitPrice ?? hourlyUnitPrice)
+                : centsToInput(product.unitPriceCents),
+            }
+          : line,
+      ),
+    );
+  };
+
+  const onHourlyRateSaved = (updated: Project): void => {
+    setProjects((prev) => prev.map((project) => (project.id === updated.id ? updated : project)));
+    setHourlyRateProject(null);
+  };
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
@@ -203,7 +237,7 @@ export function InvoiceFormPage() {
         lines: lines.map((l) => ({
           description: l.description.trim(),
           quantity: parseQty(l.quantity),
-          unitPriceCents: dollarsToCents(l.unitPrice),
+          unitPriceCents: dollarsToCents(l.unitPrice ?? '0'),
         })),
       };
       const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
@@ -216,7 +250,7 @@ export function InvoiceFormPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" inert={hourlyRateProject !== null}>
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-bold tracking-tight">
           {isEdit ? 'Modifier la facture' : 'Nouvelle facture'}
@@ -362,6 +396,22 @@ export function InvoiceFormPage() {
               )}
             </div>
           </div>
+          {selectedProject && hourlyRateCents === null && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2">
+              <p role="status" className="text-sm text-fg">
+                Aucun taux horaire n’est configuré pour ce chantier.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => setHourlyRateProject(selectedProject)}
+              >
+                Ajouter un taux horaire
+              </Button>
+            </div>
+          )}
         </Card>
 
         {/* Lignes */}
@@ -377,10 +427,7 @@ export function InvoiceFormPage() {
                       value=""
                       onChange={(e) => {
                         const p = products.find((pr) => pr.id === e.target.value);
-                        if (p) {
-                          setLine(i, 'description', p.description ? `${p.name} — ${p.description}` : p.name);
-                          setLine(i, 'unitPrice', centsToInput(p.unitPriceCents));
-                        }
+                        if (p) selectProduct(i, p);
                       }}
                       disabled={submitting}
                       className={`${SELECT_CLASS} text-xs`}
@@ -422,14 +469,14 @@ export function InvoiceFormPage() {
                     label={i === 0 ? 'Prix unit. ($)' : ''}
                     type="text"
                     inputMode="decimal"
-                    value={l.unitPrice}
+                    value={l.unitPrice ?? '0'}
                     onChange={(e) => setLine(i, 'unitPrice', e.target.value)}
                     disabled={submitting}
                   />
                 </div>
                 <div className="col-span-2 flex items-center justify-between gap-1 pb-2">
                   <span className="text-sm text-muted">
-                    {formatCents(computeLineAmountCents(parseQty(l.quantity), dollarsToCents(l.unitPrice)))}
+                    {formatCents(computeLineAmountCents(parseQty(l.quantity), dollarsToCents(l.unitPrice ?? '0')))}
                   </span>
                   <button
                     type="button"
@@ -444,10 +491,21 @@ export function InvoiceFormPage() {
               </div>
             ))}
           </div>
-          <div className="mt-4">
+          <div className="mt-4 flex flex-wrap gap-2">
             <Button type="button" variant="secondary" size="sm" onClick={addLine} disabled={submitting}>
               + Ajouter une ligne
             </Button>
+            {selectedProject && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={addHourlyLine}
+                disabled={submitting}
+              >
+                + Ajouter une ligne horaire
+              </Button>
+            )}
           </div>
         </Card>
 
@@ -500,6 +558,13 @@ export function InvoiceFormPage() {
               : 'Créer la facture'}
         </Button>
       </form>
+      {hourlyRateProject && (
+        <ProjectHourlyRateDialog
+          project={hourlyRateProject}
+          onCancel={() => setHourlyRateProject(null)}
+          onSaved={onHourlyRateSaved}
+        />
+      )}
     </div>
   );
 }

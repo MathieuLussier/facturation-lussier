@@ -3,12 +3,15 @@ import { Badge, Button, Card, Input, Modal, type BadgeTone } from '@facturation/
 import type { Contact, CreateProjectRequest, Project, ProjectStatus } from '@facturation/core';
 import { ApiError } from '../../lib/api';
 import {
+  HOURLY_RATE_ERROR,
   archiveProject,
   createProject,
   deleteProject,
+  parseHourlyRate,
   unarchiveProject,
   updateProject,
 } from '../../lib/projects';
+import { centsToInput } from '../../lib/invoices';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../components/Confirm';
 
@@ -16,6 +19,7 @@ interface ProjectFields {
   name: string;
   status: ProjectStatus;
   notes: string;
+  hourlyRate: string;
   billingContactIds: string[];
 }
 
@@ -23,6 +27,7 @@ const EMPTY_PROJECT: ProjectFields = {
   name: '',
   status: 'ACTIF',
   notes: '',
+  hourlyRate: '',
   billingContactIds: [],
 };
 
@@ -49,24 +54,25 @@ export function ProjectsTab({
   const { notify } = useToast();
   const confirm = useConfirm();
   const [open, setOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [fields, setFields] = useState<ProjectFields>(EMPTY_PROJECT);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const openCreate = () => {
-    setEditingId(null);
+    setEditingProject(null);
     setFields(EMPTY_PROJECT);
     setFormError('');
     setOpen(true);
   };
 
   const openEdit = (p: Project) => {
-    setEditingId(p.id);
+    setEditingProject(p);
     setFields({
       name: p.name,
       status: p.status,
       notes: p.notes ?? '',
+      hourlyRate: p.hourlyRateCents === null ? '' : centsToInput(p.hourlyRateCents),
       billingContactIds: p.billingContacts.map((c) => c.id),
     });
     setFormError('');
@@ -87,6 +93,11 @@ export function ProjectsTab({
       setFormError('Le nom du projet est requis.');
       return;
     }
+    const hourlyRateCents = parseHourlyRate(fields.hourlyRate);
+    if (fields.hourlyRate.trim() && hourlyRateCents === null) {
+      setFormError(HOURLY_RATE_ERROR);
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
@@ -96,17 +107,18 @@ export function ProjectsTab({
         name: fields.name.trim(),
         status: fields.status,
         notes: trim(fields.notes),
+        ...(hourlyRateCents !== editingProject?.hourlyRateCents ? { hourlyRateCents } : {}),
         billingContactIds: fields.billingContactIds,
       };
-      if (editingId) {
+      if (editingProject) {
         const { companyId: _cid, ...updatePayload } = payload;
-        await updateProject(editingId, updatePayload);
+        await updateProject(editingProject.id, updatePayload);
       } else {
         await createProject(payload);
       }
       setOpen(false);
       onRefresh();
-      notify(editingId ? 'Projet mis à jour' : 'Projet créé', 'success');
+      notify(editingProject ? 'Projet mis à jour' : 'Projet créé', 'success');
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "Erreur lors de l'enregistrement.");
     } finally {
@@ -220,7 +232,7 @@ export function ProjectsTab({
       <Modal
         open={open}
         onClose={() => !submitting && setOpen(false)}
-        title={editingId ? 'Modifier le projet' : 'Nouveau projet'}
+        title={editingProject ? 'Modifier le projet' : 'Nouveau projet'}
       >
         {formError && (
           <div
@@ -236,6 +248,14 @@ export function ProjectsTab({
             label="Nom *"
             value={fields.name}
             onChange={(e) => setFields((prev) => ({ ...prev, name: e.target.value }))}
+            disabled={submitting}
+          />
+          <Input
+            id="project-hourly-rate"
+            label="Taux horaire ($/h)"
+            inputMode="decimal"
+            value={fields.hourlyRate}
+            onChange={(e) => setFields((prev) => ({ ...prev, hourlyRate: e.target.value }))}
             disabled={submitting}
           />
           <div className="flex flex-col gap-1">
