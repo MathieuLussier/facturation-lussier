@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -33,6 +34,14 @@ export class ClientsController {
   @Get('directory')
   directory(@Query() query: ListClientsQuery): Promise<Paginated<DirectoryEntry>> {
     return this.clients.directory(query);
+  }
+
+  @Get('export.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="clients.csv"')
+  @Header('Cache-Control', 'no-store')
+  exportCsv(@Query() query: ListClientsQuery): Promise<string> {
+    return this.clients.exportCsv(query);
   }
 
   @Get(':id')

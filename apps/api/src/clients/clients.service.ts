@@ -8,6 +8,7 @@ import type {
   Paginated,
   UpdateClientRequest,
 } from '@facturation/core';
+import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 
 /** Extension de la ligne Prisma pour inclure les compteurs de relations. */
@@ -63,11 +64,7 @@ function toClient(row: ClientRow): Client {
 export class ClientsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async list(params: ListParams): Promise<Paginated<Client>> {
-    const page = params.page ?? DEFAULT_PAGE;
-    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
-    const db = this.prisma.client;
-
+  private listWhere(params: ListParams) {
     // Filtre de recherche textuelle
     const searchFilter = params.search
       ? { companyName: { contains: params.search, mode: 'insensitive' as const } }
@@ -76,7 +73,14 @@ export class ClientsService {
     // Filtre d'archivage : par défaut les actifs ; archivedOnly → uniquement les archivés
     const archivedFilter = params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null };
 
-    const where = { ...searchFilter, ...archivedFilter };
+    return { ...searchFilter, ...archivedFilter };
+  }
+
+  async list(params: ListParams): Promise<Paginated<Client>> {
+    const page = params.page ?? DEFAULT_PAGE;
+    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+    const db = this.prisma.client;
+    const where = this.listWhere(params);
 
     const [rows, total] = await db.$transaction([
       db.client.findMany({
@@ -90,6 +94,39 @@ export class ClientsService {
     ]);
 
     return { items: rows.map(toClient), total, page, pageSize };
+  }
+
+  async exportCsv(params: ListParams): Promise<string> {
+    const rows = await this.prisma.client.client.findMany({
+      where: this.listWhere({ ...params, search: params.search?.trim() }),
+      orderBy: [{ companyName: 'asc' }, { id: 'asc' }],
+      select: {
+        type: true,
+        companyName: true,
+        email: true,
+        phone: true,
+        addressLine: true,
+        city: true,
+        province: true,
+        postalCode: true,
+        country: true,
+      },
+    });
+
+    return accountingCsv(
+      ['Type', 'Nom', 'Courriel', 'Téléphone', 'Adresse', 'Ville', 'Province', 'Code postal', 'Pays'],
+      rows.map((client) => [
+        client.type,
+        client.companyName,
+        client.email,
+        client.phone,
+        client.addressLine,
+        client.city,
+        client.province,
+        client.postalCode,
+        client.country,
+      ]),
+    );
   }
 
   /**
