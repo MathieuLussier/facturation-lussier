@@ -22,13 +22,11 @@ import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 interface LineDraft {
   description: string;
   quantity: string;
-  unitPrice:
-    | { value: string | null; source: 'project' }
-    | { value: string; source: 'catalog' | 'manual' | 'saved' }
-    | null;
+  isHourly: boolean;
+  unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
 }
 
-const EMPTY_LINE: LineDraft = { description: '', quantity: '1', unitPrice: null };
+const EMPTY_LINE: LineDraft = { description: '', quantity: '1', isHourly: false, unitPrice: null };
 const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
 const SELECT_CLASS =
   'block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50';
@@ -124,6 +122,7 @@ export function InvoiceFormPage() {
             ? inv.lines.map((l) => ({
                 description: l.description,
                 quantity: String(l.quantity),
+                isHourly: false,
                 unitPrice: { value: centsToInput(l.unitPriceCents), source: 'saved' },
               }))
             : [{ ...EMPTY_LINE }],
@@ -183,11 +182,12 @@ export function InvoiceFormPage() {
     const nextRate = projects.find((project) => project.id === id)?.hourlyRateCents ?? null;
     const value = nextRate === null ? null : centsToInput(nextRate);
     setLines((prev) =>
-      prev.map((line) =>
-        line.unitPrice?.source === 'project'
-          ? { ...line, unitPrice: { value, source: 'project' } }
-          : line,
-      ),
+      prev.map((line) => {
+        const source = line.unitPrice?.source;
+        if (!line.isHourly || source === 'manual' || source === 'saved') return line;
+        if (value === null && source !== 'project') return line;
+        return { ...line, unitPrice: value === null ? null : { value, source: 'project' } };
+      }),
     );
     setProjectId(id);
     setBillingContactId('');
@@ -200,6 +200,7 @@ export function InvoiceFormPage() {
   const addHourlyLine = () => {
     const line: LineDraft = {
       ...EMPTY_LINE,
+      isHourly: true,
       unitPrice: hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
     };
     // La ligne vide affichée à l'ouverture n'est encore qu'un emplacement de saisie.
@@ -219,6 +220,7 @@ export function InvoiceFormPage() {
         i === index
           ? {
               ...line,
+              isHourly,
               description: product.description ? `${product.name} — ${product.description}` : product.name,
               unitPrice:
                 isHourly && (line.unitPrice?.source === 'manual' || line.unitPrice?.source === 'saved')

@@ -220,13 +220,26 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(missingPrice).toBeVisible();
   await catalog.nth(1).selectOption(service.id);
   await expect(price(1)).toHaveValue('78.00');
+  await addHourlyLine.click();
+  await description(5).fill('Ligne horaire ajoutée sans taux');
+  await page.locator('#line-qty-5').fill('2');
+  await expect(price(5)).toHaveValue('');
 
   await project.selectOption(chantierB.id);
   await expect(warning).toBeHidden();
   await expect(price(0)).toHaveValue('132.75');
-  await expect(price(1)).toHaveValue('78.00');
-  await catalog.nth(1).selectOption(service.id);
   await expect(price(1)).toHaveValue('132.75');
+  await expect(price(5)).toHaveValue('132.75');
+
+  await project.selectOption(chantierSansTaux.id);
+  await expect(warning).toBeVisible();
+  await expect(price(1)).toHaveValue('');
+  await expect(price(5)).toHaveValue('');
+  await expect(price(2)).toHaveValue('55.00');
+  await expect(price(3)).toHaveValue('98,50');
+  await expect(price(4)).toHaveValue('0');
+
+  await project.selectOption(chantierB.id);
   const createdResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/invoices') && response.request().method() === 'POST',
@@ -235,11 +248,14 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   const response = await createdResponse;
   expect(response.status()).toBe(201);
   const created: Invoice = await response.json();
+  expect(created.totalCents).toBe(78701);
   await expect(page).toHaveURL(new RegExp(`/invoices/${created.id}$`));
   const reloaded = await get<Invoice>(`invoices/${created.id}`);
   expect(reloaded.projectId).toBe(chantierB.id);
   expect(reloaded.status).toBe('BROUILLON');
-  expect(reloaded.lines.map((line) => line.unitPriceCents)).toEqual([13275, 13275, 5500, 9850, 0]);
+  expect(reloaded.lines.map((line) => line.unitPriceCents)).toEqual([13275, 13275, 5500, 9850, 0, 13275]);
+  expect(reloaded.subtotalCents).toBe(68450);
+  expect(reloaded.totalCents).toBe(78701);
 
   await page.getByRole('button', { name: 'Modifier', exact: true }).click();
   await expect(price(0)).toHaveValue('132.75');
