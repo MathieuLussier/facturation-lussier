@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test, type APIResponse } from '@playwright/test';
 import type { Client, Contact, Invoice, Product, Project } from '@facturation/core';
 import { login } from './helpers';
@@ -21,7 +22,9 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     read<T>(page.request.post(`/api/${path}`, { headers, data }));
   const get = <T>(path: string) => read<T>(page.request.get(`/api/${path}`, { headers }));
 
-  const client = await post<Client>('clients', { companyName: 'Client fictif — taux par chantier' });
+  const client = await post<Client>('clients', {
+    companyName: `Client fictif taux ${randomUUID().slice(0, 8)}`,
+  });
   const contact = await post<Contact>('contacts', {
     companyId: client.id,
     name: 'Contact fictif',
@@ -56,7 +59,10 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   });
   const invoicePath = `invoices/${draft.id}`;
   const attachmentName = 'bon-de-travail-fictif.png';
-  await page.goto(`/${invoicePath}`);
+  const nav = page.getByRole('navigation').first();
+  await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+  await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
   const fileChooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Ajouter un fichier', exact: true }).click();
   await (await fileChooser).setFiles({
@@ -140,7 +146,10 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   expect(saved.attachments).toEqual(before.attachments);
   expect((await get<Project>(`projects/${chantierA.id}`)).hourlyRateCents).toBe(14525);
 
-  await page.goto(`/clients/${client.id}`);
+  await nav.getByRole('link', { name: 'Clients', exact: true }).click();
+  await page.getByLabel('Rechercher', { exact: true }).fill(client.companyName);
+  await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
+  await page.getByRole('button', { name: `${client.companyName} Société`, exact: true }).click();
   await page.getByRole('button', { name: 'Projets', exact: true }).click();
   await page
     .getByRole('listitem')
@@ -154,7 +163,6 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(settings).toBeHidden();
   expect((await get<Invoice>(invoicePath)).lines).toEqual(saved.lines);
 
-  const nav = page.getByRole('navigation').first();
   await nav.getByRole('link', { name: 'Factures', exact: true }).click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();
   await project.selectOption(chantierA.id);
