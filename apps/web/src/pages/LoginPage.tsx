@@ -2,8 +2,26 @@ import { type FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import { LogIn } from 'lucide-react';
-import { ApiError } from '../lib/api';
+import { ApiError, ApiNetworkError } from '../lib/api';
 import { useAuth } from '../auth/AuthContext';
+
+function loginErrorMessage(error: unknown): string {
+  if (error instanceof ApiNetworkError) {
+    return 'Connexion réseau indisponible. Vérifiez votre connexion Internet et réessayez.';
+  }
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403) {
+      return 'Identifiants incorrects. Vérifiez votre adresse e-mail et votre mot de passe.';
+    }
+    if (error.status === 429) {
+      return 'Trop de tentatives, réessayez plus tard.';
+    }
+    if (error.status >= 500) {
+      return 'Le serveur rencontre un problème. Réessayez dans quelques instants.';
+    }
+  }
+  return 'Impossible de vous connecter. Réessayez dans quelques instants.';
+}
 
 /** Valide les champs du formulaire côté client. */
 function validateForm(email: string, password: string): Record<string, string> {
@@ -42,18 +60,8 @@ export function LoginPage() {
     try {
       await login(email, password);
       void navigate('/', { replace: true });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429) {
-          setGlobalError('Trop de tentatives, réessayez plus tard.');
-        } else if (err.status === 401) {
-          setGlobalError('Identifiants incorrects. Vérifiez votre e-mail et mot de passe.');
-        } else {
-          setGlobalError(err.message);
-        }
-      } else {
-        setGlobalError('Une erreur inattendue est survenue.');
-      }
+    } catch (error) {
+      setGlobalError(loginErrorMessage(error));
     } finally {
       setLoading(false);
     }
