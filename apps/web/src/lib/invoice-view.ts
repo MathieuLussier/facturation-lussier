@@ -24,28 +24,18 @@ export interface DueLabelResult {
  * Retourne un libellé relatif d'échéance et un indicateur de retard.
  * Compare par jour calendaire (pas par timestamp exact).
  *
- * @param dueDate  ISO date string ou null.
- * @param status   Statut courant de la facture.
- * @param today    Date de référence (facilite les tests — pas de Date.now()).
+ * Le jour civil de référence et l'échéance sont représentés à minuit UTC.
  */
 export function relativeDueLabel(
-  dueDate: string | null,
-  status: InvoiceStatus,
-  today: Date,
+  { dueDate, status, totalCents }: Pick<Invoice, 'dueDate' | 'status' | 'totalCents'>,
+  civilDay: Date,
 ): DueLabelResult {
   if (dueDate === null) {
     return { text: '—', overdue: false };
   }
 
-  // Parse the due date at day granularity from the ISO string.
-  const parts = dueDate.slice(0, 10).split('-').map(Number);
-  const [year, month, day] = parts as [number, number, number];
-  const due = new Date(year, month - 1, day);
-
-  const todayNorm = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-
-  const diffMs = due.getTime() - todayNorm.getTime();
-  const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+  const diffMs = Date.parse(dueDate.slice(0, 10)) - civilDay.getTime();
+  const diffDays = diffMs / (1000 * 60 * 60 * 24);
 
   if (diffDays === 0) {
     return { text: "aujourd'hui", overdue: false };
@@ -58,12 +48,10 @@ export function relativeDueLabel(
     };
   }
 
-  // Past due
   const n = Math.abs(diffDays);
-  const isOverdue = status !== 'PAYEE' && status !== 'ANNULEE';
   return {
     text: `il y a ${n} jour${n > 1 ? 's' : ''}`,
-    overdue: isOverdue,
+    overdue: status === 'ENVOYEE' && totalCents > 0,
   };
 }
 
