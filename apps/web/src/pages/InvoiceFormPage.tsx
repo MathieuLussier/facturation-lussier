@@ -23,13 +23,26 @@ interface LineDraft {
   description: string;
   quantity: string;
   isHourly: boolean;
-  unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
+  unitPrice:
+    | { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' }
+    | { value: null; source: 'pending-project'; catalogValue: string }
+    | null;
 }
 
 const EMPTY_LINE: LineDraft = { description: '', quantity: '1', isHourly: false, unitPrice: null };
 const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
 const SELECT_CLASS =
   'block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50';
+
+function applyProjectHourlyPrice(line: LineDraft, value: string | null): LineDraft {
+  const price = line.unitPrice;
+  if (!line.isHourly || price?.source === 'manual' || price?.source === 'saved') return line;
+  if (value !== null) return { ...line, unitPrice: { value, source: 'project' } };
+  if (price?.source === 'pending-project') {
+    return { ...line, unitPrice: { value: price.catalogValue, source: 'catalog' } };
+  }
+  return price?.source === 'project' ? { ...line, unitPrice: null } : line;
+}
 
 function parseQty(v: string): number {
   return Number.parseFloat(v.replace(',', '.')) || 0;
@@ -140,6 +153,19 @@ export function InvoiceFormPage() {
   const effectiveClientId = selectedProject ? selectedProject.companyId : clientId;
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
+  const hasPendingHourlyPrice = lines.some((line) => line.unitPrice?.source === 'pending-project');
+
+  // En édition, la facture et le catalogue peuvent être disponibles avant le chantier.
+  useEffect(() => {
+    if (!selectedProject || !hasPendingHourlyPrice) return;
+    setLines((prev) =>
+      prev.map((line) =>
+        line.unitPrice?.source === 'pending-project'
+          ? applyProjectHourlyPrice(line, hourlyUnitPrice)
+          : line,
+      ),
+    );
+  }, [selectedProject, hourlyUnitPrice, hasPendingHourlyPrice]);
 
   // Sans projet : charge les contacts de l'entreprise choisie pour proposer ses contacts de facturation.
   useEffect(() => {
@@ -181,14 +207,7 @@ export function InvoiceFormPage() {
   const onProjectChange = (id: string): void => {
     const nextRate = projects.find((project) => project.id === id)?.hourlyRateCents ?? null;
     const value = nextRate === null ? null : centsToInput(nextRate);
-    setLines((prev) =>
-      prev.map((line) => {
-        const source = line.unitPrice?.source;
-        if (!line.isHourly || source === 'manual' || source === 'saved') return line;
-        if (value === null && source !== 'project') return line;
-        return { ...line, unitPrice: value === null ? null : { value, source: 'project' } };
-      }),
-    );
+    setLines((prev) => prev.map((line) => applyProjectHourlyPrice(line, value)));
     setProjectId(id);
     setBillingContactId('');
     if (id) setClientId('');
@@ -211,10 +230,13 @@ export function InvoiceFormPage() {
 
   const selectProduct = (index: number, product: Product) => {
     const isHourly = HOURLY_UNITS.has(product.unit?.trim().toLowerCase() ?? '');
-    const prefilledPrice: LineDraft['unitPrice'] =
-      isHourly && hourlyUnitPrice !== null
-        ? { value: hourlyUnitPrice, source: 'project' }
-        : { value: centsToInput(product.unitPriceCents), source: 'catalog' };
+    const catalogValue = centsToInput(product.unitPriceCents);
+    let prefilledPrice: LineDraft['unitPrice'] = { value: catalogValue, source: 'catalog' };
+    if (isHourly && projectId && !selectedProject) {
+      prefilledPrice = { value: null, source: 'pending-project', catalogValue };
+    } else if (isHourly && hourlyUnitPrice !== null) {
+      prefilledPrice = { value: hourlyUnitPrice, source: 'project' };
+    }
     setLines((prev) =>
       prev.map((line, i) =>
         i === index
@@ -239,6 +261,7 @@ export function InvoiceFormPage() {
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
+    if (hasPendingHourlyPrice) return;
     setError('');
     if (!effectiveClientId) {
       setError('Sélectionnez un projet ou un client.');
@@ -588,7 +611,13 @@ export function InvoiceFormPage() {
           </div>
         </Card>
 
-        <Button type="submit" disabled={submitting}>
+        {hasPendingHourlyPrice && (
+          <p role="status" className="text-sm text-muted">
+            Le taux horaire du chantier doit être chargé pour calculer le prix des lignes horaires
+            automatiques.
+          </p>
+        )}
+        <Button type="submit" disabled={submitting || hasPendingHourlyPrice}>
           {isEdit
             ? submitting
               ? 'Enregistrement…'

@@ -285,3 +285,128 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   }
   expect((await get<Project>(`projects/${chantierB.id}`)).hourlyRateCents).toBe(13275);
 });
+
+for (const hourlyRateCents of [13275, null]) {
+  const rateScenario = hourlyRateCents === null ? 'sans taux' : 'avec un taux contractuel';
+
+  test(`en édition, attend le chantier ${rateScenario} avant de fixer le prix automatique`, async ({
+    page,
+  }) => {
+    const loginResponse = page.waitForResponse('**/api/auth/login');
+    await login(page);
+    const { accessToken } = await (await loginResponse).json();
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const post = <T>(path: string, data: object) =>
+      read<T>(page.request.post(`/api/${path}`, { headers, data }));
+
+    const client = await post<Client>('clients', {
+      companyName: `Client fictif liste retardée ${randomUUID().slice(0, 8)}`,
+    });
+    await post<Project>('projects', {
+      companyId: client.id,
+      name: 'Autre chantier fictif du même client',
+      hourlyRateCents: 15650,
+    });
+    const project = await post<Project>('projects', {
+      companyId: client.id,
+      name: 'Chantier fictif sélectionné',
+      hourlyRateCents,
+    });
+    const service = await post<Product>('products', {
+      name: 'Service horaire fictif (liste retardée)',
+      unit: 'heure',
+      unitPriceCents: 7800,
+    });
+    const forfait = await post<Product>('products', {
+      name: 'Forfait fictif (liste retardée)',
+      unit: 'forfait',
+      unitPriceCents: 5500,
+    });
+    const draft = await post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: project.id,
+      lines: [{ description: 'Ligne historique fictive', quantity: 2, unitPriceCents: 10525 }],
+    });
+    const invoicePath = `/invoices/${draft.id}`;
+    const nav = page.getByRole('navigation').first();
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${invoicePath}$`));
+
+    let releaseProjects!: () => void;
+    const projectsPending = new Promise<void>((resolve) => {
+      releaseProjects = resolve;
+    });
+    await page.route('**/api/projects', async (route) => {
+      const response = await route.fetch();
+      await projectsPending;
+      await route.fulfill({ response });
+    });
+
+    const catalog = page.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
+    const addLine = page.getByRole('button', { name: '+ Ajouter une ligne', exact: true });
+    const save = page.getByRole('button', { name: 'Enregistrer', exact: true });
+    const price = (index: number) => page.locator(`#line-price-${index}`);
+    const warning = page.getByText('Aucun taux horaire n’est configuré pour ce chantier.');
+    const notes = page.getByLabel('Notes', { exact: true });
+
+    try {
+      const projectsRequest = page.waitForRequest('**/api/projects');
+      await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+      await projectsRequest;
+      await expect(price(0)).toHaveValue('105.25');
+      await notes.fill('Brouillon fictif saisi pendant le chargement');
+      await addLine.click();
+      await catalog.nth(1).selectOption(service.id);
+      await expect(price(1)).toHaveValue('');
+      await expect(warning).toBeHidden();
+      await expect(save).toBeDisabled();
+
+      await addLine.click();
+      await catalog.nth(2).selectOption(service.id);
+      await price(2).fill('0');
+      await addLine.click();
+      await catalog.nth(3).selectOption(forfait.id);
+      await expect(price(3)).toHaveValue('55.00');
+      await expect(save).toBeDisabled();
+    } finally {
+      releaseProjects();
+    }
+
+    const expectedPrice = hourlyRateCents === null ? '78.00' : '132.75';
+    await expect(page.getByLabel('Projet', { exact: true })).toHaveValue(project.id);
+    await expect(price(0)).toHaveValue('105.25');
+    await expect(price(1)).toHaveValue(expectedPrice);
+    await expect(price(2)).toHaveValue('0');
+    await expect(price(3)).toHaveValue('55.00');
+    await expect(notes).toHaveValue('Brouillon fictif saisi pendant le chargement');
+    if (hourlyRateCents === null) await expect(warning).toBeVisible();
+    else await expect(warning).toBeHidden();
+
+    const savedResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api${invoicePath}`) && response.request().method() === 'PATCH',
+    );
+    await save.click();
+    const response = await savedResponse;
+    const expectedPrices = [10525, hourlyRateCents ?? 7800, 0, 5500];
+    expect(response.request().postDataJSON()).toMatchObject({
+      projectId: project.id,
+      lines: expectedPrices.map((unitPriceCents) => ({ unitPriceCents })),
+    });
+    expect(response.status()).toBe(200);
+    const saved: Invoice = await response.json();
+    expect(saved.projectId).toBe(project.id);
+    expect(saved.status).toBe('BROUILLON');
+    expect(saved.lines.map((line) => line.unitPriceCents)).toEqual(expectedPrices);
+    await expect(page).toHaveURL(new RegExp(`${invoicePath}$`));
+
+    const reloaded = await read<Invoice>(page.request.get(`/api${invoicePath}`, { headers }));
+    expect(reloaded.projectId).toBe(project.id);
+    expect(reloaded.lines.map((line) => line.unitPriceCents)).toEqual(expectedPrices);
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await expect(price(1)).toHaveValue(expectedPrice);
+    await expect(price(2)).toHaveValue('0.00');
+    await expect(notes).toHaveValue('Brouillon fictif saisi pendant le chargement');
+  });
+}
