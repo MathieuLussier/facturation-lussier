@@ -15,7 +15,7 @@
     "dev": "turbo run dev",
     "build": "turbo run build",
     "lint": "turbo run lint",
-    "test": "turbo run test",
+    "test": "node --test scripts/test-local-reset.test.mjs && turbo run test",
     "test:local:reset": "node scripts/test-local-reset.mjs",
     "test:e2e": "playwright test -c e2e/playwright.config.ts",
     "type-check": "turbo run type-check",

@@ -2,7 +2,6 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 
 const DEFAULTS = {
-  DATABASE_URL: 'postgresql://facturation:facturation@127.0.0.1:55432/facturation?schema=public',
   ADMIN_EMAIL: 'admin@facturation.local',
   ADMIN_PASSWORD: 'local-admin-password-not-for-prod',
   JWT_ACCESS_SECRET: 'local-test-access-secret-not-for-prod',
@@ -11,17 +10,19 @@ const DEFAULTS = {
   COOKIE_SECURE: 'false',
 };
 
-const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const LOCAL_HOSTS = new Set(['127.0.0.1', '[::1]']);
+const TEST_DATABASE = 'facturation_test_reset';
+const TEST_ROLE = 'facturation_test_reset';
 const isWindows = process.platform === 'win32';
 
-function buildEnv() {
+function buildEnv(databaseUrl) {
   const parentEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key, value]) => !key.startsWith('=') && value != null),
   );
 
   return {
     ...parentEnv,
-    DATABASE_URL: process.env.LOCAL_TEST_DATABASE_URL ?? DEFAULTS.DATABASE_URL,
+    DATABASE_URL: databaseUrl,
     ADMIN_EMAIL: process.env.LOCAL_TEST_ADMIN_EMAIL ?? DEFAULTS.ADMIN_EMAIL,
     ADMIN_PASSWORD: process.env.LOCAL_TEST_ADMIN_PASSWORD ?? DEFAULTS.ADMIN_PASSWORD,
     JWT_ACCESS_SECRET: process.env.LOCAL_TEST_JWT_ACCESS_SECRET ?? DEFAULTS.JWT_ACCESS_SECRET,
@@ -32,27 +33,40 @@ function buildEnv() {
 }
 
 function parseDatabaseUrl(databaseUrl) {
-  const url = new URL(databaseUrl);
+  if (!databaseUrl) {
+    throw new Error('Set LOCAL_TEST_DATABASE_URL explicitly to the disposable test database.');
+  }
+
+  let url;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    throw new Error('LOCAL_TEST_DATABASE_URL is not a valid PostgreSQL URL.');
+  }
   if (!['postgresql:', 'postgres:'].includes(url.protocol)) {
     throw new Error('LOCAL_TEST_DATABASE_URL must use the postgresql:// protocol.');
   }
-
   if (!LOCAL_HOSTS.has(url.hostname)) {
-    throw new Error(
-      `Refusing to reset non-local database host "${url.hostname}". Use 127.0.0.1, localhost, or ::1.`,
-    );
+    throw new Error('Refusing to reset a host other than literal loopback (127.0.0.1 or [::1]).');
   }
-
-  if (!url.pathname || url.pathname === '/') {
-    throw new Error('LOCAL_TEST_DATABASE_URL must include a database name.');
+  if (url.pathname !== `/${TEST_DATABASE}` || url.username !== TEST_ROLE) {
+    throw new Error(`Refusing to reset: use the dedicated database and role "${TEST_DATABASE}".`);
   }
-
-  const port = Number(url.port || 5432);
+  // Do not allow URL parameters to redirect Prisma to another socket or schema.
+  if ((url.search && url.search !== '?schema=public') || url.hash) {
+    throw new Error('Refusing to reset: only the optional ?schema=public parameter is allowed.');
+  }
+  const port = Number(url.port);
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
-    throw new Error(`Invalid PostgreSQL port "${url.port}".`);
+    throw new Error('LOCAL_TEST_DATABASE_URL must include an explicit PostgreSQL port.');
   }
 
-  return { host: url.hostname, port, database: url.pathname.slice(1) };
+  return {
+    host: url.hostname === '[::1]' ? '::1' : url.hostname,
+    port,
+    database: TEST_DATABASE,
+    databaseUrl: url.href,
+  };
 }
 
 function assertReachable({ host, port }) {
@@ -99,8 +113,8 @@ function run(label, args, env) {
 }
 
 async function main() {
-  const env = buildEnv();
-  const database = parseDatabaseUrl(env.DATABASE_URL);
+  const database = parseDatabaseUrl(process.env.LOCAL_TEST_DATABASE_URL);
+  const env = buildEnv(database.databaseUrl);
 
   console.log(`Local test database: ${database.host}:${database.port}/${database.database}`);
   await assertReachable(database);
