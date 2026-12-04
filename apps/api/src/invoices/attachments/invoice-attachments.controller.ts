@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -13,15 +14,15 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
-import { memoryStorage } from 'multer';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import type { Response } from 'express';
 import type { InvoiceAttachment } from '@facturation/core';
 import { InvoiceAttachmentsService } from './invoice-attachments.service';
 import { RenameAttachmentDto } from './dto/rename-attachment.dto';
-import { decodeOriginalName } from './attachment-storage';
-import { MAX_ATTACHMENT_BYTES, validateUpload } from '../../uploads/upload-validation';
+import { decodeOriginalName, privateAttachmentStorage } from './attachment-storage';
+import { discardUpload } from '../../uploads/upload-storage';
+import { MAX_ATTACHMENT_BYTES, validateAttachmentUpload } from '../../uploads/upload-validation';
 
 @ApiTags('Invoice attachments')
 @Controller('invoices/:invoiceId/attachments')
@@ -36,21 +37,29 @@ export class InvoiceAttachmentsController {
   @Post()
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: memoryStorage(),
+      storage: privateAttachmentStorage,
       limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 },
     }),
   )
   async upload(
     @Param('invoiceId') invoiceId: string,
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: Express.Multer.File | undefined,
   ): Promise<InvoiceAttachment[]> {
-    const { extension, mimeType } = validateUpload(file, 'attachment');
-    return this.attachments.add(invoiceId, {
-      fileName: decodeOriginalName(file.originalname),
-      storedName: `${randomUUID()}${extension}`,
-      mimeType,
-      contents: file.buffer,
-    });
+    if (!file) {
+      throw new BadRequestException('Aucun fichier fourni.');
+    }
+    try {
+      const { extension, mimeType } = await validateAttachmentUpload(file);
+      return await this.attachments.add(invoiceId, {
+        fileName: decodeOriginalName(file.originalname),
+        storedName: `${randomUUID()}${extension}`,
+        mimeType,
+        tempPath: file.path,
+        sizeBytes: file.size,
+      });
+    } finally {
+      await discardUpload(file.path);
+    }
   }
 
   @Patch(':attId')

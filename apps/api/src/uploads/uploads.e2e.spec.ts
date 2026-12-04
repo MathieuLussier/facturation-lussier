@@ -246,9 +246,11 @@ describe('Téléversements API', () => {
       expect.objectContaining({ fileName: 'Réception.pdf', mimeType: 'application/pdf' }),
     ]);
     expect(response.body[0]).not.toHaveProperty('storedName');
-    const [{ storedName }] = rows;
+    const [{ storedName, sizeBytes }] = rows;
     expect(storedName).toMatch(/^[0-9a-f-]{36}\.pdf$/);
+    expect(sizeBytes).toBe(pdf.length);
     expect(await readFile(join(directory, 'storage', 'attachments', storedName))).toEqual(pdf);
+    expect(await readdir(join(directory, 'storage', 'attachments', '.incoming'))).toEqual([]);
 
     const download = `${attachmentsUrl}/piece-fictive/download`;
     await request(app.getHttpServer()).get(download).expect(401);
@@ -302,7 +304,43 @@ describe('Téléversements API', () => {
       .attach('file', pdf, { filename, contentType })
       .expect(400);
     expect(rows).toEqual([]);
-    expect(await readdir(directory)).toEqual([]);
+    const attachments = join(directory, 'storage', 'attachments');
+    expect(await readdir(attachments)).toEqual(['.incoming']);
+    expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+  });
+
+  it("supprime le fichier temporaire si la facture n'existe pas", async () => {
+    await request(app.getHttpServer())
+      .post('/invoices/facture-absente/attachments')
+      .set('Authorization', member)
+      .attach('file', pdf, 'document.pdf')
+      .expect(404);
+
+    expect(rows).toEqual([]);
+    const attachments = join(directory, 'storage', 'attachments');
+    expect(await readdir(attachments)).toEqual(['.incoming']);
+    expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+  });
+
+  it('annule la promotion après une erreur de persistance et conserve le fichier existant', async () => {
+    const attachments = join(directory, 'storage', 'attachments');
+    await mkdir(attachments, { recursive: true });
+    const existing = 'ancien-document.pdf';
+    await writeFile(join(attachments, existing), pdf);
+    jest.spyOn(prisma.invoiceAttachment, 'create').mockImplementationOnce(() => {
+      throw new Error('Erreur de persistance simulée');
+    });
+
+    await request(app.getHttpServer())
+      .post(attachmentsUrl)
+      .set('Authorization', member)
+      .attach('file', pdf, 'document.pdf')
+      .expect(500);
+
+    expect(rows).toEqual([]);
+    expect(await readdir(attachments)).toEqual(['.incoming', existing]);
+    expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+    expect(await readFile(join(attachments, existing))).toEqual(pdf);
   });
 
   it.each([
@@ -316,6 +354,12 @@ describe('Téléversements API', () => {
       .expect(413);
     expect(profile.logoPath).toBeNull();
     expect(rows).toEqual([]);
-    expect(await readdir(directory)).toEqual([]);
+    if (field === 'file') {
+      const attachments = join(directory, 'storage', 'attachments');
+      expect(await readdir(attachments)).toEqual(['.incoming']);
+      expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+    } else {
+      expect(await readdir(directory)).toEqual([]);
+    }
   });
 });

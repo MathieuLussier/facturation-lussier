@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
 import sharp from 'sharp';
 
@@ -39,7 +40,7 @@ export async function validateLogoUpload(file: Express.Multer.File | undefined) 
   if (!file) {
     throw new BadRequestException('Aucun fichier fourni.');
   }
-  const format = validateUpload(file, 'logo');
+  const format = validateUpload(file, file.buffer, 'logo');
   try {
     const image = sharp(file.buffer, { failOn: 'warning', limitInputPixels: MAX_LOGO_PIXELS });
     const { width, height } = await image.metadata();
@@ -56,17 +57,25 @@ export async function validateLogoUpload(file: Express.Multer.File | undefined) 
   return format;
 }
 
-export function validateUpload(file: Express.Multer.File | undefined, kind: 'logo' | 'attachment') {
-  if (!file) {
-    throw new BadRequestException('Aucun fichier fourni.');
+export async function validateAttachmentUpload(file: Express.Multer.File) {
+  const prefix = Buffer.alloc(signatures['image/png'].length);
+  const handle = await open(file.path, 'r');
+  try {
+    const { bytesRead } = await handle.read(prefix);
+    return validateUpload(file, prefix.subarray(0, bytesRead), 'attachment');
+  } finally {
+    await handle.close();
   }
+}
+
+function validateUpload(file: Express.Multer.File, header: Buffer, kind: 'logo' | 'attachment') {
   const extension = extname(file.originalname).toLowerCase();
   const mimeType = (kind === 'logo' ? logoTypes : attachmentTypes)[extension];
   const declaredType = file.mimetype.toLowerCase();
   // Un client qui ne connaît pas le type peut déclarer un flux binaire générique.
   if (
     !mimeType ||
-    !matchesFileSignature(file.buffer, mimeType) ||
+    !matchesFileSignature(header, mimeType) ||
     (declaredType !== mimeType && declaredType !== 'application/octet-stream')
   ) {
     const formats = kind === 'logo' ? 'PNG ou JPEG' : 'PDF, PNG ou JPEG';

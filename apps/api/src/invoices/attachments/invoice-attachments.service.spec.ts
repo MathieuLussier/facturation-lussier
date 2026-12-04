@@ -1,10 +1,11 @@
 import 'reflect-metadata';
 import { NotFoundException } from '@nestjs/common';
+import { link } from 'node:fs/promises';
 import { InvoiceAttachmentsService } from './invoice-attachments.service';
 import type { PrismaService } from '../../prisma/prisma.service';
-import { writeUpload } from '../../uploads/upload-storage';
 
 jest.mock('../../uploads/upload-storage');
+jest.mock('node:fs/promises', () => ({ link: jest.fn() }));
 
 function makeRow(over: Record<string, unknown> = {}) {
   return {
@@ -62,11 +63,17 @@ describe('InvoiceAttachmentsService', () => {
       fileName: 'scan.pdf',
       storedName: 'uuid-123.pdf',
       mimeType: 'application/pdf',
-      contents: Buffer.from('Document fictif'),
+      tempPath: '/fictif/.incoming/uuid',
+      sizeBytes: 1234,
     });
-    expect(writeUpload).toHaveBeenCalledWith(expect.stringContaining('uuid-123.pdf'), expect.any(Buffer));
+    expect(link).toHaveBeenCalledWith(
+      '/fictif/.incoming/uuid',
+      expect.stringContaining('uuid-123.pdf'),
+    );
     expect(invoiceAttachment.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ invoiceId: 'inv1', fileName: 'scan.pdf' }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({ invoiceId: 'inv1', fileName: 'scan.pdf', sizeBytes: 1234 }),
+      }),
     );
     expect(res).toHaveLength(1);
   });
