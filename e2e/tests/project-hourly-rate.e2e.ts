@@ -40,6 +40,10 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     name: 'Chantier fictif B',
     hourlyRateCents: 13275,
   });
+  const chantierSansTaux = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier fictif sans taux',
+  });
   const service = await post<Product>('products', {
     name: 'Service fictif à l’heure',
     unit: 'heure',
@@ -173,12 +177,58 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await addHourlyLine.click();
   await expect(price(1)).toHaveValue('132.75');
   await addLine.click();
-  await expect(price(2)).toHaveValue('0');
+  await expect(price(2)).toHaveValue('');
+  await catalog.nth(2).selectOption(forfait.id);
+  await expect(price(2)).toHaveValue('55.00');
   await catalog.nth(2).selectOption(service.id);
   await expect(price(2)).toHaveValue('132.75');
-  await addLine.click();
-  await catalog.nth(3).selectOption(forfait.id);
-  await expect(price(3)).toHaveValue('55.00');
+
+  await catalog.nth(2).selectOption(forfait.id);
+  await price(2).fill('98,50');
+  await catalog.nth(2).selectOption(service.id);
+  await expect(price(2)).toHaveValue('98,50');
+
+  await description(0).fill('Première ligne fictive');
+  await description(1).fill('Deuxième ligne fictive');
+  const create = page.getByRole('button', { name: 'Créer la facture', exact: true });
+  const missingPrice = page
+    .getByRole('alert')
+    .filter({ hasText: 'Chaque ligne doit avoir un prix unitaire.' });
+  await price(2).fill('');
+  await create.click();
+  await expect(missingPrice).toBeVisible();
+  await expect(price(2)).toHaveValue('');
+  await catalog.nth(2).selectOption(service.id);
+  await expect(price(2)).toHaveValue('132.75');
+
+  await project.selectOption(chantierSansTaux.id);
+  await price(2).fill('');
+  await create.click();
+  await expect(missingPrice).toBeVisible();
+  await expect(price(2)).toHaveValue('');
+  await catalog.nth(2).selectOption(service.id);
+  await expect(price(2)).toHaveValue('78.00');
+
+  await project.selectOption(chantierB.id);
+  await price(2).fill('0');
+  await catalog.nth(2).selectOption(service.id);
+  await expect(price(2)).toHaveValue('0');
+  const createdResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/invoices') && response.request().method() === 'POST',
+  );
+  await create.click();
+  const response = await createdResponse;
+  expect(response.status()).toBe(201);
+  const created: Invoice = await response.json();
+  await expect(page).toHaveURL(new RegExp(`/invoices/${created.id}$`));
+  expect(created.status).toBe('BROUILLON');
+  expect(created.lines.map((line) => line.unitPriceCents)).toEqual([15650, 13275, 0]);
+
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expect(price(2)).toHaveValue('0.00');
+  await catalog.nth(2).selectOption(service.id);
+  await expect(price(2)).toHaveValue('0.00');
 
   for (const hourlyRateCents of [-1, 10.5, '100', 2147483648]) {
     const response = await page.request.patch(`/api/projects/${chantierB.id}`, {

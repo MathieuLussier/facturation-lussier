@@ -22,8 +22,7 @@ import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 interface LineDraft {
   description: string;
   quantity: string;
-  /** Null tant qu'aucun prix n'a été choisi sur cette nouvelle ligne. */
-  unitPrice: string | null;
+  unitPrice: { value: string; source: 'prefilled' | 'manual' | 'saved' } | null;
 }
 
 const EMPTY_LINE: LineDraft = { description: '', quantity: '1', unitPrice: null };
@@ -122,7 +121,7 @@ export function InvoiceFormPage() {
             ? inv.lines.map((l) => ({
                 description: l.description,
                 quantity: String(l.quantity),
-                unitPrice: centsToInput(l.unitPriceCents),
+                unitPrice: { value: centsToInput(l.unitPriceCents), source: 'saved' },
               }))
             : [{ ...EMPTY_LINE }],
         );
@@ -171,7 +170,10 @@ export function InvoiceFormPage() {
     clients.find((c) => c.id === id)?.companyName ?? '—';
 
   const totals = computeInvoiceTotals(
-    lines.map((l) => ({ quantity: parseQty(l.quantity), unitPriceCents: dollarsToCents(l.unitPrice ?? '0') })),
+    lines.map((l) => ({
+      quantity: parseQty(l.quantity),
+      unitPriceCents: dollarsToCents(l.unitPrice?.value ?? ''),
+    })),
   );
 
   const onProjectChange = (id: string): void => {
@@ -180,11 +182,14 @@ export function InvoiceFormPage() {
     if (id) setClientId('');
   };
 
-  const setLine = (i: number, key: keyof LineDraft, value: string) =>
-    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, [key]: value } : l)));
+  const setLine = (i: number, changes: Partial<LineDraft>) =>
+    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...changes } : l)));
   const addLine = () => setLines((prev) => [...prev, { ...EMPTY_LINE }]);
   const addHourlyLine = () => {
-    const line = { ...EMPTY_LINE, unitPrice: hourlyUnitPrice };
+    const line: LineDraft = {
+      ...EMPTY_LINE,
+      unitPrice: hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'prefilled' },
+    };
     // La ligne vide affichée à l'ouverture n'est encore qu'un emplacement de saisie.
     setLines((prev) => (prev.length === 1 && prev[0] === EMPTY_LINE ? [line] : [...prev, line]));
   };
@@ -192,17 +197,19 @@ export function InvoiceFormPage() {
     setLines((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== i) : prev));
 
   const selectProduct = (index: number, product: Product) => {
-    const usesHourlyRate =
-      hourlyUnitPrice !== null && HOURLY_UNITS.has(product.unit?.trim().toLowerCase() ?? '');
+    const isHourly = HOURLY_UNITS.has(product.unit?.trim().toLowerCase() ?? '');
+    const prefilledPrice =
+      (isHourly ? hourlyUnitPrice : null) ?? centsToInput(product.unitPriceCents);
     setLines((prev) =>
       prev.map((line, i) =>
         i === index
           ? {
               ...line,
               description: product.description ? `${product.name} — ${product.description}` : product.name,
-              unitPrice: usesHourlyRate
-                ? (line.unitPrice ?? hourlyUnitPrice)
-                : centsToInput(product.unitPriceCents),
+              unitPrice:
+                isHourly && line.unitPrice && line.unitPrice.source !== 'prefilled'
+                  ? line.unitPrice
+                  : { value: prefilledPrice, source: 'prefilled' },
             }
           : line,
       ),
@@ -225,6 +232,18 @@ export function InvoiceFormPage() {
       setError('Chaque ligne doit avoir une description.');
       return;
     }
+    const invoiceLines: CreateInvoiceRequest['lines'] = [];
+    for (const line of lines) {
+      if (line.unitPrice === null) {
+        setError('Chaque ligne doit avoir un prix unitaire.');
+        return;
+      }
+      invoiceLines.push({
+        description: line.description.trim(),
+        quantity: parseQty(line.quantity),
+        unitPriceCents: dollarsToCents(line.unitPrice.value),
+      });
+    }
     setSubmitting(true);
     try {
       const payload: CreateInvoiceRequest = {
@@ -234,11 +253,7 @@ export function InvoiceFormPage() {
         notes: notes.trim() || undefined,
         issueDate: issueDate ? new Date(issueDate).toISOString() : undefined,
         dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
-        lines: lines.map((l) => ({
-          description: l.description.trim(),
-          quantity: parseQty(l.quantity),
-          unitPriceCents: dollarsToCents(l.unitPrice ?? '0'),
-        })),
+        lines: invoiceLines,
       };
       const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
       navigate(`/invoices/${inv.id}`);
@@ -448,7 +463,7 @@ export function InvoiceFormPage() {
                     label={i === 0 ? 'Description' : ''}
                     type="text"
                     value={l.description}
-                    onChange={(e) => setLine(i, 'description', e.target.value)}
+                    onChange={(e) => setLine(i, { description: e.target.value })}
                     disabled={submitting}
                   />
                 </div>
@@ -459,7 +474,7 @@ export function InvoiceFormPage() {
                     type="text"
                     inputMode="decimal"
                     value={l.quantity}
-                    onChange={(e) => setLine(i, 'quantity', e.target.value)}
+                    onChange={(e) => setLine(i, { quantity: e.target.value })}
                     disabled={submitting}
                   />
                 </div>
@@ -469,14 +484,22 @@ export function InvoiceFormPage() {
                     label={i === 0 ? 'Prix unit. ($)' : ''}
                     type="text"
                     inputMode="decimal"
-                    value={l.unitPrice ?? '0'}
-                    onChange={(e) => setLine(i, 'unitPrice', e.target.value)}
+                    value={l.unitPrice?.value ?? ''}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setLine(i, { unitPrice: value.trim() ? { value, source: 'manual' } : null });
+                    }}
                     disabled={submitting}
                   />
                 </div>
                 <div className="col-span-2 flex items-center justify-between gap-1 pb-2">
                   <span className="text-sm text-muted">
-                    {formatCents(computeLineAmountCents(parseQty(l.quantity), dollarsToCents(l.unitPrice ?? '0')))}
+                    {formatCents(
+                      computeLineAmountCents(
+                        parseQty(l.quantity),
+                        dollarsToCents(l.unitPrice?.value ?? ''),
+                      ),
+                    )}
                   </span>
                   <button
                     type="button"
