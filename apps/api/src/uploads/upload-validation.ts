@@ -1,6 +1,8 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { execFile } from 'node:child_process';
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { promisify } from 'node:util';
 import sharp from 'sharp';
 
 export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
@@ -8,6 +10,10 @@ export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const MAX_LOGO_DIMENSION = 4096;
 const MAX_LOGO_PIXELS = 4 * 1024 * 1024;
 const LOGO_DECODE_TIMEOUT_SECONDS = 3;
+
+const runPdfCheck = promisify(execFile);
+const MAX_CONCURRENT_PDF_CHECKS = 2;
+let activePdfChecks = 0;
 
 const signatures = {
   'image/png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -62,9 +68,53 @@ export async function validateAttachmentUpload(file: Express.Multer.File) {
   const handle = await open(file.path, 'r');
   try {
     const { bytesRead } = await handle.read(prefix);
-    return validateUpload(file, prefix.subarray(0, bytesRead), 'attachment');
+    const format = validateUpload(file, prefix.subarray(0, bytesRead), 'attachment');
+    if (format.mimeType === 'application/pdf') {
+      await validatePdf(file.path);
+    }
+    return format;
   } finally {
     await handle.close();
+  }
+}
+
+async function validatePdf(path: string): Promise<void> {
+  if (activePdfChecks >= MAX_CONCURRENT_PDF_CHECKS) {
+    throw new ServiceUnavailableException(
+      'Vérification des PDF occupée. Réessayez dans un instant.',
+    );
+  }
+  activePdfChecks++;
+  try {
+    const { stdout } = await runPdfCheck(
+      process.execPath,
+      [
+        '--max-old-space-size=32',
+        '--wasm-max-mem-pages=2048', // 128 Mio de mémoire linéaire pour qpdf.
+        require.resolve('./check-pdf.mjs'),
+        path,
+      ],
+      { env: {}, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024, windowsHide: true },
+    );
+    // --show-npages écrit le nombre de pages après le rapport de --check.
+    if (!/^[1-9]\d*$/.test(stdout.trimEnd().split('\n').at(-1) ?? '')) {
+      throw new BadRequestException('PDF sans page lisible.');
+    }
+  } catch (error) {
+    const { code, signal } = error as { code?: number | string; signal?: string };
+    // qpdf signale les erreurs et avertissements avec les statuts 2 et 3.
+    if (
+      code === 2 ||
+      code === 3 ||
+      code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+      signal === 'SIGKILL' ||
+      signal === 'SIGABRT'
+    ) {
+      throw new BadRequestException('PDF illisible ou trop complexe à vérifier.');
+    }
+    throw error;
+  } finally {
+    activePdfChecks--;
   }
 }
 

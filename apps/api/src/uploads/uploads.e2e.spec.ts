@@ -269,6 +269,22 @@ describe('Téléversements API', () => {
     expect(downloaded.body).toEqual(pdf);
   });
 
+  it('refuse un bon PDF incomplet et nettoie le dépôt avant toute création de métadonnées', async () => {
+    const create = jest.spyOn(prisma.invoiceAttachment, 'create');
+    const incomplete = pdf.subarray(0, Math.floor(pdf.length / 2));
+    await request(app.getHttpServer())
+      .post(attachmentsUrl)
+      .set('Authorization', member)
+      .attach('file', incomplete, 'bon-incomplet.pdf')
+      .expect(400);
+
+    expect(create).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
+    const attachments = join(directory, 'storage', 'attachments');
+    expect(await readdir(attachments)).toEqual(['.incoming']);
+    expect(await readdir(join(attachments, '.incoming'))).toEqual([]);
+  });
+
   it("conserve l'accès authentifié aux pièces jointes existantes d'un autre format", async () => {
     const contents = 'Document texte fictif';
     const storedName = 'ancien-document.txt';
