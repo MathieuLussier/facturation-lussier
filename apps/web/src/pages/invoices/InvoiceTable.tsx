@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button } from '@facturation/ui';
-import { Archive, ArchiveRestore, Bell } from 'lucide-react';
-import { formatCents, type Invoice, type InvoiceStatus } from '@facturation/core';
+import { Archive, ArchiveRestore } from 'lucide-react';
+import { formatCents, quebecCivilDay, type Invoice, type InvoiceStatus } from '@facturation/core';
 import { StatusSelect } from '../../components/StatusSelect';
 import {
   formatInvoiceRef,
@@ -16,7 +16,6 @@ interface InvoiceTableProps {
   groupBy: InvoiceGroupBy;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
-  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
 }
 
@@ -25,11 +24,10 @@ export function InvoiceTable({
   groupBy,
   onStatusChange,
   onPayeeRequest,
-  onSendReminder,
   onToggleArchive,
 }: InvoiceTableProps) {
   const navigate = useNavigate();
-  const today = new Date();
+  const civilDay = quebecCivilDay(new Date());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const groups = groupInvoices(items, groupBy);
@@ -75,10 +73,9 @@ export function InvoiceTable({
                 showHeader={groupBy !== 'none'}
                 isCollapsed={isCollapsed}
                 onToggleCollapse={() => toggleCollapse(group.key)}
-                today={today}
+                civilDay={civilDay}
                 onStatusChange={onStatusChange}
                 onPayeeRequest={onPayeeRequest}
-                onSendReminder={onSendReminder}
                 onToggleArchive={onToggleArchive}
                 onRowClick={(id) => navigate(`/invoices/${id}`)}
               />
@@ -109,10 +106,9 @@ interface GroupRowsProps {
   showHeader: boolean;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
-  today: Date;
+  civilDay: Date;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
-  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
 }
@@ -122,10 +118,9 @@ function GroupRows({
   showHeader,
   isCollapsed,
   onToggleCollapse,
-  today,
+  civilDay,
   onStatusChange,
   onPayeeRequest,
-  onSendReminder,
   onToggleArchive,
   onRowClick,
 }: GroupRowsProps) {
@@ -156,10 +151,9 @@ function GroupRows({
           <InvoiceRow
             key={inv.id}
             inv={inv}
-            today={today}
+            civilDay={civilDay}
             onStatusChange={onStatusChange}
             onPayeeRequest={onPayeeRequest}
-            onSendReminder={onSendReminder}
             onToggleArchive={onToggleArchive}
             onRowClick={onRowClick}
           />
@@ -174,24 +168,22 @@ function GroupRows({
 
 interface InvoiceRowProps {
   inv: Invoice;
-  today: Date;
+  civilDay: Date;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
-  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
 }
 
 function InvoiceRow({
   inv,
-  today,
+  civilDay,
   onStatusChange,
   onPayeeRequest,
-  onSendReminder,
   onToggleArchive,
   onRowClick,
 }: InvoiceRowProps) {
-  const dueLabel = relativeDueLabel(inv.dueDate, inv.status, today);
+  const dueLabel = relativeDueLabel(inv, civilDay);
 
   return (
     <tr
@@ -249,12 +241,6 @@ function InvoiceRow({
             )}
             {inv.archivedAt ? 'Désarchiver' : 'Archiver'}
           </Button>
-          {dueLabel.overdue && (
-            <Button variant="secondary" size="sm" onClick={() => onSendReminder(inv)}>
-              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
-              Rappel
-            </Button>
-          )}
         </div>
       </td>
     </tr>

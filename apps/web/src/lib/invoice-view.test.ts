@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Invoice } from '@facturation/core';
+import { quebecCivilDay, type Invoice } from '@facturation/core';
 import {
   formatInvoiceNumber,
   formatInvoiceRef,
@@ -39,7 +39,7 @@ function makeInvoice(overrides: Partial<Invoice> & { id: string }): Invoice {
   };
 }
 
-const TODAY = new Date(2024, 2, 15); // 2024-03-15 (month is 0-based)
+const TODAY = quebecCivilDay(new Date('2024-03-16T03:59:59.999Z'));
 
 // ---------------------------------------------------------------------------
 // formatInvoiceNumber
@@ -82,54 +82,31 @@ describe('formatInvoiceRef', () => {
 // ---------------------------------------------------------------------------
 
 describe('relativeDueLabel', () => {
-  it('returns em dash for null dueDate', () => {
-    const result = relativeDueLabel(null, 'BROUILLON', TODAY);
-    expect(result).toEqual({ text: '—', overdue: false });
-  });
+  it.each([
+    [null, 'ENVOYEE', 100, '—', false],
+    ['2024-03-15T00:00:00.000Z', 'ENVOYEE', 100, "aujourd'hui", false],
+    ['2024-03-16', 'ENVOYEE', 100, 'dans 1 jour', false],
+    ['2024-03-20', 'BROUILLON', 100, 'dans 5 jours', false],
+    ['2024-03-14', 'ENVOYEE', 100, 'il y a 1 jour', true],
+    ['2024-03-13', 'ENVOYEE', 100, 'il y a 2 jours', true],
+    ['2024-03-14', 'BROUILLON', 100, 'il y a 1 jour', false],
+    ['2024-03-14', 'PAYEE', 100, 'il y a 1 jour', false],
+    ['2024-03-14', 'ANNULEE', 100, 'il y a 1 jour', false],
+    ['2024-03-14', 'ENVOYEE', 0, 'il y a 1 jour', false],
+  ] satisfies Array<[string | null, Invoice['status'], number, string, boolean]>)(
+    'calcule le libellé et le retard pour %s (%s, %s cents)',
+    (dueDate, status, totalCents, text, overdue) => {
+      expect(relativeDueLabel({ dueDate, status, totalCents }, TODAY)).toEqual({
+        text,
+        overdue,
+      });
+    },
+  );
 
-  it("returns aujourd'hui for today's date", () => {
-    const result = relativeDueLabel('2024-03-15', 'ENVOYEE', TODAY);
-    expect(result).toEqual({ text: "aujourd'hui", overdue: false });
-  });
-
-  it('returns future label for date in the future', () => {
-    const result = relativeDueLabel('2024-03-16', 'ENVOYEE', TODAY);
-    expect(result).toEqual({ text: 'dans 1 jour', overdue: false });
-  });
-
-  it('uses plural for multiple future days', () => {
-    const result = relativeDueLabel('2024-03-20', 'BROUILLON', TODAY);
-    expect(result).toEqual({ text: 'dans 5 jours', overdue: false });
-  });
-
-  it('marks ENVOYEE past-due as overdue (red)', () => {
-    const result = relativeDueLabel('2024-03-14', 'ENVOYEE', TODAY);
-    expect(result).toEqual({ text: 'il y a 1 jour', overdue: true });
-  });
-
-  it('marks BROUILLON past-due as overdue', () => {
-    const result = relativeDueLabel('2024-03-10', 'BROUILLON', TODAY);
-    expect(result).toEqual({ text: 'il y a 5 jours', overdue: true });
-  });
-
-  it('does NOT mark PAYEE past-due as overdue', () => {
-    const result = relativeDueLabel('2024-03-01', 'PAYEE', TODAY);
-    expect(result).toEqual({ text: 'il y a 14 jours', overdue: false });
-  });
-
-  it('does NOT mark ANNULEE past-due as overdue', () => {
-    const result = relativeDueLabel('2024-02-01', 'ANNULEE', TODAY);
-    expect(result.overdue).toBe(false);
-  });
-
-  it('uses singular for 1 day past', () => {
-    const result = relativeDueLabel('2024-03-14', 'ENVOYEE', TODAY);
-    expect(result.text).toBe('il y a 1 jour');
-  });
-
-  it('uses plural for multiple days past', () => {
-    const result = relativeDueLabel('2024-03-13', 'ENVOYEE', TODAY);
-    expect(result.text).toBe('il y a 2 jours');
+  it("marque l'échéance de la veille en retard à minuit au Québec", () => {
+    const civilDay = quebecCivilDay(new Date('2024-03-16T04:00:00.000Z'));
+    const invoice = { dueDate: '2024-03-15', status: 'ENVOYEE', totalCents: 100 } as const;
+    expect(relativeDueLabel(invoice, civilDay)).toEqual({ text: 'il y a 1 jour', overdue: true });
   });
 });
 

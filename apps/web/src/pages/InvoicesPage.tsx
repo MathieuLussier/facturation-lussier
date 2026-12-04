@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, buttonClasses } from '@facturation/ui';
 import { Layers, Plus } from 'lucide-react';
@@ -13,7 +13,6 @@ import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { InvoiceTable } from './invoices/InvoiceTable';
 import { PaymentModal } from '../components/PaymentModal';
-import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import type { InvoiceGroupBy } from '../lib/invoice-view';
 
 type FilterChip = InvoiceStatus | 'overdue' | 'all';
@@ -29,25 +28,19 @@ const FILTER_CHIPS: Array<{ id: FilterChip; label: string }> = [
 
 export function InvoicesPage() {
   const { notify } = useToast();
-  const [items, setItems] = useState<Invoice[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [activeFilter, setActiveFilter] = useState<FilterChip>('all');
   const [groupBy, setGroupBy] = useState<InvoiceGroupBy>('none');
   const [pendingPayeeId, setPendingPayeeId] = useState<string | null>(null);
-  const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
-
-  const { data, loading, error } = useApiResource(() => {
+  const { data, loading, error, reload } = useApiResource(() => {
     const status: InvoiceStatus | undefined =
       activeFilter !== 'all' && activeFilter !== 'overdue' ? activeFilter : undefined;
     const overdue = activeFilter === 'overdue' ? true : undefined;
     return listInvoices({ status, overdue, archivedOnly: showArchived, pageSize: 500 });
   }, [activeFilter, showArchived]);
 
-  // Copie locale éditable : les mutations de statut/archivage sont optimistes.
-  useEffect(() => {
-    if (data) setItems(data.items);
-  }, [data]);
-  const hitLimit = (data?.items.length ?? 0) === 500;
+  const items = data?.items ?? [];
+  const hitLimit = items.length === 500;
 
   const handleFilterClick = (chip: FilterChip): void => {
     setActiveFilter(chip);
@@ -60,8 +53,8 @@ export function InvoicesPage() {
     paymentMethod?: PaymentMethod,
   ): Promise<void> => {
     try {
-      const updated = await updateInvoiceStatus(id, status, paidAt, paymentMethod);
-      setItems((prev) => prev.map((inv) => (inv.id === id ? updated : inv)));
+      await updateInvoiceStatus(id, status, paidAt, paymentMethod);
+      reload();
       notify('Statut mis à jour', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Erreur lors de la mise à jour.', 'error');
@@ -76,10 +69,12 @@ export function InvoicesPage() {
 
   const toggleArchive = async (inv: Invoice): Promise<void> => {
     try {
-      const updated = inv.archivedAt
-        ? await unarchiveInvoice(inv.id)
-        : await archiveInvoice(inv.id);
-      setItems((prev) => prev.map((i) => (i.id === inv.id ? updated : i)));
+      if (inv.archivedAt) {
+        await unarchiveInvoice(inv.id);
+      } else {
+        await archiveInvoice(inv.id);
+      }
+      reload();
       notify(inv.archivedAt ? 'Facture désarchivée' : 'Facture archivée', 'success');
     } catch (err) {
       notify(
@@ -123,6 +118,7 @@ export function InvoicesPage() {
               <button
                 key={chip.id}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => handleFilterClick(chip.id)}
                 className={[
                   'rounded-full px-3 py-1 text-xs font-medium transition-colors',
@@ -193,21 +189,26 @@ export function InvoicesPage() {
 
         {!loading && !error && items.length === 0 && (
           <div className="py-12 text-center">
-            <p className="mb-4 text-sm text-muted">Aucune facture pour le moment.</p>
-            <Link to="/invoices/new" className={buttonClasses('primary')}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Créer la première facture
-            </Link>
+            {activeFilter === 'overdue' ? (
+              <p className="text-sm text-muted">Aucune facture en retard.</p>
+            ) : (
+              <>
+                <p className="mb-4 text-sm text-muted">Aucune facture pour le moment.</p>
+                <Link to="/invoices/new" className={buttonClasses('primary')}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Créer la première facture
+                </Link>
+              </>
+            )}
           </div>
         )}
 
-        {!loading && items.length > 0 && (
+        {!loading && !error && items.length > 0 && (
           <InvoiceTable
             items={items}
             groupBy={groupBy}
             onStatusChange={(id, status) => void changeStatus(id, status)}
             onPayeeRequest={(id) => setPendingPayeeId(id)}
-            onSendReminder={(inv) => setReminderInvoice(inv)}
             onToggleArchive={(inv) => void toggleArchive(inv)}
           />
         )}
@@ -218,15 +219,6 @@ export function InvoicesPage() {
         onClose={() => setPendingPayeeId(null)}
         onConfirm={handlePaymentConfirm}
       />
-      {reminderInvoice && (
-        <SendInvoiceModal
-          open
-          mode="remind"
-          invoice={reminderInvoice}
-          onClose={() => setReminderInvoice(null)}
-          onSent={() => notify('Rappel envoyé', 'success')}
-        />
-      )}
     </div>
   );
 }
