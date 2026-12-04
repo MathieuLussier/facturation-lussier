@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button } from '@facturation/ui';
-import { Archive, ArchiveRestore } from 'lucide-react';
+import { Archive, ArchiveRestore, Bell } from 'lucide-react';
 import { formatCents, quebecCivilDay, type Invoice, type InvoiceStatus } from '@facturation/core';
 import { StatusSelect } from '../../components/StatusSelect';
 import {
@@ -16,6 +16,7 @@ interface InvoiceTableProps {
   groupBy: InvoiceGroupBy;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
+  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
 }
 
@@ -24,10 +25,13 @@ export function InvoiceTable({
   groupBy,
   onStatusChange,
   onPayeeRequest,
+  onSendReminder,
   onToggleArchive,
 }: InvoiceTableProps) {
   const navigate = useNavigate();
-  const civilDay = quebecCivilDay(new Date());
+  const now = new Date();
+  const civilDay = quebecCivilDay(now);
+  const browserDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const groups = groupInvoices(items, groupBy);
@@ -74,8 +78,10 @@ export function InvoiceTable({
                 isCollapsed={isCollapsed}
                 onToggleCollapse={() => toggleCollapse(group.key)}
                 civilDay={civilDay}
+                browserDay={browserDay}
                 onStatusChange={onStatusChange}
                 onPayeeRequest={onPayeeRequest}
+                onSendReminder={onSendReminder}
                 onToggleArchive={onToggleArchive}
                 onRowClick={(id) => navigate(`/invoices/${id}`)}
               />
@@ -107,8 +113,10 @@ interface GroupRowsProps {
   isCollapsed: boolean;
   onToggleCollapse: () => void;
   civilDay: Date;
+  browserDay: number;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
+  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
 }
@@ -119,8 +127,10 @@ function GroupRows({
   isCollapsed,
   onToggleCollapse,
   civilDay,
+  browserDay,
   onStatusChange,
   onPayeeRequest,
+  onSendReminder,
   onToggleArchive,
   onRowClick,
 }: GroupRowsProps) {
@@ -152,8 +162,10 @@ function GroupRows({
             key={inv.id}
             inv={inv}
             civilDay={civilDay}
+            browserDay={browserDay}
             onStatusChange={onStatusChange}
             onPayeeRequest={onPayeeRequest}
+            onSendReminder={onSendReminder}
             onToggleArchive={onToggleArchive}
             onRowClick={onRowClick}
           />
@@ -169,8 +181,10 @@ function GroupRows({
 interface InvoiceRowProps {
   inv: Invoice;
   civilDay: Date;
+  browserDay: number;
   onStatusChange: (id: string, status: InvoiceStatus) => void;
   onPayeeRequest: (id: string) => void;
+  onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
 }
@@ -178,12 +192,20 @@ interface InvoiceRowProps {
 function InvoiceRow({
   inv,
   civilDay,
+  browserDay,
   onStatusChange,
   onPayeeRequest,
+  onSendReminder,
   onToggleArchive,
   onRowClick,
 }: InvoiceRowProps) {
   const dueLabel = relativeDueLabel(inv, civilDay);
+  // L'action Rappel conserve ses critères d'affichage et le jour local du navigateur.
+  const showReminder =
+    inv.dueDate !== null &&
+    inv.status !== 'PAYEE' &&
+    inv.status !== 'ANNULEE' &&
+    Date.parse(inv.dueDate.slice(0, 10)) < browserDay;
 
   return (
     <tr
@@ -241,6 +263,12 @@ function InvoiceRow({
             )}
             {inv.archivedAt ? 'Désarchiver' : 'Archiver'}
           </Button>
+          {showReminder && (
+            <Button variant="secondary" size="sm" onClick={() => onSendReminder(inv)}>
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+              Rappel
+            </Button>
+          )}
         </div>
       </td>
     </tr>

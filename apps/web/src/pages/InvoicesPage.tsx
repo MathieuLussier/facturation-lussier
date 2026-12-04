@@ -13,6 +13,7 @@ import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { InvoiceTable } from './invoices/InvoiceTable';
 import { PaymentModal } from '../components/PaymentModal';
+import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import type { InvoiceGroupBy } from '../lib/invoice-view';
 
 type FilterChip = InvoiceStatus | 'overdue' | 'all';
@@ -32,6 +33,8 @@ export function InvoicesPage() {
   const [activeFilter, setActiveFilter] = useState<FilterChip>('all');
   const [groupBy, setGroupBy] = useState<InvoiceGroupBy>('none');
   const [pendingPayeeId, setPendingPayeeId] = useState<string | null>(null);
+  const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
+
   const { data, loading, error, reload } = useApiResource(() => {
     const status: InvoiceStatus | undefined =
       activeFilter !== 'all' && activeFilter !== 'overdue' ? activeFilter : undefined;
@@ -209,6 +212,7 @@ export function InvoicesPage() {
             groupBy={groupBy}
             onStatusChange={(id, status) => void changeStatus(id, status)}
             onPayeeRequest={(id) => setPendingPayeeId(id)}
+            onSendReminder={(inv) => setReminderInvoice(inv)}
             onToggleArchive={(inv) => void toggleArchive(inv)}
           />
         )}
@@ -219,6 +223,15 @@ export function InvoicesPage() {
         onClose={() => setPendingPayeeId(null)}
         onConfirm={handlePaymentConfirm}
       />
+      {reminderInvoice && (
+        <SendInvoiceModal
+          open
+          mode="remind"
+          invoice={reminderInvoice}
+          onClose={() => setReminderInvoice(null)}
+          onSent={() => notify('Rappel envoyé', 'success')}
+        />
+      )}
     </div>
   );
 }
