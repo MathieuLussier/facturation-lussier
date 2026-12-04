@@ -16,7 +16,7 @@ import { memoryStorage } from 'multer';
 import type { IssuerProfile } from '@facturation/core';
 import { Public } from '../auth/decorators/public.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { MAX_LOGO_BYTES, validateUpload } from '../uploads/upload-validation';
+import { MAX_LOGO_BYTES, validateLogoUpload } from '../uploads/upload-validation';
 import { IssuerService } from './issuer.service';
 import { UpsertIssuerDto } from './dto/upsert-issuer.dto';
 
@@ -47,7 +47,7 @@ export class IssuerController {
     }),
   )
   async uploadLogo(@UploadedFile() file: Express.Multer.File): Promise<IssuerProfile> {
-    const { extension } = validateUpload(file, 'logo');
+    const { extension } = await validateLogoUpload(file);
     return this.issuer.updateLogo(file.buffer, extension);
   }
 }

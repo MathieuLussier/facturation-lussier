@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import PDFDocument from 'pdfkit';
+import sharp from 'sharp';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { MailService } from '../mail/mail.service';
@@ -138,6 +139,62 @@ describe('Téléversements API', () => {
       .expect('X-Content-Type-Options', 'nosniff')
       .expect(200);
     expect(image.body).toEqual(png);
+  });
+
+  it('remplace le logo par un JPEG décodable', async () => {
+    const uploads = join(directory, 'uploads');
+    await mkdir(uploads);
+    await writeFile(join(uploads, 'logo-123.png'), png);
+    profile.logoPath = 'uploads/logo-123.png';
+    const jpeg = await sharp(png).jpeg().toBuffer();
+
+    const response = await request(app.getHttpServer())
+      .post('/issuer/logo')
+      .set('Authorization', admin)
+      .attach('logo', jpeg, 'logo.jpg')
+      .expect(201);
+
+    expect(await readdir(uploads)).toEqual([response.body.logoPath.slice('uploads/'.length)]);
+    const image = await request(app.getHttpServer())
+      .get(`/${response.body.logoPath}`)
+      .expect('Content-Type', 'image/jpeg')
+      .expect(200);
+    expect(image.body).toEqual(jpeg);
+  });
+
+  it('refuse une image locale incomplète et conserve le logo courant', async () => {
+    const uploads = join(directory, 'uploads');
+    await mkdir(uploads);
+    await writeFile(join(uploads, 'logo-123.png'), png);
+    profile.logoPath = 'uploads/logo-123.png';
+
+    await request(app.getHttpServer())
+      .post('/issuer/logo')
+      .set('Authorization', admin)
+      .attach('logo', png.subarray(0, 45), 'image-incomplete.png')
+      .expect(400);
+
+    expect(profile.logoPath).toBe('uploads/logo-123.png');
+    expect(await readdir(uploads)).toEqual(['logo-123.png']);
+    const image = await request(app.getHttpServer()).get('/uploads/logo-123.png').expect(200);
+    expect(image.body).toEqual(png);
+  });
+
+  it('refuse un logo dont un côté dépasse la limite', async () => {
+    const image = await sharp({
+      create: { width: 4097, height: 1, channels: 3, background: '#fff' },
+    })
+      .png()
+      .toBuffer();
+
+    await request(app.getHttpServer())
+      .post('/issuer/logo')
+      .set('Authorization', admin)
+      .attach('logo', image, 'logo-large.png')
+      .expect(400);
+
+    expect(profile.logoPath).toBeNull();
+    expect(await readdir(directory)).toEqual([]);
   });
 
   it('sert un ancien logo valide et refuse les autres fichiers du répertoire public', async () => {
