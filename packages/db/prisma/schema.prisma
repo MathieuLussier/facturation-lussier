@@ -197,6 +197,7 @@ model InvoiceEmailTrace {
   outcome        InvoiceEmailOutcome
   errorMessage   String?
   lastSuccessAt  DateTime?
+  lastSuccessOrder BigInt?
 
   @@map("invoice_email_traces")
 }

@@ -155,104 +155,126 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(failedTrace.attemptedAt > successfulTrace.attemptedAt).toBe(true);
   });
 
-  it('affiche le rejet reçu après le premier succès même si l’heure civile recule', async () => {
-    const successAt = new Date('2030-01-10T15:00:00.000Z');
-    const failureAt = new Date('2030-01-10T14:59:59.000Z');
+  it('conserve le second succès après un recul de l’heure civile puis un rejet', async () => {
+    const firstSuccessAt = new Date('2030-01-10T15:00:00.000Z');
+    const secondSuccessAt = new Date('2030-01-10T14:59:00.000Z');
+    const failureAt = new Date('2030-01-10T14:58:00.000Z');
     jest.useFakeTimers({
-      now: successAt,
+      now: firstSuccessAt,
       doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
     });
     try {
       sendMail
         .mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } })
+        .mockResolvedValueOnce({ envelope: { to: [nextEmail.to] } })
         .mockRejectedValueOnce(new Error(simulatedSmtpError));
       await mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
       const invoiceBefore = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
 
+      jest.setSystemTime(secondSuccessAt);
+      await mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail);
+      const secondTrace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+      expect(secondTrace.lastSuccessOrder).toBe(secondTrace.attemptOrder);
+      expect(secondTrace.lastSuccessAt).toEqual(secondSuccessAt);
+
       jest.setSystemTime(failureAt);
       await expect(
-        mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+        mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
       ).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
 
       const invoice = await invoices.findById(invoiceId);
       expect(invoice.dueDate).toBe(dueDate.toISOString());
-      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } })).toEqual(invoiceBefore);
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } })).toEqual(
+        invoiceBefore,
+      );
       expect(invoice.emailTrace).toEqual({
         attemptedAt: failureAt.toISOString(),
-        recipients: [nextEmail.to],
-        subject: nextEmail.subject,
+        recipients: [firstEmail.to],
+        subject: firstEmail.subject,
         outcome: 'FAILED',
         errorMessage: INVOICE_EMAIL_ERROR,
-        lastSuccessAt: successAt.toISOString(),
+        lastSuccessAt: secondSuccessAt.toISOString(),
       });
+      const failedTrace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+      expect(failedTrace.attemptOrder).toBeGreaterThan(secondTrace.attemptOrder);
+      expect(failedTrace.lastSuccessOrder).toBe(secondTrace.attemptOrder);
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it('affiche le dernier résultat SMTP à heure égale malgré des écritures inversées', async () => {
-    await numbering.finalizeToEnvoyee(invoiceId);
-    const recipients = ['enveloppe-b@example.test', 'copie-b@example.test'];
-    sendMail
-      .mockRejectedValueOnce(new Error(simulatedSmtpError))
-      .mockResolvedValueOnce({ envelope: { to: recipients } });
+  it.each([
+    { delayedSuccess: false, newerSuccess: true, newerTime: '2030-01-10T15:00:00.123Z' },
+    { delayedSuccess: true, newerSuccess: true, newerTime: '2030-01-10T14:59:00.123Z' },
+    { delayedSuccess: true, newerSuccess: false, newerTime: '2030-01-10T14:59:00.123Z' },
+  ])(
+    'ordonne les écritures inversées (succès retardé=$delayedSuccess, succès suivant=$newerSuccess)',
+    async ({ delayedSuccess, newerSuccess, newerTime }) => {
+      await numbering.finalizeToEnvoyee(invoiceId);
+      const recipients = ['enveloppe-b@example.test', 'copie-b@example.test'];
+      if (delayedSuccess) sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+      else sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+      if (newerSuccess) sendMail.mockResolvedValueOnce({ envelope: { to: recipients } });
+      else sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
 
-    let signalFirstWrite!: () => void;
-    const firstWriteStarted = new Promise<void>((resolve) => {
-      signalFirstWrite = resolve;
-    });
-    let releaseFirstWrite!: () => void;
-    const firstWriteCanResume = new Promise<void>((resolve) => {
-      releaseFirstWrite = resolve;
-    });
-    const firstWorker = new PrismaClient();
-    const delayedClient = firstWorker.$extends({
-      query: {
-        async $executeRaw({ args, query }) {
-          signalFirstWrite();
-          await firstWriteCanResume;
-          return query(args);
+      let signalFirstWrite!: () => void;
+      const firstWriteStarted = new Promise<void>((resolve) => {
+        signalFirstWrite = resolve;
+      });
+      let releaseFirstWrite!: () => void;
+      const firstWriteCanResume = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+      const firstWorker = new PrismaClient();
+      const delayedClient = firstWorker.$extends({
+        query: {
+          async $executeRaw({ args, query }) {
+            signalFirstWrite();
+            await firstWriteCanResume;
+            return query(args);
+          },
         },
-      },
-    });
-    const delayedMailing = new InvoiceMailingService(
-      { client: delayedClient } as PrismaService,
-      numbering,
-    );
+      });
+      const delayedMailing = new InvoiceMailingService(
+        { client: delayedClient } as PrismaService,
+        numbering,
+      );
 
-    const sameTime = '2030-01-10T15:00:00.123Z';
-    jest.useFakeTimers({
-      now: new Date(sameTime),
-      doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
-    });
-    const failedSend = expect(
-      delayedMailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
-    ).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
-    try {
-      await firstWriteStarted;
-      await expect(
-        mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
-      ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-      expect((await invoices.findById(invoiceId)).emailTrace?.outcome).toBe('SUCCEEDED');
-    } finally {
-      releaseFirstWrite();
-      jest.useRealTimers();
+      const delayedTime = '2030-01-10T15:00:00.123Z';
+      jest.useFakeTimers({
+        now: new Date(delayedTime),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      const delayedSend = delayedMailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
+      const delayedResult = delayedSuccess
+        ? expect(delayedSend).resolves.toMatchObject({ sent: true })
+        : expect(delayedSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
       try {
-        await failedSend;
+        await firstWriteStarted;
+        jest.setSystemTime(new Date(newerTime));
+        const newerSend = mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail);
+        if (newerSuccess) await expect(newerSend).resolves.toMatchObject({ sent: true });
+        else await expect(newerSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
       } finally {
-        await firstWorker.$disconnect();
+        releaseFirstWrite();
+        jest.useRealTimers();
+        try {
+          await delayedResult;
+        } finally {
+          await firstWorker.$disconnect();
+        }
       }
-    }
 
-    const invoice = await invoices.findById(invoiceId);
-    expect(invoice.dueDate).toBe(dueDate.toISOString());
-    expect(invoice.emailTrace).toEqual({
-      attemptedAt: sameTime,
-      recipients,
-      subject: nextEmail.subject,
-      outcome: 'SUCCEEDED',
-      errorMessage: null,
-      lastSuccessAt: sameTime,
-    });
-  });
+      const invoice = await invoices.findById(invoiceId);
+      expect(invoice.dueDate).toBe(dueDate.toISOString());
+      expect(invoice.emailTrace).toEqual({
+        attemptedAt: newerTime,
+        recipients: newerSuccess ? recipients : [nextEmail.to],
+        subject: nextEmail.subject,
+        outcome: newerSuccess ? 'SUCCEEDED' : 'FAILED',
+        errorMessage: newerSuccess ? null : INVOICE_EMAIL_ERROR,
+        lastSuccessAt: newerSuccess ? newerTime : delayedTime,
+      });
+    },
+  );
 });

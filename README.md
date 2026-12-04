@@ -72,8 +72,12 @@ e2e contre un PostgreSQL de service.
 - API : `npm run build` puis `node apps/api/dist/main.js` (définir `NODE_ENV=production`,
   les secrets JWT, `DATABASE_URL`, `COOKIE_SECURE=true`, `WEB_ORIGIN`).
 - Migrations en production : `npm run -w @facturation/db db:deploy` (prisma migrate deploy).
-  Pour la migration du rang SMTP, arrêter les anciennes instances API avant de
-  migrer, puis démarrer les nouvelles. La séquence ordonne les réservations sur
+  Pour les migrations des rangs SMTP, suspendre les nouveaux envois, attendre la
+  fin des envois et écritures en cours, puis arrêter toutes les anciennes
+  instances API. Appliquer les migrations avant de démarrer les nouvelles instances.
+  L’heure de succès déjà enregistrée est conservée. Si le dernier essai était
+  un succès, son rang sert de rang initial du succès. Après un échec, un succès
+  historique reçoit le rang initial 0. La séquence ordonne les réservations sur
   une même base PostgreSQL, entre workers et après redémarrage de l'API. Si des
   requêtes concurrentes arrivent à PostgreSQL dans un ordre différent de celui
   des retours SMTP, le rang suit l'ordre des réservations dans PostgreSQL.

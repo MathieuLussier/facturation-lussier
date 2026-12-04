@@ -166,17 +166,19 @@ export class InvoiceMailingService {
   ): Promise<void> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
+    const lastSuccessOrder = outcome === 'SUCCEEDED' ? attemptOrder : null;
     const isNewer = Prisma.sql`EXCLUDED."attemptOrder" > trace."attemptOrder"`;
+    const isNewerSuccess = Prisma.sql`EXCLUDED."lastSuccessOrder" IS NOT NULL AND
+      (trace."lastSuccessOrder" IS NULL OR EXCLUDED."lastSuccessOrder" > trace."lastSuccessOrder")`;
     try {
-      // Le rang choisit le résultat et son heure d'affichage atomiquement.
-      // Le dernier succès évolue indépendamment selon son horodatage.
+      // Un succès écrit après un échec plus récent peut encore être le dernier succès.
       await this.prisma.client.$executeRaw`
         INSERT INTO "invoice_email_traces" AS trace
           ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
-           "errorMessage", "lastSuccessAt")
+           "errorMessage", "lastSuccessAt", "lastSuccessOrder")
         VALUES
           (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
-           ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt})
+           ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder})
         ON CONFLICT ("invoiceId") DO UPDATE SET
           "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
           "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
@@ -184,7 +186,8 @@ export class InvoiceMailingService {
           "subject" = CASE WHEN ${isNewer} THEN EXCLUDED."subject" ELSE trace."subject" END,
           "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
           "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
-          "lastSuccessAt" = GREATEST(trace."lastSuccessAt", EXCLUDED."lastSuccessAt")
+          "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
+          "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
       `;
     } catch {
       this.logger.warn("Impossible d'enregistrer le résultat de l'envoi de la facture.");
