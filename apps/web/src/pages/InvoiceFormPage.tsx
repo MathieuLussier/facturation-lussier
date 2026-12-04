@@ -22,7 +22,10 @@ import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 interface LineDraft {
   description: string;
   quantity: string;
-  unitPrice: { value: string; source: 'prefilled' | 'manual' | 'saved' } | null;
+  unitPrice:
+    | { value: string | null; source: 'project' }
+    | { value: string; source: 'catalog' | 'manual' | 'saved' }
+    | null;
 }
 
 const EMPTY_LINE: LineDraft = { description: '', quantity: '1', unitPrice: null };
@@ -177,6 +180,15 @@ export function InvoiceFormPage() {
   );
 
   const onProjectChange = (id: string): void => {
+    const nextRate = projects.find((project) => project.id === id)?.hourlyRateCents ?? null;
+    const value = nextRate === null ? null : centsToInput(nextRate);
+    setLines((prev) =>
+      prev.map((line) =>
+        line.unitPrice?.source === 'project'
+          ? { ...line, unitPrice: { value, source: 'project' } }
+          : line,
+      ),
+    );
     setProjectId(id);
     setBillingContactId('');
     if (id) setClientId('');
@@ -188,7 +200,7 @@ export function InvoiceFormPage() {
   const addHourlyLine = () => {
     const line: LineDraft = {
       ...EMPTY_LINE,
-      unitPrice: hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'prefilled' },
+      unitPrice: hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
     };
     // La ligne vide affichée à l'ouverture n'est encore qu'un emplacement de saisie.
     setLines((prev) => (prev.length === 1 && prev[0] === EMPTY_LINE ? [line] : [...prev, line]));
@@ -198,8 +210,10 @@ export function InvoiceFormPage() {
 
   const selectProduct = (index: number, product: Product) => {
     const isHourly = HOURLY_UNITS.has(product.unit?.trim().toLowerCase() ?? '');
-    const prefilledPrice =
-      (isHourly ? hourlyUnitPrice : null) ?? centsToInput(product.unitPriceCents);
+    const prefilledPrice: LineDraft['unitPrice'] =
+      isHourly && hourlyUnitPrice !== null
+        ? { value: hourlyUnitPrice, source: 'project' }
+        : { value: centsToInput(product.unitPriceCents), source: 'catalog' };
     setLines((prev) =>
       prev.map((line, i) =>
         i === index
@@ -207,9 +221,9 @@ export function InvoiceFormPage() {
               ...line,
               description: product.description ? `${product.name} — ${product.description}` : product.name,
               unitPrice:
-                isHourly && line.unitPrice && line.unitPrice.source !== 'prefilled'
+                isHourly && (line.unitPrice?.source === 'manual' || line.unitPrice?.source === 'saved')
                   ? line.unitPrice
-                  : { value: prefilledPrice, source: 'prefilled' },
+                  : prefilledPrice,
             }
           : line,
       ),
@@ -234,14 +248,15 @@ export function InvoiceFormPage() {
     }
     const invoiceLines: CreateInvoiceRequest['lines'] = [];
     for (const line of lines) {
-      if (line.unitPrice === null) {
+      const unitPrice = line.unitPrice?.value ?? null;
+      if (unitPrice === null) {
         setError('Chaque ligne doit avoir un prix unitaire.');
         return;
       }
       invoiceLines.push({
         description: line.description.trim(),
         quantity: parseQty(line.quantity),
-        unitPriceCents: dollarsToCents(line.unitPrice.value),
+        unitPriceCents: dollarsToCents(unitPrice),
       });
     }
     setSubmitting(true);
