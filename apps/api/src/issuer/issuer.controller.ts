@@ -1,25 +1,24 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
+  Header,
+  Param,
   Post,
   Put,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
-import { diskStorage } from 'multer';
-import * as path from 'path';
+import { memoryStorage } from 'multer';
 import type { IssuerProfile } from '@facturation/core';
+import { Public } from '../auth/decorators/public.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { MAX_LOGO_BYTES, validateLogoUpload } from '../uploads/upload-validation';
 import { IssuerService } from './issuer.service';
 import { UpsertIssuerDto } from './dto/upsert-issuer.dto';
-
-// Formats supportés par le rendu PDF (PDFKit) : PNG et JPEG.
-const ALLOWED_LOGO_EXT = ['.png', '.jpg', '.jpeg'];
-const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 Mo
 
 @ApiTags('Issuer')
 @Controller('issuer')
@@ -39,32 +38,31 @@ export class IssuerController {
     return this.issuer.upsert(dto);
   }
 
-  // Téléversement du logo (ADMIN) — stocké sur disque sous ./uploads, servi via /uploads.
   @Post('logo')
   @Roles('ADMIN')
   @UseInterceptors(
     FileInterceptor('logo', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (_req, file, cb) => {
-          cb(null, `logo-${Date.now()}${path.extname(file.originalname).toLowerCase()}`);
-        },
-      }),
-      fileFilter: (_req, file, cb) => {
-        const ext = path.extname(file.originalname).toLowerCase();
-        if (ALLOWED_LOGO_EXT.includes(ext)) {
-          cb(null, true);
-        } else {
-          cb(new BadRequestException('Format de logo non supporté. Utilisez PNG ou JPG.'), false);
-        }
-      },
-      limits: { fileSize: MAX_LOGO_BYTES },
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_LOGO_BYTES, files: 1 },
     }),
   )
   async uploadLogo(@UploadedFile() file: Express.Multer.File): Promise<IssuerProfile> {
-    if (!file) {
-      throw new BadRequestException('Aucun fichier fourni.');
-    }
-    return this.issuer.updateLogo(`uploads/${file.filename}`);
+    const { extension } = await validateLogoUpload(file);
+    return this.issuer.updateLogo(file.buffer, extension);
+  }
+}
+
+@ApiTags('Issuer')
+@Controller('uploads')
+export class IssuerLogoController {
+  constructor(private readonly issuer: IssuerService) {}
+
+  // Conserve l'URL publique des logos existants sans exposer le répertoire.
+  @Public()
+  @Get(':fileName')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getLogo(@Param('fileName') fileName: string): Promise<StreamableFile> {
+    const { contents, mimeType } = await this.issuer.getPublicLogo(fileName);
+    return new StreamableFile(contents, { type: mimeType });
   }
 }
