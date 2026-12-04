@@ -1,0 +1,156 @@
+import 'reflect-metadata';
+import type { ConfigService } from '@nestjs/config';
+import * as nodemailer from 'nodemailer';
+import type { IssuerService } from '../issuer/issuer.service';
+import { INVOICE_EMAIL_ERROR, MailService } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { InvoiceMailingService } from './invoice-mailing.service';
+import { InvoiceNumberingService } from './invoice-numbering.service';
+import type { InvoicePdfService } from './invoice-pdf.service';
+import { InvoicesService } from './invoices.service';
+
+// PostgreSQL de test migré, comme pour auth.e2e.spec. Aucun transport SMTP réel.
+jest.mock('nodemailer');
+
+const firstEmail = { to: 'fiction@example.test', subject: 'Facture fictive A' };
+const nextEmail = { to: 'autre-fiction@example.test', subject: 'Facture fictive B' };
+const simulatedSmtpError = 'mot de passe fictif du transport';
+const dueDate = new Date('2030-01-20T00:00:00.000Z');
+
+describe('Trace d’envoi de facture (PostgreSQL)', () => {
+  const prisma = new PrismaService();
+  const db = prisma.client;
+  const numbering = new InvoiceNumberingService(prisma);
+  const mailing = new InvoiceMailingService(prisma, numbering);
+  const invoices = new InvoicesService(prisma, numbering);
+  const pdf = {
+    generate: jest.fn().mockResolvedValue(Buffer.from('PDF fictif')),
+  } as unknown as InvoicePdfService;
+  const issuer = { get: jest.fn().mockResolvedValue(null) } as unknown as IssuerService;
+  const sendMail = jest.fn();
+  let mail: MailService;
+  let clientId: string;
+  let invoiceId: string;
+
+  beforeEach(async () => {
+    sendMail.mockReset();
+    jest.mocked(nodemailer.createTransport).mockReturnValue({ sendMail } as never);
+    const config = {
+      get: (key: string) => (key === 'SMTP_HOST' ? 'smtp.example.test' : undefined),
+    };
+    mail = new MailService(config as ConfigService);
+    const client = await db.client.create({
+      data: { companyName: 'Client fictif', email: 'fiche-client@example.test' },
+    });
+    clientId = client.id;
+    const invoice = await db.invoice.create({
+      data: {
+        clientId,
+        dueDate,
+        subtotalCents: 10000,
+        gstCents: 500,
+        qstCents: 998,
+        totalCents: 11498,
+      },
+    });
+    invoiceId = invoice.id;
+  });
+
+  afterEach(async () => {
+    if (invoiceId) await db.invoice.delete({ where: { id: invoiceId } });
+    if (clientId) await db.client.delete({ where: { id: clientId } });
+    invoiceId = '';
+    clientId = '';
+  });
+
+  afterAll(() => db.$disconnect());
+
+  it('expose un résultat après l’acceptation SMTP, avec l’adresse du transport', async () => {
+    expect((await invoices.findById(invoiceId)).emailTrace).toBeNull();
+    const recipients = ['enveloppe@example.test'];
+    sendMail.mockResolvedValueOnce({ envelope: { to: recipients } });
+    const before = Date.now();
+
+    await expect(mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).resolves.toEqual({
+      sent: true,
+      newStatus: 'ENVOYEE',
+    });
+
+    const result = await invoices.findById(invoiceId);
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining(firstEmail));
+    expect(result).toMatchObject({ status: 'ENVOYEE', clientId, dueDate: dueDate.toISOString() });
+    expect(result.emailTrace).toEqual({
+      attemptedAt: expect.any(String),
+      recipients,
+      subject: firstEmail.subject,
+      outcome: 'SUCCEEDED',
+      errorMessage: null,
+      lastSuccessAt: result.emailTrace?.attemptedAt,
+    });
+    const sentAt = Date.parse(result.emailTrace!.lastSuccessAt!);
+    expect(sentAt).toBeGreaterThanOrEqual(before);
+    expect(sentAt).toBeLessThanOrEqual(Date.now());
+    expect(
+      (await invoices.list({})).items.find((row) => row.id === invoiceId)?.emailTrace,
+    ).toBeUndefined();
+  });
+
+  it('trace le rejet SMTP d’un brouillon, rend son numéro et préserve son échéance', async () => {
+    const year = new Date().getFullYear();
+    const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
+    sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+
+    await expect(
+      mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      message: INVOICE_EMAIL_ERROR,
+    });
+
+    const result = await invoices.findById(invoiceId);
+    expect(result).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      sequenceYear: null,
+      sequenceNo: null,
+      dueDate: dueDate.toISOString(),
+      emailTrace: {
+        attemptedAt: expect.any(String),
+        recipients: [firstEmail.to],
+        subject: firstEmail.subject,
+        outcome: 'FAILED',
+        errorMessage: INVOICE_EMAIL_ERROR,
+        lastSuccessAt: null,
+      },
+    });
+    const counterAfter = await db.invoiceSequence.findUnique({ where: { year } });
+    expect(counterAfter?.lastNumber).toBe(counterBefore?.lastNumber ?? 0);
+    expect(JSON.stringify(result.emailTrace)).not.toContain(simulatedSmtpError);
+  });
+
+  it('conserve la facture et le dernier succès après un nouvel échec', async () => {
+    sendMail
+      .mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } })
+      .mockRejectedValueOnce(new Error(simulatedSmtpError));
+    await mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
+    const invoiceBefore = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+    const successfulTrace = (await invoices.findById(invoiceId)).emailTrace!;
+
+    await expect(
+      mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      message: INVOICE_EMAIL_ERROR,
+    });
+
+    const invoiceAfter = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+    const failedTrace = (await invoices.findById(invoiceId)).emailTrace!;
+    expect(invoiceAfter).toEqual(invoiceBefore);
+    expect(failedTrace).toMatchObject({
+      recipients: [nextEmail.to],
+      subject: nextEmail.subject,
+      outcome: 'FAILED',
+      errorMessage: INVOICE_EMAIL_ERROR,
+      lastSuccessAt: successfulTrace.lastSuccessAt,
+    });
+    expect(failedTrace.attemptedAt > successfulTrace.attemptedAt).toBe(true);
+  });
+});

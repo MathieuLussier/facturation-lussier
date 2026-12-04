@@ -47,6 +47,7 @@ export type {
   Invoice,
   InvoiceLine,
   InvoiceAttachment,
+  InvoiceEmailTrace,
   InvoiceStatus,
   PaymentMethod,
   InvoiceTotals,

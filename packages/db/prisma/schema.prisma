@@ -170,6 +170,7 @@ model Invoice {
   totalCents    Int           @default(0)
   lines         InvoiceLine[]
   attachments   InvoiceAttachment[]
+  emailTrace    InvoiceEmailTrace?
   createdById   String?
   createdBy     User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now())
@@ -179,6 +180,24 @@ model Invoice {
   @@index([projectId])
   @@index([archivedAt])
   @@map("invoices")
+}
+
+enum InvoiceEmailOutcome {
+  SUCCEEDED
+  FAILED
+}
+
+model InvoiceEmailTrace {
+  invoiceId      String              @id
+  invoice        Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  attemptedAt    DateTime
+  recipients     String[]
+  subject        String
+  outcome        InvoiceEmailOutcome
+  errorMessage   String?
+  lastSuccessAt  DateTime?
+
+  @@map("invoice_email_traces")
 }
 
 /** Compteur de numérotation sans trou, une ligne par année (incrémenté en transaction). */

@@ -611,7 +611,7 @@ describe('InvoicesService', () => {
   function fakeMail(configured = true) {
     return {
       isConfigured: configured,
-      sendInvoiceEmail: jest.fn().mockResolvedValue(undefined),
+      sendInvoiceEmail: jest.fn().mockResolvedValue(['client@example.test']),
     } as unknown as MailService;
   }
 
@@ -628,6 +628,35 @@ describe('InvoicesService', () => {
     ).sendInvoice('inv1', { to: 'a@b.com', subject: 'Facture' }, fakePdf(), fakeIssuer(), mail);
     expect(res).toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('sendInvoice garde le succès SMTP et le numéro si la trace ne peut pas être écrite', async () => {
+    const { prisma, invoice, executeRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    invoice.update.mockResolvedValue(
+      makeInvoiceRow({
+        status: 'ENVOYEE',
+        reference: 'FAC-2026-0001',
+        sequenceYear: 2026,
+        sequenceNo: 1,
+      }),
+    );
+    executeRaw.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('erreur DB fictive'));
+    const mail = fakeMail();
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture fictive' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+    expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
+    expect(invoice.update).toHaveBeenCalledTimes(1);
+    expect(executeRaw).toHaveBeenCalledTimes(2);
   });
 
   it('sendInvoice lève 503 si le courriel n’est pas configuré', async () => {
