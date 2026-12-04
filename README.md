@@ -72,6 +72,11 @@ e2e contre un PostgreSQL de service.
 - API : `npm run build` puis `node apps/api/dist/main.js` (définir `NODE_ENV=production`,
   les secrets JWT, `DATABASE_URL`, `COOKIE_SECURE=true`, `WEB_ORIGIN`).
 - Migrations en production : `npm run -w @facturation/db db:deploy` (prisma migrate deploy).
+  Pour la migration du rang SMTP, arrêter les anciennes instances API avant de
+  migrer, puis démarrer les nouvelles. La séquence ordonne les réservations sur
+  une même base PostgreSQL, entre workers et après redémarrage de l'API. Si des
+  requêtes concurrentes arrivent à PostgreSQL dans un ordre différent de celui
+  des retours SMTP, le rang suit l'ordre des réservations dans PostgreSQL.
 - Web : `npm run -w @facturation/web build` → servir `apps/web/dist` derrière un reverse
   proxy qui route `/api` vers l'API.
 - Desktop : `npm --prefix desktop run build:win` (voir `desktop/README`).

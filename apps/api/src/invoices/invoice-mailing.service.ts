@@ -1,4 +1,3 @@
-import { hrtime } from 'node:process';
 import {
   BadRequestException,
   Injectable,
@@ -21,15 +20,9 @@ import { InvoiceNumberingService } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
-// À horodatage égal, le rang suit l'ordre des retours SMTP pendant la durée
-// de vie d'un même processus.
-let lastAttemptOrder = 0n;
-
-function captureEmailAttempt() {
-  const attemptedAt = new Date();
-  const tick = hrtime.bigint();
-  lastAttemptOrder = tick > lastAttemptOrder ? tick : lastAttemptOrder + 1n;
-  return { attemptedAt, attemptOrder: lastAttemptOrder };
+interface EmailAttempt {
+  attemptedAt: Date;
+  attemptOrder: bigint;
 }
 
 /** Référence lisible d'une facture pour les courriels (réf. officielle ou n° interne). */
@@ -65,6 +58,7 @@ function defaultReminderBody(invoice: Invoice): string {
 @Injectable()
 export class InvoiceMailingService {
   private readonly logger = new Logger(InvoiceMailingService.name);
+  private pendingAttemptOrder: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -122,7 +116,7 @@ export class InvoiceMailingService {
         extraAttachments,
       });
     } catch (err) {
-      const attempt = transportAttempted ? captureEmailAttempt() : null;
+      const attempt = transportAttempted ? await this.captureEmailAttempt() : null;
       try {
         if (freshlyFinalized) {
           await this.numbering.revertFinalization(id, invoice.sequenceYear, invoice.sequenceNo);
@@ -137,26 +131,45 @@ export class InvoiceMailingService {
 
     // Le transport a accepté le courriel. Une erreur d'écriture ne doit ni
     // rendre le numéro ni faire croire à l'appelant que l'envoi doit être refait.
-    const attempt = captureEmailAttempt();
-    await this.recordEmailTrace(id, attempt, recipients, dto.subject, 'SUCCEEDED');
+    const attempt = await this.captureEmailAttempt();
+    if (attempt) {
+      await this.recordEmailTrace(id, attempt, recipients, dto.subject, 'SUCCEEDED');
+    }
     return { sent: true, newStatus: invoice.status };
+  }
+
+  private captureEmailAttempt(): Promise<EmailAttempt | null> {
+    const attemptedAt = new Date();
+    // Inscrit le résultat dès le retour SMTP dans l'ordre d'observation du worker.
+    // Seule la réservation du rang est sérialisée, avant la compensation et l'écriture.
+    const reservation = this.pendingAttemptOrder.then(async () => {
+      try {
+        const [{ attemptOrder }] = await this.prisma.client.$queryRaw<{ attemptOrder: bigint }[]>`
+          SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
+        `;
+        return { attemptedAt, attemptOrder };
+      } catch {
+        this.logger.warn("Impossible d'attribuer un rang au résultat SMTP de la facture.");
+        return null;
+      }
+    });
+    this.pendingAttemptOrder = reservation.then(() => undefined);
+    return reservation;
   }
 
   private async recordEmailTrace(
     id: string,
-    { attemptedAt, attemptOrder }: ReturnType<typeof captureEmailAttempt>,
+    { attemptedAt, attemptOrder }: EmailAttempt,
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
   ): Promise<void> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
-    const isNewer = Prisma.sql`
-      (EXCLUDED."attemptedAt", EXCLUDED."attemptOrder") > (trace."attemptedAt", trace."attemptOrder")
-    `;
+    const isNewer = Prisma.sql`EXCLUDED."attemptOrder" > trace."attemptOrder"`;
     try {
-      // Compare l'horodatage et le rang atomiquement. Le dernier succès
-      // évolue indépendamment du résultat affiché.
+      // Le rang choisit le résultat et son heure d'affichage atomiquement.
+      // Le dernier succès évolue indépendamment selon son horodatage.
       await this.prisma.client.$executeRaw`
         INSERT INTO "invoice_email_traces" AS trace
           ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
@@ -165,7 +178,7 @@ export class InvoiceMailingService {
           (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
            ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt})
         ON CONFLICT ("invoiceId") DO UPDATE SET
-          "attemptedAt" = GREATEST(trace."attemptedAt", EXCLUDED."attemptedAt"),
+          "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
           "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
           "recipients" = CASE WHEN ${isNewer} THEN EXCLUDED."recipients" ELSE trace."recipients" END,
           "subject" = CASE WHEN ${isNewer} THEN EXCLUDED."subject" ELSE trace."subject" END,

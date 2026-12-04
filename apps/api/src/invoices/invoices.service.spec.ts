@@ -92,11 +92,14 @@ function makePrisma() {
   const executeRaw = jest.fn().mockResolvedValue(1);
   // queryRaw sert 2 requêtes dans finalizeToEnvoyee : le verrou (SELECT ... FOR
   // UPDATE) renvoie {status,reference}, l'incrément renvoie {lastNumber}. Défaut :
-  // facture BROUILLON non numérotée (chemin nominal). Les tests surchargent au besoin.
+  // facture BROUILLON non numérotée (chemin nominal). Réserve aussi le rang SMTP.
   const queryRaw = jest.fn((strings: unknown): Promise<Array<Record<string, unknown>>> => {
     const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
     if (text.includes('FOR UPDATE')) {
       return Promise.resolve([{ status: 'BROUILLON', reference: null }]);
+    }
+    if (text.includes('nextval')) {
+      return Promise.resolve([{ attemptOrder: 1n }]);
     }
     return Promise.resolve([{ lastNumber: 1 }]);
   });
@@ -657,6 +660,58 @@ describe('InvoicesService', () => {
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
     expect(invoice.update).toHaveBeenCalledTimes(1);
     expect(executeRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
+    const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
+    queryRaw.mockRejectedValueOnce(new Error('erreur DB fictive'));
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture fictive' },
+        fakePdf(),
+        fakeIssuer(),
+        fakeMail(),
+      ),
+    ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('sendInvoice ne laisse pas un résultat SMTP en dépasser un autre pendant la réservation du rang', async () => {
+    const { prisma, invoice, queryRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
+    let releaseFirstRank!: (rows: { attemptOrder: bigint }[]) => void;
+    const firstRank = new Promise<{ attemptOrder: bigint }[]>((resolve) => {
+      releaseFirstRank = resolve;
+    });
+    queryRaw.mockReturnValueOnce(firstRank).mockResolvedValueOnce([{ attemptOrder: 2n }]);
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+    const mail = fakeMail();
+    const send = (subject: string) =>
+      service.sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      );
+
+    const first = send('Facture fictive A');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const second = send('Facture fictive B');
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(2);
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseFirstRank([{ attemptOrder: 1n }]);
+      await Promise.all([first, second]);
+    }
+    expect(queryRaw).toHaveBeenCalledTimes(2);
   });
 
   it('sendInvoice lève 503 si le courriel n’est pas configuré', async () => {
