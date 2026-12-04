@@ -84,6 +84,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Échec de transport signalé par fetch avant toute réponse HTTP. */
+export class ApiNetworkError extends TypeError {}
+
 type RefreshFn = () => Promise<string | null>;
 let _refreshFn: RefreshFn | null = null;
 
@@ -120,6 +123,11 @@ export async function apiFetch<T>(
     ...options,
     headers,
     credentials: 'include',
+  }).catch((error: unknown) => {
+    if (error instanceof TypeError) {
+      throw new ApiNetworkError(error.message, { cause: error });
+    }
+    throw error;
   });
 
   if (response.status === 401 && !retried && _refreshFn) {
