@@ -84,6 +84,7 @@ export function ClientsPage() {
   );
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
+  const canExport = !loading && !error && (data?.clientTotal ?? 0) > 0;
   const listError = error ?? createError;
 
   const submitSearch = (): void => {
@@ -130,7 +131,9 @@ export function ClientsPage() {
           <CsvExportButton
             path={`/clients/export.csv${buildClientsQuery(filters)}`}
             fileName="clients.csv"
-            label="Exporter les clients (CSV)"
+            label="Exporter les fiches clients (CSV)"
+            disabled={!canExport}
+            aria-describedby="clients-csv-scope"
           />
           <Button onClick={() => setModalOpen(true)}>
             <UserPlus className="h-4 w-4" aria-hidden="true" />
@@ -138,6 +141,16 @@ export function ClientsPage() {
           </Button>
         </div>
       </div>
+
+      <p id="clients-csv-scope" className="text-sm text-muted">
+        Le CSV inclut uniquement les fiches d’entreprises et de particuliers qui correspondent aux
+        filtres, sur toutes les pages.
+      </p>
+      {!loading && !error && data?.clientTotal === 0 && total > 0 && (
+        <p role="status" className="text-sm text-muted">
+          Seuls des contacts correspondent aux filtres. Aucune fiche client à télécharger.
+        </p>
+      )}
 
       {/* Barre de filtres */}
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-sm">

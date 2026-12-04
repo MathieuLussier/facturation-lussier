@@ -12,7 +12,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { AuthUser, Client, DirectoryEntry, Paginated } from '@facturation/core';
+import type { AuthUser, Client, DirectoryPage, Paginated } from '@facturation/core';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ClientsService } from './clients.service';
 import { CreateClientDto } from './dto/create-client.dto';
@@ -32,7 +32,7 @@ export class ClientsController {
 
   // Annuaire unifié (entreprises + particuliers + contacts) — AVANT @Get(':id').
   @Get('directory')
-  directory(@Query() query: ListClientsQuery): Promise<Paginated<DirectoryEntry>> {
+  directory(@Query() query: ListClientsQuery): Promise<DirectoryPage> {
     return this.clients.directory(query);
   }
 

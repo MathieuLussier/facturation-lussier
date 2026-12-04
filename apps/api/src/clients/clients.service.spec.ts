@@ -201,11 +201,12 @@ describe('ClientsService', () => {
           { id: 'ct1', name: 'Bob Roy', kind: 'contact', subtitle: 'Acme Inc', companyId: 'c1', archivedAt: null },
           { id: 'c2', name: 'Zoé Bernard', kind: 'individual', subtitle: null, companyId: null, archivedAt: null },
         ])
-        .mockResolvedValueOnce([{ count: 3n }]);
+        .mockResolvedValueOnce([{ total: 3n, clientTotal: 2n }]);
 
       const res = await service.directory({});
 
       expect(res.total).toBe(3);
+      expect(res.clientTotal).toBe(2);
       expect(res.items.map((e) => e.name)).toEqual(['Acme Inc', 'Bob Roy', 'Zoé Bernard']);
       const byName = Object.fromEntries(res.items.map((e) => [e.name, e]));
       expect(byName['Acme Inc'].kind).toBe('company');
@@ -217,7 +218,7 @@ describe('ClientsService', () => {
     });
 
     it('applique la pagination DB (LIMIT/OFFSET) et retourne page/pageSize', async () => {
-      queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ count: 0n }]);
+      queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ total: 0n, clientTotal: 0n }]);
       const res = await service.directory({ page: 3, pageSize: 10 });
       expect(res).toMatchObject({ page: 3, pageSize: 10, total: 0, items: [] });
       // Les paramètres LIMIT/OFFSET sont bien passés à la requête de lignes.

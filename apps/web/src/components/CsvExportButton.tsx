@@ -8,10 +8,14 @@ export function CsvExportButton({
   path,
   fileName,
   label,
+  disabled,
+  'aria-describedby': describedBy,
 }: {
   path: string;
   fileName: string;
   label: string;
+  disabled?: boolean;
+  'aria-describedby'?: string;
 }) {
   const { notify } = useToast();
   const [downloading, setDownloading] = useState(false);
@@ -40,7 +44,8 @@ export function CsvExportButton({
       type="button"
       variant="secondary"
       onClick={() => void download()}
-      disabled={downloading}
+      disabled={disabled || downloading}
+      aria-describedby={describedBy}
     >
       <Download className="h-4 w-4" aria-hidden="true" />
       {downloading ? 'Téléchargement…' : label}

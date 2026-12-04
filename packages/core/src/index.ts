@@ -20,6 +20,7 @@ export type {
   UpdateClientRequest,
   DirectoryEntry,
   DirectoryKind,
+  DirectoryPage,
   Paginated,
 } from './client';
 

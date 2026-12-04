@@ -73,3 +73,8 @@ export interface Paginated<T> {
   page: number;
   pageSize: number;
 }
+
+export interface DirectoryPage extends Paginated<DirectoryEntry> {
+  /** Nombre de fiches clients filtrées sur l’ensemble des pages. */
+  clientTotal: number;
+}

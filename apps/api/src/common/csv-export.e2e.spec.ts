@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { Client, Invoice, Paginated } from '@facturation/core';
+import type { DirectoryPage, Invoice, Paginated } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
@@ -21,6 +21,7 @@ describe('Exports CSV', () => {
   const marker = randomUUID();
   const clientName = `Érable; "Nord" ${marker}`;
   const archivedName = `Érable Sud ${marker}`;
+  const contactName = `Érable contact ${marker}`;
   const clientIds: string[] = [];
   const paidReference = `FAC-2026-0001-${marker}`;
   const oldPaidReference = `FAC-2026-0002-${marker}`;
@@ -56,7 +57,7 @@ describe('Exports CSV', () => {
         addressLine: '1 rue des Pins; "entrée"\r\nBureau 2',
         notes: 'Note fictive interne',
         createdById: userId,
-        contacts: { create: { name: `Érable contact ${marker}` } },
+        contacts: { create: { name: contactName } },
       },
     });
     clientIds.push(client.id);
@@ -173,8 +174,12 @@ describe('Exports CSV', () => {
 
   it('respecte la recherche des clients et échappe les cellules textuelles', async () => {
     const query = { search: marker, page: 2, pageSize: 1 };
-    const page = await get('/clients').query(query).expect(200);
-    expect((page.body as Paginated<Client>).items).toHaveLength(1);
+    const page = await get('/clients/directory').query(query).expect(200);
+    expect(page.body as DirectoryPage).toMatchObject({
+      total: 3,
+      clientTotal: 2,
+    });
+    expect((page.body as DirectoryPage).items).toHaveLength(1);
     const csv = await get('/clients/export.csv')
       .query(query)
       .expect('Content-Type', 'text/csv; charset=utf-8')
@@ -187,7 +192,7 @@ describe('Exports CSV', () => {
     );
     expect(csv.text).toContain(`"INDIVIDUAL";"Z${marker}";;;;"'  =1+1";"QC";;"Canada"\r\n`);
     expect(csv.text).not.toContain(archivedName);
-    expect(csv.text).not.toContain(`Érable contact ${marker}`);
+    expect(csv.text).not.toContain(contactName);
     expect(csv.text).not.toContain('Note fictive interne');
 
     const archived = await get('/clients/export.csv')
@@ -198,5 +203,17 @@ describe('Exports CSV', () => {
       .query({ search: `absent-${marker}` })
       .expect(200);
     expect(empty.text).toBe(clientHeader);
+  });
+
+  it('distingue une recherche qui trouve uniquement un contact dans l’annuaire', async () => {
+    const query = { search: `  ${contactName.toUpperCase()}  ` };
+    const page = await get('/clients/directory').query(query).expect(200);
+    expect(page.body as DirectoryPage).toMatchObject({
+      items: [expect.objectContaining({ name: contactName, kind: 'contact' })],
+      total: 1,
+      clientTotal: 0,
+    });
+    const csv = await get('/clients/export.csv').query(query).expect(200);
+    expect(csv.text).toBe(clientHeader);
   });
 });

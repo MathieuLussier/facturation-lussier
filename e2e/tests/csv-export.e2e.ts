@@ -66,7 +66,7 @@ test('télécharge les CSV des factures et des clients depuis les listes filtré
   await expect(page.getByText(name, { exact: true })).toBeVisible();
   const [clients] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: 'Exporter les clients (CSV)' }).click(),
+    page.getByRole('button', { name: 'Exporter les fiches clients (CSV)' }).click(),
   ]);
   expect(clients.suggestedFilename()).toBe('clients.csv');
   const clientsPath = testInfo.outputPath('clients.csv');
@@ -76,6 +76,105 @@ test('télécharge les CSV des factures et des clients depuis les listes filtré
     '\uFEFF"Type";"Nom";"Courriel";"Téléphone";"Adresse";"Ville";"Province";"Code postal";"Pays"\r\n' +
       `"COMPANY";"${name.replaceAll('"', '""')}";;;"1 rue des Pins; ""entrée""\r\nBureau 2";"' =1+1";"QC";;"Canada"\r\n`,
   );
+});
+
+test('exporte les fiches clients de toutes les pages et explique les résultats de contacts seuls', async ({
+  page,
+  request,
+}, testInfo) => {
+  const authenticated = await request.post('/api/auth/login', {
+    data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+  });
+  await expect(authenticated).toBeOK();
+  const { accessToken } = (await authenticated.json()) as AuthTokens;
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const marker = randomUUID();
+  const names = Array.from({ length: 24 }, (_, index) =>
+    `${marker} Client ${String(index + 1).padStart(2, '0')}`,
+  );
+  const contactName = `${marker} Z Contact exclusif`;
+  const archivedName = `${marker} Client archivé`;
+  const individualEmail = 'particulier-csv@example.invalid';
+
+  async function createClient(companyName: string, type: Client['type'] = 'COMPANY') {
+    const response = await request.post('/api/clients', {
+      headers,
+      data: { companyName, type, email: type === 'INDIVIDUAL' ? individualEmail : undefined },
+    });
+    await expect(response).toBeOK();
+    return (await response.json()) as Client;
+  }
+
+  const company = await createClient(names[0]!);
+  await createClient(names[1]!, 'INDIVIDUAL');
+  for (const name of names.slice(2)) await createClient(name);
+  const archived = await createClient(archivedName);
+  await expect(await request.patch(`/api/clients/${archived.id}/archive`, { headers })).toBeOK();
+  await expect(
+    await request.post('/api/contacts', {
+      headers,
+      data: { name: contactName, companyId: company.id, email: 'contact-csv@example.invalid' },
+    }),
+  ).toBeOK();
+
+  await login(page);
+  await page.getByRole('navigation').first().getByRole('link', { name: 'Clients' }).click();
+  const search = page.getByRole('searchbox', { name: 'Rechercher' });
+  const submit = page.getByRole('button', { name: 'Rechercher' });
+  const exportButton = page.getByRole('button', { name: 'Exporter les fiches clients (CSV)' });
+  await expect(exportButton).toHaveAccessibleDescription(/fiches d’entreprises et de particuliers/);
+
+  await search.fill(contactName);
+  await submit.click();
+  await expect(page.getByText(contactName, { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText(
+    'Seuls des contacts correspondent aux filtres. Aucune fiche client à télécharger.',
+  );
+  await expect(exportButton).toBeDisabled();
+
+  await search.fill(marker);
+  await submit.click();
+  await expect(page.getByText('25 entrées — page 1/2')).toBeVisible();
+  const companyCard = page.getByRole('button', { name: `${company.companyName} Société`, exact: true });
+  await expect(companyCard).toBeVisible();
+  await page.getByRole('button', { name: 'Suivant' }).click();
+  await expect(page.getByText('25 entrées — page 2/2')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: `${contactName} ${company.companyName}`, exact: true }),
+  ).toBeVisible();
+  await expect(companyCard).toHaveCount(0);
+  await expect(exportButton).toBeEnabled();
+
+  async function downloadClientRows(fileName: string): Promise<string[]> {
+    const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
+    expect(download.suggestedFilename()).toBe('clients.csv');
+    const path = testInfo.outputPath(fileName);
+    await download.saveAs(path);
+    const csv = await readFile(path, 'utf8');
+    const [header, ...rows] = csv.trimEnd().split('\r\n');
+    expect(header).toBe(
+      '\uFEFF"Type";"Nom";"Courriel";"Téléphone";"Adresse";"Ville";"Province";"Code postal";"Pays"',
+    );
+    return rows;
+  }
+
+  const rows = await downloadClientRows('clients-actifs.csv');
+  expect(rows).toEqual(
+    names.map((name, index) => {
+      const type = index === 1 ? 'INDIVIDUAL' : 'COMPANY';
+      const email = index === 1 ? `"${individualEmail}"` : '';
+      return `"${type}";"${name}";${email};;;;"QC";;"Canada"`;
+    }),
+  );
+
+  await page.getByRole('checkbox', { name: 'Archivés seulement' }).check();
+  await search.fill(marker);
+  await submit.click();
+  await expect(page.getByText(archivedName, { exact: true })).toBeVisible();
+  await expect(page.getByText('1 entrée — page 1/1')).toBeVisible();
+  expect(await downloadClientRows('clients-archives.csv')).toEqual([
+    `"COMPANY";"${archivedName}";;;;;"QC";;"Canada"`,
+  ]);
 });
 
 test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans envoi', async ({
