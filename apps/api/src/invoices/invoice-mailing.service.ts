@@ -25,6 +25,12 @@ interface EmailAttempt {
   attemptOrder: bigint;
 }
 
+type TransportResult =
+  | { outcome: 'SUCCEEDED'; recipients: string[] }
+  | { outcome: 'FAILED'; error: unknown };
+
+type RankedResult = TransportResult & { attempt?: EmailAttempt };
+
 /** Référence lisible d'une facture pour les courriels (réf. officielle ou n° interne). */
 function invoiceRefLabel(invoice: Invoice): string {
   return invoice.reference ?? `#${invoice.number}`;
@@ -58,7 +64,6 @@ function defaultReminderBody(invoice: Invoice): string {
 @Injectable()
 export class InvoiceMailingService {
   private readonly logger = new Logger(InvoiceMailingService.name);
-  private pendingAttemptOrder: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -100,30 +105,30 @@ export class InvoiceMailingService {
       invoice = await this.numbering.finalizeToEnvoyee(id);
     }
 
-    let recipients: string[];
-    let transportAttempted = false;
+    let result: RankedResult | undefined;
     try {
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(invoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(invoice.id, dto.attachmentIds);
-      transportAttempted = true;
-      recipients = await mail.sendInvoiceEmail({
-        to: dto.to,
-        subject: dto.subject,
-        body: dto.body && dto.body.trim() ? dto.body : defaultSendBody(invoice),
-        pdfBuffer: buffer,
-        attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
-        extraAttachments,
-      });
+      result = await this.sendAndRank(invoice.number, () =>
+        mail.sendInvoiceEmail({
+          to: dto.to,
+          subject: dto.subject,
+          body: dto.body && dto.body.trim() ? dto.body : defaultSendBody(invoice),
+          pdfBuffer: buffer,
+          attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+          extraAttachments,
+        }),
+      );
+      if (result.outcome === 'FAILED') throw result.error;
     } catch (err) {
-      const attempt = transportAttempted ? await this.captureEmailAttempt() : null;
       try {
         if (freshlyFinalized) {
           await this.numbering.revertFinalization(id, invoice.sequenceYear, invoice.sequenceNo);
         }
       } finally {
-        if (attempt) {
-          await this.recordEmailTrace(id, attempt, [dto.to], dto.subject, 'FAILED');
+        if (result?.attempt) {
+          await this.recordEmailTrace(id, result.attempt, [dto.to], dto.subject, 'FAILED');
         }
       }
       throw err;
@@ -131,30 +136,45 @@ export class InvoiceMailingService {
 
     // Le transport a accepté le courriel. Une erreur d'écriture ne doit ni
     // rendre le numéro ni faire croire à l'appelant que l'envoi doit être refait.
-    const attempt = await this.captureEmailAttempt();
-    if (attempt) {
-      await this.recordEmailTrace(id, attempt, recipients, dto.subject, 'SUCCEEDED');
+    if (result.attempt) {
+      await this.recordEmailTrace(id, result.attempt, result.recipients, dto.subject, 'SUCCEEDED');
     }
     return { sent: true, newStatus: invoice.status };
   }
 
-  private captureEmailAttempt(): Promise<EmailAttempt | null> {
-    const attemptedAt = new Date();
-    // Inscrit le résultat dès le retour SMTP dans l'ordre d'observation du worker.
-    // Seule la réservation du rang est sérialisée, avant la compensation et l'écriture.
-    const reservation = this.pendingAttemptOrder.then(async () => {
-      try {
-        const [{ attemptOrder }] = await this.prisma.client.$queryRaw<{ attemptOrder: bigint }[]>`
-          SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
-        `;
-        return { attemptedAt, attemptOrder };
-      } catch {
-        this.logger.warn("Impossible d'attribuer un rang au résultat SMTP de la facture.");
-        return null;
+  private async sendAndRank(number: number, send: () => Promise<string[]>): Promise<RankedResult> {
+    let result: TransportResult | undefined;
+    try {
+      return await this.prisma.client.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+          // Le numéro interne est un entier unique et stable. Le verrou est libéré
+          // par la fin de la transaction, y compris en cas d'erreur ou d'expiration.
+          await tx.$queryRaw`
+            SELECT 1 FROM pg_advisory_xact_lock(hashtext('invoice_email_traces'), ${number}::int)
+          `;
+          try {
+            result = { outcome: 'SUCCEEDED', recipients: await send() };
+          } catch (error) {
+            result = { outcome: 'FAILED', error };
+          }
+          const attemptedAt = new Date();
+          const [{ attemptOrder }] = await tx.$queryRaw<{ attemptOrder: bigint }[]>`
+            SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
+          `;
+          return { ...result, attempt: { attemptedAt, attemptOrder } };
+        },
+        { maxWait: 5_000, timeout: 120_000 },
+      );
+    } catch {
+      if (!result) {
+        throw new ServiceUnavailableException('Impossible de réserver l’envoi de la facture.');
       }
-    });
-    this.pendingAttemptOrder = reservation.then(() => undefined);
-    return reservation;
+      // SMTP a répondu. Si la transaction a expiré, reprendre un rang hors du
+      // verrou risquerait de remplacer un résultat observé par une autre instance.
+      this.logger.warn("Impossible d'attribuer un rang au résultat SMTP de la facture.");
+      return result;
+    }
   }
 
   private async recordEmailTrace(

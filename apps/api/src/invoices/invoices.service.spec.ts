@@ -644,7 +644,12 @@ describe('InvoicesService', () => {
         sequenceNo: 1,
       }),
     );
-    executeRaw.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('erreur DB fictive'));
+    executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      if (strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
+        throw new Error('erreur DB fictive');
+      }
+      return 1;
+    });
     const mail = fakeMail();
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
 
@@ -659,13 +664,13 @@ describe('InvoicesService', () => {
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
     expect(invoice.update).toHaveBeenCalledTimes(1);
-    expect(executeRaw).toHaveBeenCalledTimes(2);
+    expect(executeRaw).toHaveBeenCalledTimes(3);
   });
 
   it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
     const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    queryRaw.mockRejectedValueOnce(new Error('erreur DB fictive'));
+    queryRaw.mockResolvedValueOnce([{}]).mockRejectedValueOnce(new Error('rang indisponible'));
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
 
     await expect(
@@ -677,41 +682,28 @@ describe('InvoicesService', () => {
         fakeMail(),
       ),
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-    expect(executeRaw).not.toHaveBeenCalled();
+    expect(executeRaw).toHaveBeenCalledTimes(1);
     expect(invoice.update).not.toHaveBeenCalled();
   });
 
-  it('sendInvoice ne laisse pas un résultat SMTP en dépasser un autre pendant la réservation du rang', async () => {
+  it('sendInvoice ne passe pas au transport quand le verrou est indisponible', async () => {
     const { prisma, invoice, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    let releaseFirstRank!: (rows: { attemptOrder: bigint }[]) => void;
-    const firstRank = new Promise<{ attemptOrder: bigint }[]>((resolve) => {
-      releaseFirstRank = resolve;
-    });
-    queryRaw.mockReturnValueOnce(firstRank).mockResolvedValueOnce([{ attemptOrder: 2n }]);
-    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+    queryRaw.mockRejectedValueOnce(new Error('verrou indisponible'));
     const mail = fakeMail();
-    const send = (subject: string) =>
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
       service.sendInvoice(
         'inv1',
-        { to: 'client@example.test', subject },
+        { to: 'a@example.test', subject: 'Facture' },
         fakePdf(),
         fakeIssuer(),
         mail,
-      );
-
-    const first = send('Facture fictive A');
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const second = send('Facture fictive B');
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(2);
-      expect(queryRaw).toHaveBeenCalledTimes(1);
-    } finally {
-      releaseFirstRank([{ attemptOrder: 1n }]);
-      await Promise.all([first, second]);
-    }
-    expect(queryRaw).toHaveBeenCalledTimes(2);
+      ),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
   });
 
   it('sendInvoice lève 503 si le courriel n’est pas configuré', async () => {
