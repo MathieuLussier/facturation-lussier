@@ -5,6 +5,8 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Prisma } from '@prisma/client';
 import {
   formatCents,
@@ -110,7 +112,7 @@ export class InvoiceMailingService {
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(invoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(invoice.id, dto.attachmentIds);
-      result = await this.sendAndRank(invoice.number, () =>
+      result = await this.sendAndRank(id, () =>
         mail.sendInvoiceEmail({
           to: dto.to,
           subject: dto.subject,
@@ -142,39 +144,49 @@ export class InvoiceMailingService {
     return { sent: true, newStatus: invoice.status };
   }
 
-  private async sendAndRank(number: number, send: () => Promise<string[]>): Promise<RankedResult> {
-    let result: TransportResult | undefined;
+  private async reserveSend(id: string): Promise<string> {
+    const token = randomUUID();
+    const deadline = performance.now() + 5_000;
+    // Seule l'attente du demandeur est bornée. La réservation appartient à
+    // l'envoi en cours, y compris entre deux connexions à PostgreSQL.
     try {
-      return await this.prisma.client.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-          // Le numéro interne est un entier unique et stable. Le verrou est libéré
-          // par la fin de la transaction, y compris en cas d'erreur ou d'expiration.
-          await tx.$queryRaw`
-            SELECT 1 FROM pg_advisory_xact_lock(hashtext('invoice_email_traces'), ${number}::int)
-          `;
-          try {
-            result = { outcome: 'SUCCEEDED', recipients: await send() };
-          } catch (error) {
-            result = { outcome: 'FAILED', error };
-          }
-          const attemptedAt = new Date();
-          const [{ attemptOrder }] = await tx.$queryRaw<{ attemptOrder: bigint }[]>`
-            SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
-          `;
-          return { ...result, attempt: { attemptedAt, attemptOrder } };
-        },
-        { maxWait: 5_000, timeout: 120_000 },
-      );
+      do {
+        const { count } = await this.prisma.client.invoiceEmailReservation.createMany({
+          data: { invoiceId: id, token },
+          skipDuplicates: true,
+        });
+        if (count === 1) return token;
+        await delay(100);
+      } while (performance.now() < deadline);
     } catch {
-      if (!result) {
-        throw new ServiceUnavailableException('Impossible de réserver l’envoi de la facture.');
-      }
-      // SMTP a répondu. Si la transaction a expiré, reprendre un rang hors du
-      // verrou risquerait de remplacer un résultat observé par une autre instance.
-      this.logger.warn("Impossible d'attribuer un rang au résultat SMTP de la facture.");
-      return result;
+      // Une réservation non confirmée ne permet pas de démarrer le transport.
     }
+    throw new ServiceUnavailableException('Impossible de réserver l’envoi de la facture.');
+  }
+
+  private async sendAndRank(id: string, send: () => Promise<string[]>): Promise<RankedResult> {
+    const token = await this.reserveSend(id);
+    let result: TransportResult;
+    try {
+      result = { outcome: 'SUCCEEDED', recipients: await send() };
+    } catch (error) {
+      result = { outcome: 'FAILED', error };
+    }
+    const attemptedAt = new Date();
+    try {
+      // Une seule instruction réserve le rang et rend la facture disponible.
+      // Un échec SQL laisse la réservation en place pour vérification.
+      const [rank] = await this.prisma.client.$queryRaw<{ attemptOrder: bigint }[]>`
+        DELETE FROM "invoice_email_reservations"
+        WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
+        RETURNING nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
+      `;
+      if (rank) return { ...result, attempt: { attemptedAt, attemptOrder: rank.attemptOrder } };
+    } catch {
+      // Le résultat du transport reste définitif même si PostgreSQL est indisponible.
+    }
+    this.logger.warn(`Rang du résultat SMTP ${result.outcome} non confirmé pour la facture ${id}.`);
+    return result;
   }
 
   private async recordEmailTrace(

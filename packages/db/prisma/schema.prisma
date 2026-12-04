@@ -171,6 +171,7 @@ model Invoice {
   lines         InvoiceLine[]
   attachments   InvoiceAttachment[]
   emailTrace    InvoiceEmailTrace?
+  emailReservation InvoiceEmailReservation?
   createdById   String?
   createdBy     User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now())
@@ -185,6 +186,15 @@ model Invoice {
 enum InvoiceEmailOutcome {
   SUCCEEDED
   FAILED
+}
+
+model InvoiceEmailReservation {
+  invoiceId String   @id
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  token     String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@map("invoice_email_reservations")
 }
 
 model InvoiceEmailTrace {

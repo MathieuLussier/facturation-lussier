@@ -85,6 +85,7 @@ function makePrisma() {
     aggregate: jest.fn(),
   };
   const invoiceLine = { deleteMany: jest.fn() };
+  const reserveEmail = jest.fn().mockResolvedValue({ count: 1 });
   const invoiceAttachment = { findMany: jest.fn().mockResolvedValue([]) };
   const client = { findUnique: jest.fn() };
   const project = { findUnique: jest.fn() };
@@ -108,6 +109,7 @@ function makePrisma() {
     invoice,
     invoiceLine,
     invoiceAttachment,
+    invoiceEmailReservation: { createMany: reserveEmail },
     client,
     project,
     contact,
@@ -128,6 +130,7 @@ function makePrisma() {
     contact,
     executeRaw,
     queryRaw,
+    reserveEmail,
   };
 }
 
@@ -664,13 +667,13 @@ describe('InvoicesService', () => {
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
     expect(invoice.update).toHaveBeenCalledTimes(1);
-    expect(executeRaw).toHaveBeenCalledTimes(3);
+    expect(executeRaw).toHaveBeenCalledTimes(2);
   });
 
   it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
     const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    queryRaw.mockResolvedValueOnce([{}]).mockRejectedValueOnce(new Error('rang indisponible'));
+    queryRaw.mockRejectedValueOnce(new Error('rang indisponible'));
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
 
     await expect(
@@ -682,14 +685,14 @@ describe('InvoicesService', () => {
         fakeMail(),
       ),
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-    expect(executeRaw).toHaveBeenCalledTimes(1);
+    expect(executeRaw).not.toHaveBeenCalled();
     expect(invoice.update).not.toHaveBeenCalled();
   });
 
   it('sendInvoice ne passe pas au transport quand le verrou est indisponible', async () => {
-    const { prisma, invoice, queryRaw } = makePrisma();
+    const { prisma, invoice, reserveEmail } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    queryRaw.mockRejectedValueOnce(new Error('verrou indisponible'));
+    reserveEmail.mockRejectedValueOnce(new Error('réservation indisponible'));
     const mail = fakeMail();
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
 
