@@ -1,7 +1,12 @@
 import 'reflect-metadata';
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { IssuerService } from './issuer.service';
 import type { PrismaService } from '../prisma/prisma.service';
+import { discardUpload, writeUpload } from '../uploads/upload-storage';
+
+jest.mock('../uploads/upload-storage');
+
+const logo = Buffer.from('Logo fictif');
 
 function makeRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -27,7 +32,7 @@ function makePrisma() {
   const model = {
     findFirst: jest.fn(),
     create: jest.fn(),
-    update: jest.fn(),
+    updateManyAndReturn: jest.fn(),
     upsert: jest.fn(),
   };
   return {
@@ -37,6 +42,7 @@ function makePrisma() {
 }
 
 describe('IssuerService', () => {
+  beforeEach(() => jest.clearAllMocks());
   it('get retourne null si aucun profil', async () => {
     const { prisma, model } = makePrisma();
     model.findFirst.mockResolvedValue(null);
@@ -84,21 +90,37 @@ describe('IssuerService', () => {
   it('updateLogo lève NotFound si aucun profil', async () => {
     const { prisma, model } = makePrisma();
     model.findFirst.mockResolvedValue(null);
-    await expect(new IssuerService(prisma).updateLogo('uploads/logo-1.png')).rejects.toBeInstanceOf(
+    await expect(new IssuerService(prisma).updateLogo(logo, '.png')).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(model.update).not.toHaveBeenCalled();
+    expect(model.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(writeUpload).not.toHaveBeenCalled();
   });
 
-  it('updateLogo enregistre le chemin du logo', async () => {
+  it("updateLogo n'efface l'ancien fichier qu'après la mise à jour", async () => {
     const { prisma, model } = makePrisma();
-    model.findFirst.mockResolvedValue(makeRow({ logoPath: null }));
-    model.update.mockResolvedValue(makeRow({ logoPath: 'uploads/logo-1.png' }));
-    const res = await new IssuerService(prisma).updateLogo('uploads/logo-1.png');
-    expect(model.update).toHaveBeenCalledWith({
-      where: { id: 'i1' },
-      data: { logoPath: 'uploads/logo-1.png' },
+    model.findFirst.mockResolvedValue(makeRow({ logoPath: 'uploads/logo-1.png' }));
+    model.updateManyAndReturn.mockImplementation(({ data }) => {
+      expect(discardUpload).not.toHaveBeenCalled();
+      return [makeRow(data)];
     });
-    expect(res.logoPath).toBe('uploads/logo-1.png');
+    const res = await new IssuerService(prisma).updateLogo(logo, '.png');
+    expect(res.logoPath).toMatch(/^uploads\/logo-[0-9a-f-]{36}\.png$/);
+    expect(model.updateManyAndReturn).toHaveBeenCalledWith({
+      where: { id: 'i1', logoPath: 'uploads/logo-1.png' },
+      data: { logoPath: res.logoPath },
+    });
+    expect(discardUpload).toHaveBeenCalledWith(expect.stringContaining('uploads/logo-1.png'));
+  });
+
+  it("updateLogo élimine son fichier si un autre téléversement l'a devancé", async () => {
+    const { prisma, model } = makePrisma();
+    model.findFirst.mockResolvedValue(makeRow({ logoPath: 'uploads/logo-1.png' }));
+    model.updateManyAndReturn.mockResolvedValue([]);
+    await expect(new IssuerService(prisma).updateLogo(logo, '.png')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(discardUpload).toHaveBeenCalledTimes(1);
+    expect(discardUpload).toHaveBeenCalledWith(jest.mocked(writeUpload).mock.calls[0][0]);
   });
 });
