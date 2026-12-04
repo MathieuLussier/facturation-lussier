@@ -1,3 +1,4 @@
+import { hrtime } from 'node:process';
 import {
   BadRequestException,
   Injectable,
@@ -5,6 +6,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   formatCents,
   type Invoice,
@@ -18,6 +20,17 @@ import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceNumberingService } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { attachmentAbsPath } from './attachments/attachment-storage';
+
+// À horodatage égal, le rang suit l'ordre des retours SMTP pendant la durée
+// de vie d'un même processus.
+let lastAttemptOrder = 0n;
+
+function captureEmailAttempt() {
+  const attemptedAt = new Date();
+  const tick = hrtime.bigint();
+  lastAttemptOrder = tick > lastAttemptOrder ? tick : lastAttemptOrder + 1n;
+  return { attemptedAt, attemptOrder: lastAttemptOrder };
+}
 
 /** Référence lisible d'une facture pour les courriels (réf. officielle ou n° interne). */
 function invoiceRefLabel(invoice: Invoice): string {
@@ -109,14 +122,14 @@ export class InvoiceMailingService {
         extraAttachments,
       });
     } catch (err) {
-      const attemptedAt = new Date();
+      const attempt = transportAttempted ? captureEmailAttempt() : null;
       try {
         if (freshlyFinalized) {
           await this.numbering.revertFinalization(id, invoice.sequenceYear, invoice.sequenceNo);
         }
       } finally {
-        if (transportAttempted) {
-          await this.recordEmailTrace(id, attemptedAt, [dto.to], dto.subject, 'FAILED');
+        if (attempt) {
+          await this.recordEmailTrace(id, attempt, [dto.to], dto.subject, 'FAILED');
         }
       }
       throw err;
@@ -124,38 +137,40 @@ export class InvoiceMailingService {
 
     // Le transport a accepté le courriel. Une erreur d'écriture ne doit ni
     // rendre le numéro ni faire croire à l'appelant que l'envoi doit être refait.
-    await this.recordEmailTrace(id, new Date(), recipients, dto.subject, 'SUCCEEDED');
+    const attempt = captureEmailAttempt();
+    await this.recordEmailTrace(id, attempt, recipients, dto.subject, 'SUCCEEDED');
     return { sent: true, newStatus: invoice.status };
   }
 
   private async recordEmailTrace(
     id: string,
-    attemptedAt: Date,
+    { attemptedAt, attemptOrder }: ReturnType<typeof captureEmailAttempt>,
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
   ): Promise<void> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
+    const isNewer = Prisma.sql`
+      (EXCLUDED."attemptedAt", EXCLUDED."attemptOrder") > (trace."attemptedAt", trace."attemptOrder")
+    `;
     try {
-      // Une écriture retardée ne remplace pas un résultat plus récent. Le
-      // dernier succès évolue indépendamment du résultat affiché.
+      // Compare l'horodatage et le rang atomiquement. Le dernier succès
+      // évolue indépendamment du résultat affiché.
       await this.prisma.client.$executeRaw`
         INSERT INTO "invoice_email_traces" AS trace
-          ("invoiceId", "attemptedAt", "recipients", "subject", "outcome", "errorMessage", "lastSuccessAt")
+          ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
+           "errorMessage", "lastSuccessAt")
         VALUES
-          (${id}, ${attemptedAt}, ${recipients}, ${subject}, ${outcome}::"InvoiceEmailOutcome",
-           ${errorMessage}, ${lastSuccessAt})
+          (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
+           ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt})
         ON CONFLICT ("invoiceId") DO UPDATE SET
           "attemptedAt" = GREATEST(trace."attemptedAt", EXCLUDED."attemptedAt"),
-          "recipients" = CASE WHEN EXCLUDED."attemptedAt" >= trace."attemptedAt"
-            THEN EXCLUDED."recipients" ELSE trace."recipients" END,
-          "subject" = CASE WHEN EXCLUDED."attemptedAt" >= trace."attemptedAt"
-            THEN EXCLUDED."subject" ELSE trace."subject" END,
-          "outcome" = CASE WHEN EXCLUDED."attemptedAt" >= trace."attemptedAt"
-            THEN EXCLUDED."outcome" ELSE trace."outcome" END,
-          "errorMessage" = CASE WHEN EXCLUDED."attemptedAt" >= trace."attemptedAt"
-            THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
+          "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
+          "recipients" = CASE WHEN ${isNewer} THEN EXCLUDED."recipients" ELSE trace."recipients" END,
+          "subject" = CASE WHEN ${isNewer} THEN EXCLUDED."subject" ELSE trace."subject" END,
+          "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
+          "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
           "lastSuccessAt" = GREATEST(trace."lastSuccessAt", EXCLUDED."lastSuccessAt")
       `;
     } catch {

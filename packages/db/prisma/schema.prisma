@@ -191,6 +191,7 @@ model InvoiceEmailTrace {
   invoiceId      String              @id
   invoice        Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   attemptedAt    DateTime
+  attemptOrder   BigInt              @default(0)
   recipients     String[]
   subject        String
   outcome        InvoiceEmailOutcome

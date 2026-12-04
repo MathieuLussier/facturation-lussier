@@ -153,4 +153,73 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
     expect(failedTrace.attemptedAt > successfulTrace.attemptedAt).toBe(true);
   });
+
+  it('affiche le dernier résultat SMTP à heure égale malgré des écritures inversées', async () => {
+    await numbering.finalizeToEnvoyee(invoiceId);
+    const recipients = ['enveloppe-b@example.test', 'copie-b@example.test'];
+    sendMail
+      .mockRejectedValueOnce(new Error(simulatedSmtpError))
+      .mockResolvedValueOnce({ envelope: { to: recipients } });
+
+    let signalFirstWrite!: () => void;
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      signalFirstWrite = resolve;
+    });
+    let releaseFirstWrite!: () => void;
+    const firstWriteCanResume = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let writeCount = 0;
+    const completedWrites: number[] = [];
+    const delayedClient = db.$extends({
+      query: {
+        async $executeRaw({ args, query }) {
+          const write = ++writeCount;
+          if (write === 1) {
+            signalFirstWrite();
+            await firstWriteCanResume;
+          }
+          const result = await query(args);
+          completedWrites.push(write);
+          return result;
+        },
+      },
+    });
+    const delayedMailing = new InvoiceMailingService(
+      { client: delayedClient } as PrismaService,
+      numbering,
+    );
+
+    const sameTime = '2030-01-10T15:00:00.123Z';
+    jest.useFakeTimers({
+      now: new Date(sameTime),
+      doNotFake: ['clearTimeout', 'hrtime', 'nextTick', 'setImmediate', 'setTimeout'],
+    });
+    const failedSend = expect(
+      delayedMailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
+    try {
+      await firstWriteStarted;
+      await expect(
+        delayedMailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+      ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+      expect(completedWrites).toEqual([2]);
+    } finally {
+      releaseFirstWrite();
+      jest.useRealTimers();
+      await failedSend;
+    }
+
+    expect(completedWrites).toEqual([2, 1]);
+    const invoice = await invoices.findById(invoiceId);
+    expect(invoice.dueDate).toBe(dueDate.toISOString());
+    expect(invoice.emailTrace).toEqual({
+      attemptedAt: sameTime,
+      recipients,
+      subject: nextEmail.subject,
+      outcome: 'SUCCEEDED',
+      errorMessage: null,
+      lastSuccessAt: sameTime,
+    });
+  });
 });
