@@ -7,6 +7,7 @@ import {
 import {
   computeInvoiceTotals,
   computeLineAmountCents,
+  quebecCivilDay,
   type CreateInvoiceRequest,
   type Invoice,
   type InvoiceStats,
@@ -65,7 +66,13 @@ export class InvoicesService {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
-      ...(params.overdue ? { status: 'ENVOYEE' as const, dueDate: { lt: startOfTodayUtc() } } : {}),
+      ...(params.overdue
+        ? {
+            status: 'ENVOYEE' as const,
+            totalCents: { gt: 0 },
+            dueDate: { lt: quebecCivilDay(new Date()) },
+          }
+        : {}),
     };
 
     return where;
