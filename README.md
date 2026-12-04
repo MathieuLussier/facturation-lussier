@@ -52,6 +52,7 @@ npm run build         # build tous les workspaces (turbo)
 npm run lint          # eslint
 npm run type-check    # tsc --noEmit
 npm test              # tests unitaires + intégration (turbo)
+npm run test:local:reset # reset DB de test jetable + seed + tests
 npm run test:e2e      # tests E2E Playwright (app + DB requises — voir e2e/)
 npm run format        # prettier --write
 ```
@@ -61,6 +62,19 @@ npm run format        # prettier --write
 - **Unitaires / intégration** : `npm test` (Jest côté API, Vitest côté web/core/ui).
   Les tests e2e de l'API (`auth.e2e.spec.ts`) tournent contre un vrai PostgreSQL —
   lancer avec l'environnement chargé, ex. `npx dotenv-cli -e .env -- npm test`.
+- **Local reproductible** : `npm run test:local:reset` réinitialise une base jetable,
+  applique les migrations, crée l’utilisateur admin de test, puis lance `npm test`.
+  Créer d’abord une base et un rôle dédiés, tous deux nommés
+  `facturation_test_reset`. Le rôle doit être non administrateur, propriétaire
+  de cette base de test seulement. Ne jamais utiliser un serveur ou un rôle qui
+  héberge des données à conserver. Il n’y a pas de cible implicite : fournir
+  `LOCAL_TEST_DATABASE_URL` avec une adresse de boucle locale littérale et un
+  port explicite. Par exemple, avec des identifiants fictifs :
+  `postgresql://facturation_test_reset:mot-de-passe-de-test@127.0.0.1:55432/facturation_test_reset?schema=public`.
+  Autres réglages de test : `LOCAL_TEST_ADMIN_EMAIL`, `LOCAL_TEST_ADMIN_PASSWORD`,
+  `LOCAL_TEST_JWT_ACCESS_SECRET`, `LOCAL_TEST_JWT_REFRESH_SECRET`.
+  Vérifier le garde-fou sans connexion à PostgreSQL :
+  `node --test scripts/test-local-reset.test.mjs`.
 - **E2E navigateur** : `npm run test:e2e` (Playwright, Chromium embarqué). Requiert
   l'app démarrée + DB seedée ; identifiants via `E2E_EMAIL` / `E2E_PASSWORD`.
 
