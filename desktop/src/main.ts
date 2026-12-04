@@ -1,4 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
@@ -56,7 +64,7 @@ function createWindow(): void {
     }
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    // Liens externes → navigateur système ; aucune nouvelle fenêtre Electron.
+    // Les liens ouverts par le site vont au navigateur. Le PDF passe par IPC.
     if (url.startsWith('https://') || url.startsWith('http://')) {
       setImmediate(() => {
         void shell.openExternal(url);
@@ -113,38 +121,87 @@ app.on('window-all-closed', () => {
 ipcMain.handle('scan:list', () => listScanDevices());
 ipcMain.handle('scan:acquire', (_event, opts: ScanOptions) => performScan(opts));
 
-// ── IPC : impression (dialogue natif + aperçu du PDF) ──────────────────────
-ipcMain.handle('print:pdf', (_event, base64: string) => printPdf(base64));
+// ── IPC : aperçu du PDF et impression native ───────────────────────────────
+ipcMain.handle('pdf:preview', (event, base64: unknown) => showInvoicePdf(event, base64, false));
+ipcMain.handle('print:pdf', (event, base64: unknown) => showInvoicePdf(event, base64, true));
 
-/**
- * Affiche le PDF dans une fenêtre (aperçu) et ouvre le dialogue d'impression
- * natif (sélection de l'imprimante). L'utilisateur ferme la fenêtre ensuite.
- */
-async function printPdf(base64: string): Promise<void> {
-  const tmp = path.join(os.tmpdir(), `facture-print-${Date.now()}.pdf`);
-  await fs.writeFile(tmp, Buffer.from(base64, 'base64'));
+async function showInvoicePdf(
+  event: IpcMainInvokeEvent,
+  base64: unknown,
+  print: boolean,
+): Promise<void> {
+  const parent = mainWindow;
+  const frame = event.senderFrame;
+  if (
+    !parent ||
+    event.sender !== parent.webContents ||
+    !frame ||
+    frame !== parent.webContents.mainFrame ||
+    !isAllowedOrigin(frame.url)
+  ) {
+    throw new Error('Fenêtre de facture non autorisée.');
+  }
+  const pdf = typeof base64 === 'string' ? Buffer.from(base64, 'base64') : Buffer.alloc(0);
+  if (pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error('PDF de la facture invalide.');
 
-  const win = new BrowserWindow({
-    width: 900,
-    height: 1000,
-    title: 'Imprimer la facture',
-    parent: mainWindow ?? undefined,
-    autoHideMenuBar: true,
-    backgroundColor: '#525659',
-    webPreferences: { plugins: true },
-  });
-  win.on('closed', () => {
-    void fs.unlink(tmp).catch(() => undefined);
-  });
-
-  await win.loadFile(tmp);
-  // Laisser le visualiseur PDF rendre la page, puis ouvrir le dialogue natif.
-  setTimeout(() => {
-    if (win.isDestroyed()) return;
-    win.webContents.print({ silent: false }, () => {
-      /* impression lancée ou annulée : on garde la fenêtre comme aperçu */
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'facture-pdf-'));
+  const cleanup = (): Promise<void> =>
+    fs.rm(folder, { recursive: true, force: true, maxRetries: 3 });
+  let win: BrowserWindow | undefined;
+  try {
+    const file = path.join(folder, 'facture.pdf');
+    await fs.writeFile(file, pdf, { mode: 0o600 });
+    win = new BrowserWindow({
+      width: 900,
+      height: 1000,
+      title: print ? 'Imprimer la facture' : 'Aperçu de la facture',
+      parent,
+      autoHideMenuBar: true,
+      backgroundColor: '#525659',
+      webPreferences: {
+        plugins: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
     });
-  }, 700);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (navigation) => navigation.preventDefault());
+    win.on('closed', () => {
+      void cleanup().catch((err: unknown) =>
+        log.warn('Nettoyage du PDF temporaire impossible', err),
+      );
+    });
+
+    await win.loadFile(file);
+  } catch (error) {
+    if (win?.isDestroyed()) return; // La fenêtre a été fermée pendant le chargement.
+    if (win) win.destroy();
+    else await cleanup();
+    log.warn('Ouverture du PDF de la facture impossible', error);
+    throw new Error('Le PDF de la facture n’a pas pu s’ouvrir.');
+  }
+  if (print) await printInvoicePdf(win);
+}
+
+async function printInvoicePdf(viewer: BrowserWindow): Promise<void> {
+  // Le visualiseur Chromium initialise le document après la navigation du fichier.
+  await new Promise<void>((ready) => setTimeout(ready, 700));
+  if (viewer.isDestroyed()) return;
+
+  await new Promise<void>((resolve, reject) => {
+    viewer.once('closed', resolve);
+    viewer.webContents.print({ silent: false }, (success, reason) => {
+      viewer.removeListener('closed', resolve);
+      if (success || viewer.isDestroyed() || reason === 'Print job canceled') {
+        resolve();
+        return;
+      }
+      log.warn('Impression de la facture impossible', reason);
+      viewer.close();
+      reject(new Error('Le dialogue d’impression du PDF n’a pas pu s’ouvrir.'));
+    });
+  });
 }
 
 // ── Mises à jour automatiques (prod packagée uniquement) ───────────────────

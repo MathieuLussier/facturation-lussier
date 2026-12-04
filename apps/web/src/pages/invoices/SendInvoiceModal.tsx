@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
-import { FileText, Paperclip, Send } from 'lucide-react';
+import { Eye, Paperclip, Send } from 'lucide-react';
 import { formatCents, type Invoice } from '@facturation/core';
 import { sendInvoice, sendInvoiceReminder } from '../../lib/invoices';
+import { showInvoicePdf } from '../../lib/invoice-pdf';
 
 interface SendInvoiceModalProps {
   open: boolean;
@@ -50,6 +51,7 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [pdfError, setPdfError] = useState('');
 
   const attachments = invoice.attachments ?? [];
 
@@ -61,10 +63,20 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
     setError('');
+    setPdfError('');
   }, [open, invoice, mode]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const previewPdf = async (): Promise<void> => {
+    setPdfError('');
+    try {
+      await showInvoicePdf(invoice.id, 'preview');
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Impossible d’ouvrir le PDF de la facture.');
+    }
+  };
 
   const submit = async (): Promise<void> => {
     if (!to.trim()) {
@@ -163,11 +175,17 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
             Pièces jointes
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-sm text-fg">
-              <FileText className="h-4 w-4 text-muted" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => void previewPdf()}
+              disabled={submitting}
+              aria-label={`Voir le PDF : facture-${invoice.reference ?? invoice.number}.pdf`}
+              className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-sm text-fg hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
+            >
+              <Eye className="h-4 w-4 text-muted" aria-hidden="true" />
               <span className="max-w-[14rem] truncate">facture-{invoice.reference ?? invoice.number}.pdf</span>
               <span className="text-xs text-muted">PDF · toujours joint</span>
-            </span>
+            </button>
             {attachments.map((att) => {
               const checked = selectedIds.includes(att.id);
               return (
@@ -190,6 +208,7 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
               );
             })}
           </div>
+          {pdfError && <p role="alert" className="mt-2 text-sm text-danger">{pdfError}</p>}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-border pt-3">
