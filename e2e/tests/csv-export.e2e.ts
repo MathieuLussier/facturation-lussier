@@ -1,21 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { quebecCivilDay, type AuthTokens, type Client, type Invoice } from '@facturation/core';
-import { expect, test } from '@playwright/test';
-import { ADMIN_EMAIL, ADMIN_PASSWORD, login } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { login } from './helpers';
 
 test.use({ channel: 'chromium', timezoneId: 'America/Toronto' });
+
+async function loginForCsv(page: Page): Promise<{ Authorization: string }> {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/auth/login',
+    ),
+    login(page),
+  ]);
+  const { accessToken } = (await response.json()) as AuthTokens;
+  return { Authorization: `Bearer ${accessToken}` };
+}
 
 test('télécharge les CSV des factures et des clients depuis les listes filtrées', async ({
   page,
   request,
 }, testInfo) => {
-  const authenticated = await request.post('/api/auth/login', {
-    data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  await expect(authenticated).toBeOK();
-  const { accessToken } = (await authenticated.json()) as AuthTokens;
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const headers = await loginForCsv(page);
   const marker = randomUUID();
   const name = `Érablière; "Nord" ${marker}`;
   const clientResponse = await request.post('/api/clients', {
@@ -43,10 +51,13 @@ test('télécharge les CSV des factures et des clients depuis les listes filtré
   });
   await expect(paid).toBeOK();
 
-  await login(page);
   const nav = page.getByRole('navigation').first();
   await nav.getByRole('link', { name: 'Factures' }).click();
-  await page.getByRole('button', { name: 'Payée', exact: true }).click();
+  const paidFilter = page
+    .getByRole('button', { name: 'Payée', exact: true })
+    .and(page.locator('[aria-pressed]'));
+  await paidFilter.click();
+  await expect(paidFilter).toHaveAttribute('aria-pressed', 'true');
   const [invoices] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Exporter les factures (CSV)' }).click(),
@@ -82,12 +93,7 @@ test('exporte les fiches clients de toutes les pages et explique les résultats 
   page,
   request,
 }, testInfo) => {
-  const authenticated = await request.post('/api/auth/login', {
-    data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  await expect(authenticated).toBeOK();
-  const { accessToken } = (await authenticated.json()) as AuthTokens;
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const headers = await loginForCsv(page);
   const marker = randomUUID();
   const names = Array.from({ length: 24 }, (_, index) =>
     `${marker} Client ${String(index + 1).padStart(2, '0')}`,
@@ -117,7 +123,6 @@ test('exporte les fiches clients de toutes les pages et explique les résultats 
     }),
   ).toBeOK();
 
-  await login(page);
   await page.getByRole('navigation').first().getByRole('link', { name: 'Clients' }).click();
   const search = page.getByRole('searchbox', { name: 'Rechercher' });
   const submit = page.getByRole('button', { name: 'Rechercher' });
@@ -181,12 +186,7 @@ test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans
   page,
   request,
 }, testInfo) => {
-  const authenticated = await request.post('/api/auth/login', {
-    data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  await expect(authenticated).toBeOK();
-  const { accessToken } = (await authenticated.json()) as AuthTokens;
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const headers = await loginForCsv(page);
   const clientResponse = await request.post('/api/clients', {
     headers,
     data: { companyName: 'Client fictif — test des retards', email: 'retards@example.invalid' },
@@ -230,7 +230,6 @@ test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans
   expect(dueToday.reference).toBeTruthy();
   expect(paid.reference).toBeTruthy();
 
-  await login(page);
   await page.getByRole('navigation').first().getByRole('link', { name: 'Factures' }).click();
   const table = page.getByRole('table');
   const overdueRow = table.getByRole('row').filter({ hasText: overdue.reference! });
