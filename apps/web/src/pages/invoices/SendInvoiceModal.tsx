@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { FileText, Paperclip, Send } from 'lucide-react';
 import { formatCents, type Invoice } from '@facturation/core';
@@ -11,6 +11,8 @@ interface SendInvoiceModalProps {
   mode: 'send' | 'remind';
   /** Appelé après un envoi réussi (le parent recharge la facture). */
   onSent: () => void;
+  /** Actualise le détail lorsqu'un envoi intégré échoue. */
+  onSendFailed?: () => void;
 }
 
 function refLabel(invoice: Invoice): string {
@@ -43,7 +45,15 @@ function defaultRemindBody(invoice: Invoice): string {
 }
 
 /** Composeur de courriel pour l'envoi (ou le rappel) d'une facture. */
-export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendInvoiceModalProps) {
+export function SendInvoiceModal({
+  open,
+  onClose,
+  invoice,
+  mode,
+  onSent,
+  onSendFailed,
+}: SendInvoiceModalProps) {
+  const initializedFor = useRef<string | null>(null);
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -54,7 +64,14 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
   const attachments = invoice.attachments ?? [];
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedFor.current = null;
+      return;
+    }
+    // Le rechargement du détail après un échec conserve la saisie du composeur.
+    const draftKey = `${invoice.id}:${mode}`;
+    if (initializedFor.current === draftKey) return;
+    initializedFor.current = draftKey;
     const ref = refLabel(invoice);
     setTo(invoice.billingContact?.email ?? invoice.client?.email ?? '');
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
@@ -84,6 +101,7 @@ export function SendInvoiceModal({ open, onClose, invoice, mode, onSent }: SendI
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erreur lors de l'envoi du courriel.");
+      if (mode === 'send') onSendFailed?.();
     } finally {
       setSubmitting(false);
     }
