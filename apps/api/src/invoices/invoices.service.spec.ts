@@ -78,8 +78,10 @@ function makePrisma() {
     findMany: jest.fn(),
     count: jest.fn(),
     findUnique: jest.fn(),
+    findUniqueOrThrow: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
     delete: jest.fn(),
     groupBy: jest.fn(),
     aggregate: jest.fn(),
@@ -418,6 +420,66 @@ describe('InvoicesService', () => {
     expect(arg.data.qstCents).toBe(1995);
     expect(arg.data.totalCents).toBe(22995);
     expect(arg.data.lines.create[0].amountCents).toBe(20000);
+  });
+
+  it('update sans lignes modifie l’en-tête seul si la facture était déjà sans projet', async () => {
+    const { prisma, invoice, invoiceLine, client } = makePrisma();
+    const original = makeInvoiceRow();
+    invoice.findUnique.mockResolvedValue(original);
+    client.findUnique.mockResolvedValue(makeClientRow());
+    invoice.updateMany.mockResolvedValue({ count: 1 });
+    invoice.findUniqueOrThrow.mockResolvedValue({ ...original, notes: 'Note mise à jour' });
+
+    const updated = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update(
+      'inv1',
+      { notes: 'Note mise à jour' },
+    );
+
+    expect(invoice.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'inv1',
+        clientId: 'cl1',
+        projectId: null,
+        status: { in: ['BROUILLON', 'ENVOYEE'] },
+      },
+      data: { clientId: 'cl1', notes: 'Note mise à jour' },
+    });
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+    expect(updated.notes).toBe('Note mise à jour');
+    expect(updated.lines[0]?.id).toBe('l1');
+  });
+
+  it.each([
+    { currentProject: 'projet1', requestedProject: undefined },
+    { currentProject: null, requestedProject: 'projet1' },
+  ])('update sans lignes refuse un projet existant ou demandé (%j)', async (example) => {
+    const { prisma, invoice, invoiceLine } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ projectId: example.currentProject }));
+
+    await expect(
+      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+        projectId: example.requestedProject,
+        notes: 'Note mise à jour',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(invoice.updateMany).not.toHaveBeenCalled();
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('update sans lignes refuse une facture sortie du parcours pendant l’enregistrement', async () => {
+    const { prisma, invoice, invoiceLine, client } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    client.findUnique.mockResolvedValue(makeClientRow());
+    invoice.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+        notes: 'Note mise à jour',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(invoice.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
   });
 
   it('update est autorisé pour une facture ENVOYEE', async () => {

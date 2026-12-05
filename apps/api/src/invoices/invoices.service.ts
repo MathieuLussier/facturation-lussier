@@ -293,13 +293,19 @@ export class InvoicesService {
 
   /**
    * Édite le contenu d'une facture (client/projet/contact/dates/notes/lignes).
-   * Autorisé seulement en BROUILLON ou ENVOYEE ; les totaux sont recalculés et
-   * les lignes intégralement remplacées.
+   * Autorisé en BROUILLON ou ENVOYEE. Les totaux sont recalculés quand les
+   * lignes sont remplacées.
    */
   async update(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
     const current = await this.findById(id);
     if (current.status === 'PAYEE' || current.status === 'ANNULEE') {
       throw new ConflictException('Cette facture ne peut plus être modifiée.');
+    }
+    const lines = data.lines;
+    if (lines === undefined && (current.projectId !== null || data.projectId)) {
+      throw new BadRequestException(
+        'L’édition de l’en-tête seul est réservée aux factures sans projet.',
+      );
     }
 
     const db = this.prisma.client;
@@ -328,7 +334,37 @@ export class InvoicesService {
       }
     }
 
-    const totals = computeInvoiceTotals(data.lines);
+    const issueDate = data.issueDate ? new Date(data.issueDate) : undefined;
+    const dueDate = data.dueDate ? new Date(data.dueDate) : null;
+    if (lines === undefined) {
+      const row = await db.$transaction(async (tx) => {
+        const { count } = await tx.invoice.updateMany({
+          where: {
+            id,
+            clientId: current.clientId,
+            projectId: null,
+            status: { in: ['BROUILLON', 'ENVOYEE'] },
+          },
+          data: {
+            clientId,
+            billingContactId:
+              data.billingContactId === undefined && clientId === current.clientId
+                ? undefined
+                : (data.billingContactId || null),
+            issueDate,
+            dueDate: data.dueDate === undefined ? undefined : dueDate,
+            notes: data.notes,
+          },
+        });
+        if (count === 0) {
+          throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
+        }
+        return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_FULL });
+      });
+      return toInvoice(row);
+    }
+
+    const totals = computeInvoiceTotals(lines);
 
     const row = await db.$transaction(async (tx) => {
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
@@ -338,15 +374,15 @@ export class InvoicesService {
           clientId,
           projectId: data.projectId ?? null,
           billingContactId: data.billingContactId ?? null,
-          issueDate: data.issueDate ? new Date(data.issueDate) : undefined,
-          dueDate: data.dueDate ? new Date(data.dueDate) : null,
+          issueDate,
+          dueDate,
           notes: data.notes ?? null,
           subtotalCents: totals.subtotalCents,
           gstCents: totals.gstCents,
           qstCents: totals.qstCents,
           totalCents: totals.totalCents,
           lines: {
-            create: data.lines.map((l, index) => ({
+            create: lines.map((l, index) => ({
               description: l.description,
               quantity: l.quantity,
               unitPriceCents: l.unitPriceCents,

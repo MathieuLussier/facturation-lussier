@@ -39,6 +39,16 @@ const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
 const SELECT_CLASS =
   'block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50';
 
+function savedLineDraft(line: Invoice['lines'][number]): LineDraft {
+  return {
+    description: line.description,
+    quantity: String(line.quantity),
+    isHourly: false,
+    isSaved: true,
+    unitPrice: { value: centsToInput(line.unitPriceCents), source: 'saved' },
+  };
+}
+
 function applyProjectHourlyPrice(line: LineDraft, value: string | null): LineDraft {
   const price = line.unitPrice;
   if (!line.isHourly || line.isSaved || price?.source === 'manual') return line;
@@ -143,17 +153,7 @@ function InvoiceForm({ id }: { id?: string }) {
           setDueDate(inv.dueDate.slice(0, 10));
         }
         setNotes(inv.notes ?? '');
-        setLines(
-          inv.lines.length > 0
-            ? inv.lines.map((l) => ({
-                description: l.description,
-                quantity: String(l.quantity),
-                isHourly: false,
-                isSaved: true,
-                unitPrice: { value: centsToInput(l.unitPriceCents), source: 'saved' },
-              }))
-            : [{ ...EMPTY_LINE }],
-        );
+        setLines(inv.lines.length > 0 ? inv.lines.map(savedLineDraft) : [{ ...EMPTY_LINE }]);
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Erreur de chargement.');
       }
@@ -182,6 +182,9 @@ function InvoiceForm({ id }: { id?: string }) {
   const selectedProject = projectOptions.find((project) => project.id === projectId);
   const invoiceReady = !isEdit || invoice !== null;
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
+  const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
+  const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
+  const displayedLines = headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines;
   const selectionLoading = !invoiceReady || (clientId && !clients) || (projectId && !projects);
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
@@ -210,12 +213,14 @@ function InvoiceForm({ id }: { id?: string }) {
     ? selectedProject.billingContacts.filter((c) => !c.archivedAt)
     : companyContacts.filter((c) => c.isBillingContact && !c.archivedAt);
 
-  const totals = computeInvoiceTotals(
-    lines.map((l) => ({
-      quantity: parseQty(l.quantity),
-      unitPriceCents: dollarsToCents(l.unitPrice?.value ?? ''),
-    })),
-  );
+  const totals =
+    headerOnlyInvoice ??
+    computeInvoiceTotals(
+      lines.map((l) => ({
+        quantity: parseQty(l.quantity),
+        unitPriceCents: dollarsToCents(l.unitPrice?.value ?? ''),
+      })),
+    );
 
   const onProjectChange = (id: string): void => {
     const nextRate = projectOptions.find((project) => project.id === id)?.hourlyRateCents ?? null;
@@ -277,30 +282,55 @@ function InvoiceForm({ id }: { id?: string }) {
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
-    if (!invoiceReady || !selectedClient || !selectedProject) return;
+    if (!canSubmit || !selectedClient) return;
     setError('');
-    if (lines.some((l) => !l.description.trim())) {
-      setError('Chaque ligne doit avoir une description.');
-      return;
-    }
     const invoiceLines: CreateInvoiceRequest['lines'] = [];
-    for (const line of lines) {
-      const unitPrice = line.unitPrice?.value ?? null;
-      if (unitPrice === null) {
-        setError('Chaque ligne doit avoir un prix unitaire.');
+    if (!headerOnlyInvoice) {
+      if (lines.some((l) => !l.description.trim())) {
+        setError('Chaque ligne doit avoir une description.');
         return;
       }
-      invoiceLines.push({
-        description: line.description.trim(),
-        quantity: parseQty(line.quantity),
-        unitPriceCents: dollarsToCents(unitPrice),
-      });
+      for (const line of lines) {
+        const unitPrice = line.unitPrice?.value ?? null;
+        if (unitPrice === null) {
+          setError('Chaque ligne doit avoir un prix unitaire.');
+          return;
+        }
+        invoiceLines.push({
+          description: line.description.trim(),
+          quantity: parseQty(line.quantity),
+          unitPriceCents: dollarsToCents(unitPrice),
+        });
+      }
     }
     setSubmitting(true);
     try {
+      if (headerOnlyInvoice) {
+        const original = headerOnlyInvoice;
+        const inv = await updateInvoice(original.id, {
+          clientId: clientId === original.clientId ? undefined : clientId,
+          billingContactId:
+            billingContactId === (original.billingContactId ?? '')
+              ? undefined
+              : billingContactId || null,
+          notes: notes === (original.notes ?? '') ? undefined : notes.trim() || null,
+          issueDate:
+            issueDate && issueDate !== original.issueDate.slice(0, 10)
+              ? new Date(issueDate).toISOString()
+              : undefined,
+          dueDate:
+            dueDate === (original.dueDate?.slice(0, 10) ?? '')
+              ? undefined
+              : dueDate
+                ? new Date(dueDate).toISOString()
+                : null,
+        });
+        navigate(`/invoices/${inv.id}`);
+        return;
+      }
       const payload: CreateInvoiceRequest = {
         clientId: selectedClient.id,
-        projectId: selectedProject.id,
+        projectId: selectedProject?.id,
         billingContactId: billingContactId || undefined,
         notes: notes.trim() || undefined,
         issueDate: issueDate ? new Date(issueDate).toISOString() : undefined,
@@ -479,11 +509,13 @@ function InvoiceForm({ id }: { id?: string }) {
             <p role="status" className="mb-3 text-sm text-muted">
               {selectionLoading && !error
                 ? 'Chargement du client et du chantier…'
-                : 'Sélectionnez un client puis un chantier pour modifier les lignes.'}
+                : headerOnlyInvoice
+                  ? 'Les lignes enregistrées sont en lecture seule sans chantier.'
+                  : 'Sélectionnez un client puis un chantier pour modifier les lignes.'}
             </p>
           )}
           <fieldset disabled={submitting || !canEditLines} className="min-w-0 space-y-3">
-            {lines.map((l, i) => (
+            {displayedLines.map((l, i) => (
               <div key={i} className="grid grid-cols-12 items-end gap-2">
                 {products.length > 0 && (
                   <div className="col-span-12">
@@ -541,16 +573,17 @@ function InvoiceForm({ id }: { id?: string }) {
                 <div className="col-span-2 flex items-center justify-between gap-1 pb-2">
                   <span className="text-sm text-muted">
                     {formatCents(
-                      computeLineAmountCents(
-                        parseQty(l.quantity),
-                        dollarsToCents(l.unitPrice?.value ?? ''),
-                      ),
+                      headerOnlyInvoice?.lines[i]?.amountCents ??
+                        computeLineAmountCents(
+                          parseQty(l.quantity),
+                          dollarsToCents(l.unitPrice?.value ?? ''),
+                        ),
                     )}
                   </span>
                   <button
                     type="button"
                     onClick={() => removeLine(i)}
-                    disabled={lines.length <= 1}
+                    disabled={displayedLines.length <= 1}
                     aria-label="Retirer la ligne"
                     className="text-muted hover:text-danger disabled:opacity-30"
                   >
@@ -614,7 +647,7 @@ function InvoiceForm({ id }: { id?: string }) {
           </div>
         </Card>
 
-        <Button type="submit" disabled={submitting || !canEditLines}>
+        <Button type="submit" disabled={submitting || !canSubmit}>
           {isEdit
             ? submitting
               ? 'Enregistrement…'
