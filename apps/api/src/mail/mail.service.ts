@@ -1,5 +1,6 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isEmail } from 'class-validator';
 import * as nodemailer from 'nodemailer';
 
 export interface SendMailOptions {
@@ -13,9 +14,8 @@ export interface SendMailOptions {
 }
 
 /**
- * Envoi de courriels via SMTP (Nodemailer). La configuration est lue dans les
- * variables d'environnement SMTP_* ; en leur absence, l'envoi est désactivé et
- * lève une erreur claire (503) plutôt que de planter au démarrage.
+ * Envoi de courriels via SMTP (Nodemailer). La configuration SMTP_* contrôle
+ * le transport et le routage. Une configuration incomplète bloque l'envoi (503).
  */
 @Injectable()
 export class MailService {
@@ -55,10 +55,20 @@ export class MailService {
         "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
       );
     }
+
+    const mode = this.config.get<string>('SMTP_DEPLOYMENT_MODE');
+    if (mode !== 'demo' && mode !== 'production') {
+      throw new ServiceUnavailableException(
+        "Renseignez SMTP_DEPLOYMENT_MODE avec 'demo' ou 'production' pour autoriser l'envoi.",
+      );
+    }
+    const to = mode === 'demo' ? this.getTestRecipient() : opts.to;
+
     try {
       await this.transporter.sendMail({
         from: this.from,
-        to: opts.to,
+        to,
+        ...(mode === 'demo' ? { envelope: { from: this.from, to: [to] } } : {}),
         subject: opts.subject,
         text: opts.body,
         attachments: [
@@ -67,13 +77,33 @@ export class MailService {
         ],
       });
     } catch (err) {
-      this.logger.error(
-        `Échec d'envoi du courriel à ${opts.to}`,
-        err instanceof Error ? err.stack : String(err),
-      );
+      if (mode === 'demo') {
+        // La réponse SMTP peut contenir l'adresse de test.
+        this.logger.error("Échec d'envoi du courriel SMTP en mode démo.");
+      } else {
+        this.logger.error(
+          `Échec d'envoi du courriel à ${opts.to}`,
+          err instanceof Error ? err.stack : String(err),
+        );
+      }
       throw new ServiceUnavailableException(
         "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.",
       );
     }
+  }
+
+  private getTestRecipient(): string {
+    const recipient = this.config.get<string>('SMTP_TEST_RECIPIENT');
+    // Garde une adresse simple sans syntaxe de liste, de groupe ou de nom affiché.
+    if (
+      typeof recipient !== 'string' ||
+      /[^a-z0-9.!#$%&'*+/=?^_`{|}~@-]/i.test(recipient) ||
+      !isEmail(recipient)
+    ) {
+      throw new ServiceUnavailableException(
+        'En mode démo, SMTP_TEST_RECIPIENT doit contenir une seule adresse courriel valide.',
+      );
+    }
+    return recipient;
   }
 }
