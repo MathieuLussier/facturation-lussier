@@ -88,7 +88,9 @@ Le modèle `Invoice` possède déjà des champs pour la date d'encaissement et l
 - nom;
 - stockage;
 - métadonnées;
-- résultat OCR.
+- résultat OCR pour une évolution ultérieure.
+
+En V1, le scan du bon est d'abord une pièce jointe de la facture (`InvoiceAttachment`). La responsable choisit ensuite le scan sur la ligne d'intervention et saisit le numéro du bon. Le camion et la date viennent de cette ligne, et le chantier de la facture. Le rattachement est manuel, sans lecture automatique du bon ([#26](https://github.com/MathieuLussier/facturation-lussier/issues/26)).
 
 ### QuarryTicket
 
@@ -343,9 +345,9 @@ Le fichier bancaire lui-même demeure dans un stockage privé.
 ### Invoice
 
 - période de facturation;
-- pourcentage de surcharge carburant;
-- note de surcharge;
+- en V1, pourcentage de carburant saisi volontairement et partagé par chantier et date travaillée sur la facture modifiable;
 - instantané du profil de facturation;
+- note de surcharge facultative sur la période ou la source;
 - livraisons et relances;
 - allocations de paiement;
 - solde restant calculé.
@@ -360,10 +362,13 @@ Les champs existants `paidAt` et `paymentMethod` peuvent être conservés comme 
 ### InvoiceLine
 
 - unité;
-- tarif de base;
-- pourcentage de surcharge appliqué;
-- tarif effectif;
-- références aux documents sources.
+- pour le service horaire V1, camion, date travaillée, début, fin et durée du lunch en minutes;
+- quantité facturable et taux horaire normal effectif appliqué à la ligne;
+- références aux documents sources, dont le numéro du bon saisi et le lien vers le scan choisi manuellement pour le service horaire;
+- pour le carburant V1, une sous-ligne au plus par camion et journée, avec son propre montant calculé à partir du taux partagé et du service au taux horaire normal effectif;
+- pour le voyage en double, une sous-ligne distincte portant seulement la majoration.
+
+Voir le [parcours de facturation](30-facturation/workflow.md) et le [guide carburant](30-facturation/surcharge-carburant.md).
 
 ## Invariants de paiement
 
