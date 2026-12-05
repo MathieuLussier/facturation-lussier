@@ -38,6 +38,16 @@ export interface InvoiceAttachment {
   createdAt: string;
 }
 
+/** Dernier résultat du transport de courriel intégré, avec le dernier succès séparé. */
+export interface InvoiceEmailTrace {
+  attemptedAt: string;
+  recipients: string[];
+  subject: string;
+  outcome: 'SUCCEEDED' | 'FAILED';
+  errorMessage: string | null;
+  lastSuccessAt: string | null;
+}
+
 export interface Invoice extends InvoiceTotals {
   id: string;
   /** Numéro interne (SERIAL) — sert de clé de tri, non affiché. */
@@ -69,6 +79,8 @@ export interface Invoice extends InvoiceTotals {
   lines: InvoiceLine[];
   /** Pièces jointes (présentes dans le détail). */
   attachments?: InvoiceAttachment[];
+  /** Présente dans le détail. Null tant qu'aucun résultat n'a été enregistré. */
+  emailTrace?: InvoiceEmailTrace | null;
   createdAt: string;
   updatedAt: string;
 }

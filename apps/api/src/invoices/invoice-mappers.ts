@@ -3,6 +3,7 @@ import type {
   Contact as DbContact,
   Invoice as DbInvoice,
   InvoiceAttachment as DbAttachment,
+  InvoiceEmailTrace as DbEmailTrace,
   InvoiceLine as DbLine,
   Project as DbProject,
 } from '@prisma/client';
@@ -11,6 +12,7 @@ import type {
   Contact,
   Invoice,
   InvoiceAttachment,
+  InvoiceEmailTrace,
   InvoiceLine,
   InvoiceStatus,
   PaymentMethod,
@@ -27,6 +29,7 @@ export type InvoiceRow = DbInvoice & {
   client?: DbClient | null;
   project?: DbProjectWithContacts | null;
   billingContact?: DbContact | null;
+  emailTrace?: DbEmailTrace | null;
 };
 
 /** `include` complet à joindre pour reconstruire une facture de détail. */
@@ -36,6 +39,7 @@ export const INCLUDE_FULL = {
   attachments: { orderBy: { createdAt: 'asc' as const } },
   project: { include: { billingContacts: true } },
   billingContact: true,
+  emailTrace: true,
 };
 
 function toClient(c: DbClient): Client {
@@ -66,6 +70,17 @@ function toLine(l: DbLine): InvoiceLine {
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
+  };
+}
+
+function toEmailTrace(trace: DbEmailTrace): InvoiceEmailTrace {
+  return {
+    attemptedAt: trace.attemptedAt.toISOString(),
+    recipients: trace.recipients,
+    subject: trace.subject,
+    outcome: trace.outcome,
+    errorMessage: trace.errorMessage,
+    lastSuccessAt: trace.lastSuccessAt?.toISOString() ?? null,
   };
 }
 
@@ -136,6 +151,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     totalCents: row.totalCents,
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
+    emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     deletable: row.status === 'BROUILLON',
     editable: row.status === 'BROUILLON' || row.status === 'ENVOYEE',
