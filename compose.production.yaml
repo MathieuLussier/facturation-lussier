@@ -1,0 +1,48 @@
+name: facturation-production
+
+x-database-url: &database-url "postgresql://facturation_production:${PRODUCTION_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
+
+services:
+  postgres:
+    extends: {file: compose.services.yaml, service: postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: facturation_production
+      POSTGRES_DB: facturation_production
+      POSTGRES_PASSWORD: "${PRODUCTION_DB_PASSWORD:?valeur requise}"
+
+  migrate:
+    extends: {file: compose.services.yaml, service: migrate}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+
+  api:
+    extends: {file: compose.services.yaml, service: api}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+      JWT_ACCESS_SECRET: "${PRODUCTION_JWT_ACCESS_SECRET:?valeur requise}"
+      JWT_REFRESH_SECRET: "${PRODUCTION_JWT_REFRESH_SECRET:?valeur requise}"
+      COOKIE_SECURE: "true"
+      WEB_ORIGIN: "${PRODUCTION_WEB_ORIGIN:?valeur requise}"
+      SMTP_HOST: "${PRODUCTION_SMTP_HOST:-}"
+      SMTP_PORT: "${PRODUCTION_SMTP_PORT:-587}"
+      SMTP_SECURE: "${PRODUCTION_SMTP_SECURE:-false}"
+      SMTP_USER: "${PRODUCTION_SMTP_USER:-}"
+      SMTP_PASS: "${PRODUCTION_SMTP_PASS:-}"
+      SMTP_FROM: "${PRODUCTION_SMTP_FROM:-Facturation <no-reply@localhost>}"
+    restart: unless-stopped
+
+  web:
+    extends: {file: compose.services.yaml, service: web}
+    environment:
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:${PRODUCTION_WEB_PORT:-4200}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:
+  storage:

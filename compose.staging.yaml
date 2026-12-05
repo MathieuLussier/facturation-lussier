@@ -1,0 +1,43 @@
+name: facturation-staging
+
+x-database-url: &database-url "postgresql://facturation_staging:${STAGING_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_staging"
+
+services:
+  postgres:
+    extends: {file: compose.services.yaml, service: postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: facturation_staging
+      POSTGRES_DB: facturation_staging
+      POSTGRES_PASSWORD: "${STAGING_DB_PASSWORD:?valeur requise}"
+
+  migrate:
+    extends: {file: compose.services.yaml, service: migrate}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+
+  api:
+    extends: {file: compose.services.yaml, service: api}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+      JWT_ACCESS_SECRET: "${STAGING_JWT_ACCESS_SECRET:?valeur requise}"
+      JWT_REFRESH_SECRET: "${STAGING_JWT_REFRESH_SECRET:?valeur requise}"
+      COOKIE_SECURE: "true"
+      WEB_ORIGIN: "${STAGING_WEB_ORIGIN:?valeur requise}"
+      SMTP_HOST: ""
+    restart: unless-stopped
+
+  web:
+    extends: {file: compose.services.yaml, service: web}
+    environment:
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:${STAGING_WEB_PORT:-4100}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:
+  storage:
