@@ -35,7 +35,7 @@ describe('MailService', () => {
     'garde SMTP désactivé sans SMTP_HOST (mode %s)',
     async (mode) => {
       const svc = new MailService(makeConfig({ SMTP_DEPLOYMENT_MODE: mode }));
-      expect(svc.isConfigured).toBe(false);
+      expect(() => svc.assertReady()).toThrow(ServiceUnavailableException);
       expect(nodemailer.createTransport).not.toHaveBeenCalled();
       await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
         status: 503,
@@ -45,7 +45,8 @@ describe('MailService', () => {
   );
 
   it('conserve le destinataire et la pièce jointe PDF en mode production', async () => {
-    const sendMail = jest.fn().mockResolvedValue({});
+    const recipients = ['transport@example.test'];
+    const sendMail = jest.fn().mockResolvedValue({ envelope: { to: recipients } });
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const svc = new MailService(
       makeConfig({
@@ -55,8 +56,8 @@ describe('MailService', () => {
       }),
     );
 
-    expect(svc.isConfigured).toBe(true);
-    await svc.sendInvoiceEmail(samplePayload);
+    expect(() => svc.assertReady()).not.toThrow();
+    await expect(svc.sendInvoiceEmail(samplePayload)).resolves.toEqual(recipients);
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     const arg = sendMail.mock.calls[0][0];
@@ -143,7 +144,7 @@ describe('MailService', () => {
       bcc: 'copie-cachee@example.test',
       envelope: { to: ['enveloppe@example.test'] },
     };
-    await svc.sendInvoiceEmail(requestedMail);
+    await expect(svc.sendInvoiceEmail(requestedMail)).resolves.toEqual([testRecipient]);
 
     expect(capture).toHaveBeenCalledTimes(1);
     const [envelope, addresses, message] = capture.mock.calls[0];
@@ -191,6 +192,6 @@ describe('MailService', () => {
       status: 503,
       message: "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.",
     });
-    expect(logError.mock.calls).toEqual([["Échec d'envoi du courriel SMTP en mode démo."]]);
+    expect(logError.mock.calls).toEqual([["Échec d'envoi du courriel."]]);
   });
 });

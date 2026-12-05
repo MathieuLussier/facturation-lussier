@@ -2,7 +2,6 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   formatCents,
@@ -79,11 +78,7 @@ export class InvoiceMailingService {
     issuerService: IssuerService,
     mail: MailService,
   ): Promise<SendInvoiceResponse> {
-    if (!mail.isConfigured) {
-      throw new ServiceUnavailableException(
-        "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
-      );
-    }
+    mail.assertReady();
     let invoice = await this.findInvoice(id);
     const freshlyFinalized = invoice.status === 'BROUILLON';
     if (freshlyFinalized) {
@@ -118,11 +113,7 @@ export class InvoiceMailingService {
     issuerService: IssuerService,
     mail: MailService,
   ): Promise<{ sent: boolean }> {
-    if (!mail.isConfigured) {
-      throw new ServiceUnavailableException(
-        "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
-      );
-    }
+    mail.assertReady();
     const invoice = await this.findInvoice(id);
     if (invoice.status !== 'ENVOYEE') {
       throw new BadRequestException('Seules les factures envoyées peuvent faire l’objet d’un rappel.');
