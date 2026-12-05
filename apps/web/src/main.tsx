@@ -16,6 +16,7 @@ import { InvoicesPage } from './pages/InvoicesPage';
 import { InvoiceFormPage } from './pages/InvoiceFormPage';
 import { InvoiceDetailPage } from './pages/InvoiceDetailPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { PurchasesPage } from './pages/PurchasesPage';
 import { InvoicePdfViewer } from './pages/invoices/InvoicePdfViewer';
 import { INVOICE_PDF_VIEWER_PATH } from './lib/invoice-pdf';
 import { applyTheme, resolveInitialTheme } from './lib/theme';
@@ -51,6 +52,7 @@ const app = (
             <Route path="/clients" element={<ClientsPage />} />
             <Route path="/clients/:id" element={<ClientDetailPage />} />
             <Route path="/produits" element={<ProductsPage />} />
+            <Route path="/achats" element={<PurchasesPage />} />
             <Route path="/invoices" element={<InvoicesPage />} />
             <Route path="/invoices/new" element={<InvoiceFormPage />} />
             <Route path="/invoices/:id" element={<InvoiceDetailPage />} />

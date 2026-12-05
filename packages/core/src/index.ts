@@ -60,3 +60,5 @@ export type {
   SendInvoiceRequest,
   SendInvoiceResponse,
 } from './invoice';
+
+export type { Purchase, PurchaseInput } from './purchase';
