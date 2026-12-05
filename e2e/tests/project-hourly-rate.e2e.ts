@@ -44,6 +44,14 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     companyId: client.id,
     name: 'Chantier fictif sans taux',
   });
+  const autreClient = await post<Client>('clients', {
+    companyName: `Autre client fictif ${randomUUID().slice(0, 8)}`,
+  });
+  const autreChantier = await post<Project>('projects', {
+    companyId: autreClient.id,
+    name: 'Chantier fictif d’un autre client',
+    hourlyRateCents: 19999,
+  });
   const service = await post<Product>('products', {
     name: 'Service fictif à l’heure',
     unit: 'heure',
@@ -84,6 +92,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await page.getByRole('button', { name: 'Modifier', exact: true }).click();
   const warning = page.getByText('Aucun taux horaire n’est configuré pour ce chantier.');
   await expect(warning).toBeVisible();
+  const clientSelect = page.getByLabel('Client *', { exact: true });
   const project = page.getByLabel('Projet', { exact: true });
   const billingContact = page.getByLabel('Contact de facturation', { exact: true });
   const notes = page.getByLabel('Notes', { exact: true });
@@ -97,6 +106,19 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await addLine.click();
   await description(1).fill('Ligne manuelle en cours');
   await price(1).fill('98,50');
+  await addLine.click();
+  await catalog.nth(2).selectOption(service.id);
+  await addHourlyLine.click();
+  await description(3).fill('Camion fictif ajouté avant le taux');
+  const quantity = page.locator('#line-qty-3');
+  await quantity.fill('2,5');
+  await addLine.click();
+  await catalog.nth(4).selectOption(forfait.id);
+  await addHourlyLine.click();
+  await price(5).fill('0');
+  await catalog.nth(5).selectOption(service.id);
+  await expect(price(2)).toHaveValue('78.00');
+  await expect(price(3)).toHaveValue('');
   const openRate = page.getByRole('button', { name: 'Ajouter un taux horaire', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Ajouter un taux horaire' });
   const rate = dialog.getByLabel('Taux horaire ($/h)', { exact: true });
@@ -108,6 +130,10 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(price(0)).toHaveValue('105.25');
     await expect(description(1)).toHaveValue('Ligne manuelle en cours');
     await expect(price(1)).toHaveValue('98,50');
+    await expect(description(3)).toHaveValue('Camion fictif ajouté avant le taux');
+    await expect(quantity).toHaveValue('2,5');
+    await expect(price(4)).toHaveValue('55.00');
+    await expect(price(5)).toHaveValue('0');
   };
 
   await openRate.click();
@@ -116,6 +142,8 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(dialog).toBeHidden();
   await expect(warning).toBeVisible();
   await expectDraftInputs();
+  await expect(price(2)).toHaveValue('78.00');
+  await expect(price(3)).toHaveValue('');
   expect((await get<Project>(`projects/${chantierA.id}`)).hourlyRateCents).toBeNull();
 
   await openRate.click();
@@ -128,6 +156,9 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(dialog).toBeHidden();
   await expect(warning).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/${invoicePath}/edit$`));
+  await expect(price(2)).toHaveValue('145.25');
+  await expect(price(3)).toHaveValue('145.25');
+  await expect(clientSelect).toHaveValue(client.id);
   await expectDraftInputs();
   expect((await get<Invoice>(invoicePath)).lines).toEqual(before.lines);
   expect((await get<Invoice>(invoicePath)).attachments).toEqual(before.attachments);
@@ -135,20 +166,28 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   expect((await get<Project>(`projects/${chantierB.id}`)).hourlyRateCents).toBe(13275);
 
   await addHourlyLine.click();
-  await expect(price(2)).toHaveValue('145.25');
-  await description(2).fill('Camion fictif A');
-  await price(2).fill('150');
+  await expect(price(6)).toHaveValue('145.25');
+  await description(6).fill('Camion fictif A');
+  await price(6).fill('150');
   await addHourlyLine.click();
-  await expect(price(3)).toHaveValue('145.25');
-  await description(3).fill('Camion fictif B');
+  await expect(price(7)).toHaveValue('145.25');
+  await description(7).fill('Camion fictif B');
   await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
   await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
   const saved = await get<Invoice>(invoicePath);
+  const savedPrices = [10525, 9850, 14525, 14525, 5500, 0, 15000, 14525];
   expect(saved.status).toBe('BROUILLON');
-  expect(saved.lines.map((line) => line.unitPriceCents)).toEqual([10525, 9850, 15000, 14525]);
+  expect(saved.lines.map((line) => line.unitPriceCents)).toEqual(savedPrices);
+  expect(saved.lines[3]?.quantity).toBe(2.5);
+  expect(saved.notes).toBe('Notes fictives en cours');
   expect(saved.attachments).toEqual(before.attachments);
   expect((await get<Project>(`projects/${chantierA.id}`)).hourlyRateCents).toBe(14525);
+
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expect(price(2)).toHaveValue('145.25');
+  await expect(price(3)).toHaveValue('145.25');
+  await expect(price(5)).toHaveValue('0.00');
 
   await nav.getByRole('link', { name: 'Clients', exact: true }).click();
   await page.getByLabel('Rechercher', { exact: true }).fill(client.companyName);
@@ -169,7 +208,24 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
 
   await nav.getByRole('link', { name: 'Factures', exact: true }).click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();
+  await expect(clientSelect).toBeEnabled();
+  await expect(project).toBeDisabled();
+  await expect(addLine).toBeDisabled();
+  await expect(addHourlyLine).toBeDisabled();
+  await expect(description(0)).toBeDisabled();
+  await expect(price(0)).toBeDisabled();
+  await expect(catalog.first()).toBeDisabled();
+  await clientSelect.selectOption(autreClient.id);
+  await expect(project).toBeEnabled();
+  await expect(project.locator('option')).toHaveCount(2);
+  await project.selectOption(autreChantier.id);
+  await expect(addLine).toBeEnabled();
+  await clientSelect.selectOption(client.id);
+  await expect(project).toHaveValue('');
+  await expect(project.getByRole('option', { name: autreChantier.name })).toHaveCount(0);
+  await expect(addLine).toBeDisabled();
   await project.selectOption(chantierA.id);
+  await expect(addLine).toBeEnabled();
   await addHourlyLine.click();
   await expect(price(0)).toHaveValue('156.50');
   await description(0).fill('Première ligne fictive');
@@ -273,7 +329,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
   const historical = await get<Invoice>(invoicePath);
   expect(historical.projectId).toBe(chantierB.id);
-  expect(historical.lines.map((line) => line.unitPriceCents)).toEqual([10525, 9850, 15000, 14525]);
+  expect(historical.lines.map((line) => line.unitPriceCents)).toEqual(savedPrices);
   expect(historical.attachments).toEqual(before.attachments);
 
   for (const hourlyRateCents of [-1, 10.5, '100', 2147483648]) {
@@ -288,8 +344,9 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
 
 for (const hourlyRateCents of [13275, null]) {
   const rateScenario = hourlyRateCents === null ? 'sans taux' : 'avec un taux contractuel';
+  const delayedList = hourlyRateCents === null ? '**/api/clients?pageSize=100' : '**/api/projects';
 
-  test(`en édition, attend le chantier ${rateScenario} avant de fixer le prix automatique`, async ({
+  test(`en édition, verrouille les lignes du chantier ${rateScenario} pendant le chargement`, async ({
     page,
   }) => {
     const loginResponse = page.waitForResponse('**/api/auth/login');
@@ -333,51 +390,61 @@ for (const hourlyRateCents of [13275, null]) {
     await page.getByRole('cell', { name: client.companyName, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`${invoicePath}$`));
 
-    let releaseProjects!: () => void;
-    const projectsPending = new Promise<void>((resolve) => {
-      releaseProjects = resolve;
+    let releaseList!: () => void;
+    const listPending = new Promise<void>((resolve) => {
+      releaseList = resolve;
     });
-    await page.route('**/api/projects', async (route) => {
+    await page.route(delayedList, async (route) => {
       const response = await route.fetch();
-      await projectsPending;
+      await listPending;
       await route.fulfill({ response });
     });
 
     const catalog = page.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
     const addLine = page.getByRole('button', { name: '+ Ajouter une ligne', exact: true });
+    const addHourlyLine = page.getByRole('button', { name: '+ Ajouter une ligne horaire', exact: true });
     const save = page.getByRole('button', { name: 'Enregistrer', exact: true });
     const price = (index: number) => page.locator(`#line-price-${index}`);
+    const projectSelect = page.getByLabel('Projet', { exact: true });
+    const clientSelect = page.getByLabel('Client *', { exact: true });
     const warning = page.getByText('Aucun taux horaire n’est configuré pour ce chantier.');
     const notes = page.getByLabel('Notes', { exact: true });
 
     try {
-      const projectsRequest = page.waitForRequest('**/api/projects');
+      const listRequest = page.waitForRequest(delayedList);
       await page.getByRole('button', { name: 'Modifier', exact: true }).click();
-      await projectsRequest;
+      await listRequest;
       await expect(price(0)).toHaveValue('105.25');
       await notes.fill('Brouillon fictif saisi pendant le chargement');
-      await addLine.click();
-      await catalog.nth(1).selectOption(service.id);
-      await expect(price(1)).toHaveValue('');
+      if (hourlyRateCents === null) await expect(clientSelect).toBeDisabled();
+      else await expect(clientSelect).toHaveValue(client.id);
+      await expect(projectSelect).toBeDisabled();
+      await expect(price(0)).toBeDisabled();
+      await expect(page.locator('#line-desc-0')).toBeDisabled();
+      await expect(page.locator('#line-qty-0')).toBeDisabled();
+      await expect(catalog.first()).toBeDisabled();
+      await expect(addLine).toBeDisabled();
+      await expect(addHourlyLine).toBeDisabled();
       await expect(warning).toBeHidden();
       await expect(save).toBeDisabled();
-
-      await addLine.click();
-      await catalog.nth(2).selectOption(service.id);
-      await price(2).fill('0');
-      await addLine.click();
-      await catalog.nth(3).selectOption(forfait.id);
-      await expect(price(3)).toHaveValue('55.00');
-      await expect(save).toBeDisabled();
     } finally {
-      releaseProjects();
+      releaseList();
     }
 
     const expectedPrice = hourlyRateCents === null ? '78.00' : '132.75';
-    await expect(page.getByLabel('Projet', { exact: true })).toHaveValue(project.id);
+    await expect(clientSelect).toHaveValue(client.id);
+    await expect(projectSelect).toHaveValue(project.id);
+    await expect(addLine).toBeEnabled();
     await expect(price(0)).toHaveValue('105.25');
+    await addLine.click();
+    await catalog.nth(1).selectOption(service.id);
     await expect(price(1)).toHaveValue(expectedPrice);
+    await addLine.click();
+    await catalog.nth(2).selectOption(service.id);
+    await price(2).fill('0');
     await expect(price(2)).toHaveValue('0');
+    await addLine.click();
+    await catalog.nth(3).selectOption(forfait.id);
     await expect(price(3)).toHaveValue('55.00');
     await expect(notes).toHaveValue('Brouillon fictif saisi pendant le chargement');
     if (hourlyRateCents === null) await expect(warning).toBeVisible();
