@@ -61,7 +61,11 @@ En dev, `dc up --watch` synchronise les sources API et web. Après un changement
 
 `dc down` arrête la pile en conservant les volumes. Pour les essais jetables, utiliser dès le départ un nom de projet unique avec `-p`, de nouveaux secrets et un port libre. Réserver toute suppression de volume aux ressources identifiées de cet essai.
 
-### Construction derrière un proxy TLS
+## Raccord futur du jeu de démonstration
+
+Le chantier de données fictives fournit une commande distincte. Après son intégration à `dev`, une étape manuelle dédiée pourra exécuter `npm run -w @facturation/db db:seed:demo -- --confirm` depuis un environnement qui contient ce script. Prévoir pour cette étape une base de démonstration sur le réseau privé, joignable sous `demo-postgres:5432/facturation_demo`, avec le rôle `facturation_demo_seed`. Fournir son URL via `DEMO_DATABASE_URL`, séparément de `DATABASE_URL` utilisée par l’application. La pile staging actuelle utilise `postgres:5432/facturation_staging`. Le démarrage et les migrations ne lancent aucun seed.
+
+## Construction derrière un proxy TLS
 
 Si npm signale `SELF_SIGNED_CERT_IN_CHAIN` sur Codex Cloud, fournir le certificat de session comme secret BuildKit. Enregistrer cette surcharge hors du dépôt et ajouter son chemin comme second `-f` à la commande Compose. Le certificat est monté pendant l’installation npm et la compilation.
 
