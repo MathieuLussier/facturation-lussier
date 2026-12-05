@@ -6,7 +6,6 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { Prisma } from '@prisma/client';
 import {
   formatCents,
@@ -101,18 +100,20 @@ export class InvoiceMailingService {
         "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
       );
     }
-    let invoice = await this.findInvoice(id);
-    const freshlyFinalized = invoice.status === 'BROUILLON';
-    if (freshlyFinalized) {
-      invoice = await this.numbering.finalizeToEnvoyee(id);
-    }
-
+    const token = await this.reserveSend(id);
+    let finalizedDraft: Invoice | undefined;
     let result: RankedResult | undefined;
+    let compensationPending = false;
     try {
+      let invoice = await this.findInvoice(id);
+      if (invoice.status === 'BROUILLON') {
+        invoice = await this.numbering.finalizeToEnvoyee(id);
+        finalizedDraft = invoice;
+      }
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(invoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(invoice.id, dto.attachmentIds);
-      result = await this.sendAndRank(id, () =>
+      result = await this.sendAndRank(id, token, () =>
         mail.sendInvoiceEmail({
           to: dto.to,
           subject: dto.subject,
@@ -123,49 +124,63 @@ export class InvoiceMailingService {
         }),
       );
       if (result.outcome === 'FAILED') throw result.error;
+      return { sent: true, newStatus: invoice.status };
     } catch (err) {
-      try {
-        if (freshlyFinalized) {
-          await this.numbering.revertFinalization(id, invoice.sequenceYear, invoice.sequenceNo);
-        }
-      } finally {
-        if (result?.attempt) {
-          await this.recordEmailTrace(id, result.attempt, [dto.to], dto.subject, 'FAILED');
-        }
+      if (finalizedDraft) {
+        compensationPending = true;
+        await this.numbering.revertFinalization(
+          id,
+          finalizedDraft.sequenceYear,
+          finalizedDraft.sequenceNo,
+        );
+        compensationPending = false;
       }
       throw err;
+    } finally {
+      // Une compensation ou un rang non confirmé exige un rapprochement manuel.
+      if (!compensationPending && (!result || result.attempt)) {
+        await this.releaseSend(id, token);
+      }
+      if (result?.attempt) {
+        const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [dto.to];
+        await this.recordEmailTrace(id, result.attempt, recipients, dto.subject, result.outcome);
+      }
     }
-
-    // Le transport a accepté le courriel. Une erreur d'écriture ne doit ni
-    // rendre le numéro ni faire croire à l'appelant que l'envoi doit être refait.
-    if (result.attempt) {
-      await this.recordEmailTrace(id, result.attempt, result.recipients, dto.subject, 'SUCCEEDED');
-    }
-    return { sent: true, newStatus: invoice.status };
   }
 
   private async reserveSend(id: string): Promise<string> {
     const token = randomUUID();
-    const deadline = performance.now() + 5_000;
-    // Seule l'attente du demandeur est bornée. La réservation appartient à
-    // l'envoi en cours, y compris entre deux connexions à PostgreSQL.
+    let reservation: Prisma.BatchPayload;
     try {
-      do {
-        const { count } = await this.prisma.client.invoiceEmailReservation.createMany({
-          data: { invoiceId: id, token },
-          skipDuplicates: true,
-        });
-        if (count === 1) return token;
-        await delay(100);
-      } while (performance.now() < deadline);
-    } catch {
-      // Une réservation non confirmée ne permet pas de démarrer le transport.
+      reservation = await this.prisma.client.invoiceEmailReservation.createMany({
+        data: { invoiceId: id, token },
+        skipDuplicates: true,
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new NotFoundException('Facture introuvable');
+      }
+      throw new ServiceUnavailableException('Impossible de réserver l’envoi de la facture.');
     }
-    throw new ServiceUnavailableException('Impossible de réserver l’envoi de la facture.');
+    if (reservation.count === 0) throw new ServiceUnavailableException('Envoi déjà en cours');
+    return token;
   }
 
-  private async sendAndRank(id: string, send: () => Promise<string[]>): Promise<RankedResult> {
-    const token = await this.reserveSend(id);
+  private async releaseSend(id: string, token: string): Promise<void> {
+    try {
+      await this.prisma.client.invoiceEmailReservation.deleteMany({
+        where: { invoiceId: id, token },
+      });
+    } catch {
+      this.logger.warn(`Libération de la réservation non confirmée pour la facture ${id}.`);
+    }
+  }
+
+  private async sendAndRank(
+    id: string,
+    token: string,
+    send: () => Promise<string[]>,
+  ): Promise<RankedResult> {
     let result: TransportResult;
     try {
       result = { outcome: 'SUCCEEDED', recipients: await send() };
@@ -174,12 +189,9 @@ export class InvoiceMailingService {
     }
     const attemptedAt = new Date();
     try {
-      // Une seule instruction réserve le rang et rend la facture disponible.
-      // Un échec SQL laisse la réservation en place pour vérification.
       const [rank] = await this.prisma.client.$queryRaw<{ attemptOrder: bigint }[]>`
-        DELETE FROM "invoice_email_reservations"
-        WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
-        RETURNING nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
+        SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
+        FROM "invoice_email_reservations" WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
       `;
       if (rank) return { ...result, attempt: { attemptedAt, attemptOrder: rank.attemptOrder } };
     } catch {

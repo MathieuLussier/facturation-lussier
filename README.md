@@ -79,10 +79,11 @@ e2e contre un PostgreSQL de service.
   un succès, son rang sert de rang initial du succès. Après un échec, un succès
   historique reçoit le rang initial 0. La séquence ordonne les réservations sur
   une même base PostgreSQL, entre workers et après redémarrage de l'API.
-  Une réservation dans `invoice_email_reservations` protège chaque envoi jusqu’au
-  résultat du transport et à l’attribution de son rang. Elle survit à une coupure
-  de connexion ou à l’arrêt de l’API. Une demande concurrente encore en attente
-  après cinq secondes reçoit une réponse HTTP 503 avant le transport.
+  L’envoi réserve la facture dans `invoice_email_reservations` avant sa lecture
+  et garde la réservation jusqu’au résultat du transport, à son rang et à la fin
+  d’une éventuelle compensation. La réservation survit à une coupure de connexion
+  ou à l’arrêt de l’API. Une demande qui trouve la facture réservée reçoit
+  immédiatement HTTP 503 « Envoi déjà en cours ».
   Si une réservation subsiste après un incident, suspendre les envois de la facture,
   confirmer l’arrêt du processus propriétaire, vérifier le résultat auprès du
   transport et rapprocher la trace avant de libérer manuellement cette réservation.

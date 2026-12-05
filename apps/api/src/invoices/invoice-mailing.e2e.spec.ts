@@ -108,6 +108,12 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   it('trace le rejet SMTP d’un brouillon, rend son numéro et préserve son échéance', async () => {
     const year = new Date().getFullYear();
     const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
+    const revert = numbering.revertFinalization.bind(numbering);
+    jest.spyOn(numbering, 'revertFinalization').mockImplementationOnce(async (...args) => {
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
+      await revert(...args);
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
+    });
     sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
 
     await expect(
@@ -132,6 +138,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         lastSuccessAt: null,
       },
     });
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
     const counterAfter = await db.invoiceSequence.findUnique({ where: { year } });
     expect(counterAfter?.lastNumber).toBe(counterBefore?.lastNumber ?? 0);
     expect(JSON.stringify(result.emailTrace)).not.toContain(simulatedSmtpError);
@@ -212,116 +219,58 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     }
   });
 
-  it('sérialise le transport et son rang entre instances pour la même facture', async () => {
-    await numbering.finalizeToEnvoyee(invoiceId);
-    const other = await db.invoice.create({
-      data: {
-        clientId,
-        status: 'ENVOYEE',
-        subtotalCents: 0,
-        gstCents: 0,
-        qstCents: 0,
-        totalCents: 0,
-      },
-    });
-    const firstPool = new PrismaClient();
-    const reservationStarted = gate();
-    const resumeReservation = gate();
-    const delayed = firstPool.$extends({
-      query: {
-        async $queryRaw({ args, query }) {
-          if (args.strings.join(' ').includes('nextval')) {
-            reservationStarted.open();
-            await resumeReservation.waiting;
-          }
-          return query(args);
-        },
-      },
-    });
-    const firstPrisma = { client: delayed } as PrismaService;
-    const firstNumbering = new InvoiceNumberingService(firstPrisma);
-    const first = new InvoicesController(
-      new InvoicesService(firstPrisma, firstNumbering),
-      new InvoiceMailingService(firstPrisma, firstNumbering),
-      issuer,
-      pdf,
-      mail,
-    );
-    const contention = gate();
-    const secondClient = db.$extends({
-      query: {
-        invoiceEmailReservation: {
-          async createMany({ args, query }) {
-            const claimed = await query(args);
-            if (claimed.count === 0) contention.open();
-            return claimed;
-          },
-        },
-      },
-    });
-    const second = new InvoicesController(
-      invoices,
-      new InvoiceMailingService({ client: secondClient } as PrismaService, numbering),
-      issuer,
-      pdf,
-      mail,
-    );
-    sendMail.mockImplementation(async ({ to }: { to: string }) => {
-      if (to === nextEmail.to) throw new Error(simulatedSmtpError);
-      return { envelope: { to: [to] } };
-    });
-
-    const firstSend = first.send(invoiceId, firstEmail);
-    const otherEmail = { ...firstEmail, subject: 'Autre facture' };
-    let secondSend: Promise<void> | undefined;
-    try {
-      await Promise.race([
-        reservationStarted.waiting,
-        firstSend.then(() => {
-          throw new Error('Rang non intercepté');
-        }),
-      ]);
-      secondSend = expect(second.send(invoiceId, nextEmail)).rejects.toMatchObject({
-        message: INVOICE_EMAIL_ERROR,
-      });
-      await Promise.race([
-        contention.waiting,
-        secondSend.then(() => {
-          throw new Error('La seconde instance a terminé avant la réservation du rang');
-        }),
-      ]);
-      await expect(second.send(other.id, otherEmail)).resolves.toMatchObject({ sent: true });
-    } finally {
-      resumeReservation.open();
-      await Promise.allSettled([firstSend, secondSend]);
-      await firstPool.$disconnect();
-      await db.invoice.delete({ where: { id: other.id } });
-    }
-    await expect(firstSend).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-    await secondSend;
-    const detail = await second.findOne(invoiceId);
-    expect(detail).toMatchObject({
-      status: 'ENVOYEE',
-      dueDate: dueDate.toISOString(),
-      emailTrace: {
-        subject: nextEmail.subject,
-        recipients: [nextEmail.to],
-        outcome: 'FAILED',
-        errorMessage: INVOICE_EMAIL_ERROR,
-        lastSuccessAt: expect.any(String),
-      },
-    });
-    const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
-    expect(trace.attemptOrder).toBeGreaterThan(trace.lastSuccessOrder!);
-    expect(sendMail.mock.calls.map(([message]) => message.subject)).toEqual([
-      firstEmail.subject,
-      otherEmail.subject,
-      nextEmail.subject,
-    ]);
+  it('conserve le 404 d’une facture absente', async () => {
+    await expect(
+      mailing.sendInvoice('absente', firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(sendMail).not.toHaveBeenCalled();
   });
 
-  it('trace une acceptation tardive après la déconnexion et l’expiration de l’attente concurrente', async () => {
-    await numbering.finalizeToEnvoyee(invoiceId);
+  it('libère la réservation du brouillon si le PDF échoue', async () => {
+    jest.mocked(pdf.generate).mockRejectedValueOnce(new Error('PDF fictif indisponible'));
+    await expect(mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).rejects.toThrow(
+      'PDF fictif indisponible',
+    );
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: null,
+    });
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('laisse intact un brouillon déjà réservé et autorise une autre facture', async () => {
+    const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
+    const reservation = await db.invoiceEmailReservation.create({
+      data: { invoiceId, token: '00000000-0000-4000-8000-000000000013' },
+    });
+    const before = await controller.findOne(invoiceId);
+    expect(before).toMatchObject({ status: 'BROUILLON', reference: null, emailTrace: null });
+    await expect(controller.send(invoiceId, nextEmail)).rejects.toMatchObject({
+      status: 503,
+      message: 'Envoi déjà en cours',
+    });
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(await controller.findOne(invoiceId)).toEqual(before);
+    expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(
+      reservation,
+    );
+
+    const other = await db.invoice.create({ data: { clientId } });
+    try {
+      sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+      await expect(controller.send(other.id, firstEmail)).resolves.toEqual({
+        sent: true,
+        newStatus: 'ENVOYEE',
+      });
+    } finally {
+      await db.invoice.delete({ where: { id: other.id } });
+    }
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('conserve la référence du brouillon et trace son acceptation tardive après déconnexion', async () => {
     const pool = new PrismaClient();
     const first = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
     const enteredTransport = gate();
@@ -335,6 +284,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
     const slowSend = first.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
     let beforeAcceptance: number;
+    let reference: string | null | undefined;
     try {
       await Promise.race([
         enteredTransport.waiting,
@@ -343,13 +293,22 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         }),
       ]);
       await pool.$disconnect();
+      const pending = await invoices.findById(invoiceId);
+      reference = pending.reference;
+      expect(reference).toEqual(expect.any(String));
+      expect(pending).toMatchObject({ status: 'ENVOYEE', emailTrace: null });
+      expect(pdf.generate).toHaveBeenCalledWith(
+        expect.objectContaining({ id: invoiceId, reference }),
+        null,
+      );
       await expect(
         mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
       ).rejects.toMatchObject({
-        message: 'Impossible de réserver l’envoi de la facture.',
+        status: 503,
+        message: 'Envoi déjà en cours',
       });
+      expect(await invoices.findById(invoiceId)).toEqual(pending);
       expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
-      expect((await invoices.findById(invoiceId)).emailTrace).toBeNull();
       beforeAcceptance = Date.now();
     } finally {
       accept.open();
@@ -363,6 +322,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     const detail = await invoices.findById(invoiceId);
     expect(detail).toMatchObject({
       status: 'ENVOYEE',
+      reference,
       dueDate: dueDate.toISOString(),
       emailTrace: {
         attemptedAt: expect.any(String),
@@ -376,7 +336,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeGreaterThanOrEqual(beforeAcceptance);
     expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeLessThanOrEqual(Date.now());
     expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
-  }, 15_000);
+  });
 
   it.each([
     { delayedSuccess: false, newerSuccess: true, newerTime: '2030-01-10T15:00:00.123Z' },

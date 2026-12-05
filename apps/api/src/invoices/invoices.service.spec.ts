@@ -109,7 +109,10 @@ function makePrisma() {
     invoice,
     invoiceLine,
     invoiceAttachment,
-    invoiceEmailReservation: { createMany: reserveEmail },
+    invoiceEmailReservation: {
+      createMany: reserveEmail,
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     client,
     project,
     contact,
@@ -707,6 +710,30 @@ describe('InvoicesService', () => {
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
     expect(invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('sendInvoice écarte une réservation occupée avant de lire le brouillon', async () => {
+    const { prisma, invoice, reserveEmail, executeRaw, queryRaw } = makePrisma();
+    reserveEmail.mockResolvedValueOnce({ count: 0 });
+    const mail = fakeMail();
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'a@example.test', subject: 'Facture' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
+
+    expect(invoice.findUnique).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
+    expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
   });
 
   it('sendInvoice lève 503 si le courriel n’est pas configuré', async () => {
