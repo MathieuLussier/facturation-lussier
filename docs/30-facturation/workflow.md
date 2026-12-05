@@ -1,8 +1,12 @@
 # Workflow de facturation
 
-## Fréquence
+## État livré et cible V1
 
-Une facture regroupe les journées travaillées pour une même entreprise cliente et un même chantier pendant la semaine. On ne facture pas chaque journée séparément.
+Sur `dev`, la facture peut déjà être enregistrée en brouillon. Le formulaire permet de choisir un projet (dont il reprend le client) ou de choisir directement un client. La vue de facture permet de joindre un fichier, d'utiliser le scanner dans l'application Windows et de consulter l'aperçu PDF. Les lignes reposent sur une quantité et un tarif saisis.
+
+Le regroupement, l'ordre de sélection client puis chantier, la saisie structurée des interventions, le lien du bon à la ligne et les suppléments décrits ci-dessous constituent la cible V1.
+
+## Fréquence
 
 Les chauffeurs remettent normalement les bons et billets de la semaine le vendredi. Cette remise alimente la vérification et la préparation des factures hebdomadaires.
 
@@ -15,37 +19,24 @@ La facture peut être adressée :
 
 Le projet peut donc définir son propre nom légal, son adresse, son contact, son courriel et ses conditions de paiement. En l'absence de valeurs propres au projet, celles du client sont utilisées.
 
-## Regroupement
+## Regroupement V1
 
-Les bons du même client, du même chantier et de la même semaine sont regroupés sur une facture. Deux chantiers distincts produisent deux factures, même pour le même client.
+Une facture regroupe les interventions d'un même client et d'un même chantier du lundi au dimanche inclus, selon la date locale du travail. La date du scan et celle de la remise du bon ne déterminent pas la semaine. Deux chantiers d'un client restent séparés. Pour les exceptions de regroupement, voir la [règle confirmée dans le #26](https://github.com/MathieuLussier/facturation-lussier/issues/26).
 
-Les interventions des deux camions peuvent figurer sur la même facture. Les lignes distinguent le camion, la date de travail et les heures. Chaque intervention reste liée au bon papier signé par le contremaître et numérisé.
+Les interventions des deux camions peuvent figurer sur la même facture. Ajouter une ligne seulement pour une intervention réellement travaillée, avec le camion, la date et les heures correspondantes.
 
-## Création
+## Création du brouillon et ajout des bons
 
-La responsable sélectionne les bons vérifiés et clique sur **Créer la facture**.
+1. Dans **Nouvelle facture**, choisir manuellement le client, puis son chantier, et créer le brouillon. La présence de scans ne déclenche pas la création d'une facture.
+2. Depuis ce brouillon, numériser les bons signés un à un avec **Numériser** dans l'application Windows et joindre chaque résultat à la facture. Dans le navigateur, joindre un fichier déjà numérisé depuis le sélecteur de fichiers. L'essai web et la validation de la numérisation directe Windows sont distincts.
+3. Ajouter manuellement les interventions. Pour chacune, choisir le camion et la date travaillée, saisir le début, la fin et la durée du lunch non payable en minutes. Le temps facturable est la fin moins le début moins le lunch, calculé en minutes entières sans arrondi commercial ajouté ([#39](https://github.com/MathieuLussier/facturation-lussier/issues/39)). Le taux horaire est prérempli d'après le chantier et reste modifiable sur la ligne ([#29](https://github.com/MathieuLussier/facturation-lussier/issues/29)).
+4. Sur chaque ligne de travail, saisir le numéro du bon signé et sélectionner manuellement le scan correspondant. Le camion, la journée et le chantier sont déjà déterminés par la ligne et la facture. Le système ne lit ni ne vérifie automatiquement le bon et ne crée aucune intervention à partir du scan ([#26](https://github.com/MathieuLussier/facturation-lussier/issues/26)).
 
-L'application propose :
+## Traçabilité et suppléments
 
-- client et profil du projet;
-- date de facture;
-- délai hérité ou remplacé sur cette facture;
-- lignes par camion;
-- plaque;
-- date du travail;
-- début, pause et fin;
-- numéro du bon;
-- heures;
-- tarif de base du projet;
-- surcharge hebdomadaire éventuelle;
-- tarif effectif;
-- TPS et TVQ.
+La facture affiche sur la ligne de service le numéro du bon que le client retrouve sur sa copie papier. Les autres travaux restent traçables jusqu'à leurs justificatifs. Les suppléments carburant et voyage en double suivent le camion et la journée de cette intervention et ne demandent pas de bon supplémentaire.
 
-## Traçabilité des lignes
-
-Chaque ligne doit référencer explicitement le ou les documents qui la justifient. Pour un travail horaire, la ligne principale est généralement liée à un bon de travail précis.
-
-La facture doit permettre au client de retrouver le numéro visible sur sa copie papier.
+La ligne de service conserve toutes les heures au taux horaire normal effectif. Le [guide carburant](surcharge-carburant.md) décrit le taux partagé par chantier et journée et le montant propre à chaque camion. Le [voyage en double](https://github.com/MathieuLussier/facturation-lussier/issues/30) facture seulement sa majoration. Le [PDF cible](https://github.com/MathieuLussier/facturation-lussier/issues/28) affiche chaque supplément sur sa propre sous-ligne, dans le bloc du bon camion et de la bonne journée.
 
 ## Conditions de paiement de la facture initiale
 
@@ -60,7 +51,7 @@ L'échéance initiale est la date d'envoi réussi plus le nombre de jours calend
 Avant finalisation, vérifier :
 
 - au moins une ligne;
-- tous les bons requis;
+- les bons signés associés aux interventions travaillées;
 - tarifs et quantités;
 - surcharge;
 - taxes;
@@ -98,6 +89,8 @@ Options :
 L'envoi peut rester manuel pendant le premier essai. À terme, **Préparer le courriel** ouvre le composeur sans envoyer. La responsable choisit le français ou l'anglais; le sujet et le message proviennent du premier modèle disponible dans cette langue : chantier, entreprise cliente, réglages généraux. La responsable peut les modifier pour cette facture sans changer le modèle enregistré. La langue du courriel ne détermine pas la langue du PDF.
 
 Avant l'envoi, le composeur affiche le destinataire, le PDF de la facture et les scans des bons signés correspondant aux interventions facturées. Ne jamais joindre un bon de l'autre chantier. Le format des scans (séparés ou combinés) reste à confirmer. La politique du spécimen de chèque demeure distincte.
+
+Au premier envoi, si un bon attendu manque, le composeur cible affiche un avertissement orange avec le nombre de bons manquants. Il précise le camion et la date lorsque le rattachement permet de les déterminer. La responsable peut revenir joindre le bon ou confirmer explicitement l'envoi. Voir le [#26](https://github.com/MathieuLussier/facturation-lussier/issues/26).
 
 Seule l'action explicite **Envoyer la facturation** expédie le courriel depuis l'application. Un échec ne laisse pas une nouvelle facture marquée envoyée et ne démarre pas le délai. Valider le parcours avec un transport simulé.
 

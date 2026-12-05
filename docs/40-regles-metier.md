@@ -17,8 +17,8 @@
 - **RM-015** — Chaque projet peut posséder son propre profil de facturation; sinon, celui du client est utilisé.
 - **RM-016** — Le tarif de base est défini par projet.
 - **RM-017** — La facturation est hebdomadaire, et non quotidienne.
-- **RM-018** — La surcharge carburant est saisie manuellement en pourcentage au niveau de la facture hebdomadaire.
-- **RM-019** — La surcharge augmente le taux horaire avant multiplication par les heures.
+- **RM-018** — En V1, la surcharge carburant est ajoutée volontairement. Son pourcentage est saisi manuellement et partagé par chantier et date travaillée dans la facture modifiable ([#26](https://github.com/MathieuLussier/facturation-lussier/issues/26)). Un champ vide ou à 0 % ne produit aucune surcharge facturée.
+- **RM-019** — En V1, la surcharge carburant est calculée par camion et par journée sur toutes ses heures facturables au taux horaire normal effectif, hors taxes et hors majoration de voyage en double. Elle apparaît sur une sous-ligne distincte lorsqu'elle s'applique. Voir le [guide carburant](30-facturation/surcharge-carburant.md).
 - **RM-020** — Les taxes sont calculées sur le montant incluant la surcharge.
 - **RM-021** — Lorsqu'une surcharge s'applique, elle doit être clairement visible sur la facture.
 - **RM-022** — Une surcharge n'altère jamais le tarif de base contractuel du projet.
