@@ -320,24 +320,51 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await catalog.nth(4).selectOption(service.id);
   await expect(price(4)).toHaveValue('0.00');
 
-  await nav.getByRole('link', { name: 'Factures', exact: true }).click();
-  const historicalInvoiceRow = page.getByRole('row').filter({
-    has: page.getByRole('cell', { name: draft.issueDate.slice(0, 10), exact: true }),
+  await test.step('une ligne historique remplacée par un prix horaire automatique suit le chantier', async () => {
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    const historicalInvoiceRow = page.getByRole('row').filter({
+      has: page.getByRole('cell', { name: draft.issueDate.slice(0, 10), exact: true }),
+    });
+    await historicalInvoiceRow.getByRole('cell', { name: client.companyName, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await expect(project).toHaveValue(chantierA.id);
+    await expect(price(2)).toHaveValue('145.25');
+
+    await catalog.nth(2).selectOption(forfait.id);
+    await expect(price(2)).toHaveValue('55.00');
+    await catalog.nth(2).selectOption(service.id);
+    await expect(price(2)).toHaveValue('156.50');
+    await catalog.nth(1).selectOption(service.id);
+    await catalog.nth(4).selectOption(forfait.id);
+    await price(5).fill('0');
+    await catalog.nth(5).selectOption(service.id);
+
+    await project.selectOption(chantierB.id);
+    await expect(price(2)).toHaveValue('132.75');
+    await expect(price(0)).toHaveValue('105.25');
+    await expect(price(1)).toHaveValue('98.50');
+    await expect(price(3)).toHaveValue('145.25');
+    await expect(price(4)).toHaveValue('55.00');
+    await expect(price(5)).toHaveValue('0');
+
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
+    await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
+    const historical = await get<Invoice>(invoicePath);
+    const expectedPrices = [...savedPrices];
+    expectedPrices[2] = 13275;
+    expect(historical.projectId).toBe(chantierB.id);
+    expect(historical.lines.map((line) => line.unitPriceCents)).toEqual(expectedPrices);
+    expect(historical.attachments).toEqual(before.attachments);
+
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await expect(project).toHaveValue(chantierB.id);
+    await expect(price(2)).toHaveValue('132.75');
+    await expect(price(1)).toHaveValue('98.50');
+    await expect(price(4)).toHaveValue('55.00');
+    await expect(price(5)).toHaveValue('0.00');
   });
-  await historicalInvoiceRow.getByRole('cell', { name: client.companyName, exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
-  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
-  await expect(price(0)).toHaveValue('105.25');
-  await project.selectOption(chantierB.id);
-  await expect(price(0)).toHaveValue('105.25');
-  await expect(price(3)).toHaveValue('145.25');
-  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
-  await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
-  const historical = await get<Invoice>(invoicePath);
-  expect(historical.projectId).toBe(chantierB.id);
-  expect(historical.lines.map((line) => line.unitPriceCents)).toEqual(savedPrices);
-  expect(historical.attachments).toEqual(before.attachments);
 
   for (const hourlyRateCents of [-1, 10.5, '100', 2147483648]) {
     const response = await page.request.patch(`/api/projects/${chantierB.id}`, {

@@ -24,7 +24,6 @@ interface LineDraft {
   description: string;
   quantity: string;
   isHourly: boolean;
-  isSaved: boolean;
   unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
 }
 
@@ -32,7 +31,6 @@ const EMPTY_LINE: LineDraft = {
   description: '',
   quantity: '1',
   isHourly: false,
-  isSaved: false,
   unitPrice: null,
 };
 const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
@@ -44,14 +42,13 @@ function savedLineDraft(line: Invoice['lines'][number]): LineDraft {
     description: line.description,
     quantity: String(line.quantity),
     isHourly: false,
-    isSaved: true,
     unitPrice: { value: centsToInput(line.unitPriceCents), source: 'saved' },
   };
 }
 
 function applyProjectHourlyPrice(line: LineDraft, value: string | null): LineDraft {
   const price = line.unitPrice;
-  if (!line.isHourly || line.isSaved || price?.source === 'manual') return line;
+  if (!line.isHourly || price?.source === 'saved' || price?.source === 'manual') return line;
   if (value !== null) return { ...line, unitPrice: { value, source: 'project' } };
   return price?.source === 'project' ? { ...line, unitPrice: null } : line;
 }
