@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Package,
+  Receipt,
   UserPlus,
   Users,
   UsersRound,
@@ -27,6 +28,7 @@ const BASE_NAV: NavItem[] = [
   { to: '/clients', label: 'Clients', icon: Users },
   { to: '/invoices', label: 'Factures', icon: FileText },
   { to: '/produits', label: 'Produits', icon: Package },
+  { to: '/achats', label: 'Achats', icon: Receipt },
 ];
 
 const ADMIN_NAV: NavItem[] = [
