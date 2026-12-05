@@ -12,14 +12,16 @@ Les trois piles partagent les définitions de `compose.services.yaml`. Chaque pr
 
 ## Paramètres privés
 
-Choisir un fichier distinct **hors du dépôt**, accessible uniquement à son propriétaire. Utiliser le préfixe `DEV_`, `STAGING_` ou `PRODUCTION_` pour chaque variable. Les noms de base et de rôle PostgreSQL sont propres à chaque pile.
+Choisir un fichier distinct **hors du dépôt**, accessible uniquement à son propriétaire. Utiliser le préfixe `DEV_`, `STAGING_` ou `PRODUCTION_` pour chaque variable. Les noms de base et de rôle PostgreSQL sont propres à chaque pile. En staging, utiliser quatre mots de passe PostgreSQL distincts, générés avec le même format hexadécimal.
 
-| Suffixe de variable                       | Valeur                                                                                                                                     |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DB_PASSWORD`                             | Mot de passe propre au projet. Utiliser une valeur hexadécimale aléatoire pour pouvoir l’insérer directement dans l’URL PostgreSQL.        |
-| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Deux secrets aléatoires distincts, renouvelés pour chaque environnement.                                                                   |
-| `WEB_ORIGIN`                              | Origine HTTPS exacte du navigateur en préprod et production, sans chemin ni barre finale. En dev, l’origine est `http://localhost:<port>`. |
-| `WEB_PORT`                                | Port hôte facultatif. Voir les valeurs par défaut ci-dessus.                                                                               |
+| Suffixe de variable                        | Valeur                                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DB_PASSWORD`                              | Mot de passe propre au projet. Utiliser une valeur hexadécimale aléatoire pour pouvoir l’insérer directement dans l’URL PostgreSQL.        |
+| `DB_ADMIN_PASSWORD`, `DB_MIGRATE_PASSWORD` | En staging, mots de passe séparés pour l’administrateur PostgreSQL et le rôle de migration. `DB_PASSWORD` est réservé à l’API.             |
+| `DB_SEED_PASSWORD`                         | En staging, mot de passe du rôle dédié au seed de démo. Il est lu uniquement avec la surcharge d’outillage manuel.                         |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`  | Deux secrets aléatoires distincts, renouvelés pour chaque environnement.                                                                   |
+| `WEB_ORIGIN`                               | Origine HTTPS exacte du navigateur en préprod et production, sans chemin ni barre finale. En dev, l’origine est `http://localhost:<port>`. |
+| `WEB_PORT`                                 | Port hôte facultatif. Voir les valeurs par défaut ci-dessus.                                                                               |
 
 Exemple Bash pour créer une nouvelle configuration de préprod fictive. Remplacer l’origine réservée avant utilisation derrière un frontal. Pour les deux autres piles, adapter `pile` et `prefixe` et renseigner l’origine voulue en production.
 
@@ -32,7 +34,11 @@ fichier="$HOME/.config/facturation/$pile.env"
 (
   set -eC
   {
-    for cle in DB_PASSWORD JWT_ACCESS_SECRET JWT_REFRESH_SECRET; do
+    cles=(DB_PASSWORD JWT_ACCESS_SECRET JWT_REFRESH_SECRET)
+    if [[ $pile == staging ]]; then
+      cles+=(DB_ADMIN_PASSWORD DB_MIGRATE_PASSWORD DB_SEED_PASSWORD)
+    fi
+    for cle in "${cles[@]}"; do
       printf '%s_%s=%s\n' "$prefixe" "$cle" "$(openssl rand -hex 32)"
     done
     printf '%s_WEB_ORIGIN=%s\n' "$prefixe" 'https://staging.example.invalid'
@@ -50,6 +56,23 @@ Définir `pile` et `fichier` comme ci-dessus. Sur une base existante, sauvegarde
 dc() { docker compose --env-file "$fichier" -f "compose.$pile.yaml" "$@"; }
 dc config --quiet
 dc build
+```
+
+**Première initialisation de staging.** Depuis la racine du dépôt, avec `pile=staging`, démarrer PostgreSQL seul et créer explicitement les trois rôles techniques sur son volume neuf. Cette transaction est à exécuter une seule fois. Un rôle déjà présent provoque son annulation avant tout changement de mot de passe. Les redémarrages ultérieurs utilisent les rôles existants.
+
+```bash
+staging_tools() {
+  docker compose --env-file "$fichier" -f compose.staging.yaml -f compose.staging.tools.yaml "$@"
+}
+dc up -d --wait postgres
+staging_tools run --rm -T db-roles < docker/staging-roles.sql
+```
+
+La base unique `facturation_demo` réside dans `demo-pgdata`. Le nom réseau privé `demo-postgres` est un alias du service PostgreSQL de staging. Si une pile issue d’une ancienne révision a déjà servi, son volume `pgdata` et sa base `facturation_staging` restent à part. Examiner et sauvegarder cette ancienne pile avant toute reprise de données. Pour une démonstration neuve, choisir un nouveau projet si les volumes de logos et de pièces jointes précédents contiennent déjà des fichiers.
+
+Pour démarrer l’application dans la pile choisie, utiliser les commandes suivantes.
+
+```bash
 dc up -d
 dc ps -a
 dc logs migrate
@@ -61,9 +84,24 @@ En dev, `dc up --watch` synchronise les sources API et web. Après un changement
 
 `dc down` arrête la pile en conservant les volumes. Pour les essais jetables, utiliser dès le départ un nom de projet unique avec `-p`, de nouveaux secrets et un port libre. Réserver toute suppression de volume aux ressources identifiées de cet essai.
 
-## Raccord futur du jeu de démonstration
+## Charger la démonstration dans l’application de staging
 
-Le chantier de données fictives fournit une commande distincte. Après son intégration à `dev`, une étape manuelle dédiée pourra exécuter `npm run -w @facturation/db db:seed:demo -- --confirm` depuis un environnement qui contient ce script. Prévoir pour cette étape une base de démonstration sur le réseau privé, joignable sous `demo-postgres:5432/facturation_demo`, avec le rôle `facturation_demo_seed`. Fournir son URL via `DEMO_DATABASE_URL`, séparément de `DATABASE_URL` utilisée par l’application. La pile staging actuelle utilise `postgres:5432/facturation_staging`. Le démarrage et les migrations ne lancent aucun seed.
+Après intégration des PR #51 et #52, démarrer la pile staging puis exécuter les commandes suivantes dans la même copie du dépôt, avec le même fichier privé et le même projet Compose. Si un nom de projet est précisé avec `-p`, utiliser cette option dans **les deux** fonctions `dc` et `staging_tools`.
+
+```bash
+staging_tools build demo-seed
+staging_tools run --rm --no-deps demo-seed --confirm
+```
+
+La commande lance `db:seed:demo` du paquet DB. Le rôle `facturation_demo_seed` utilise exclusivement `DEMO_DATABASE_URL` et dispose de la lecture et de l’insertion sur les six tables de la démo, ainsi que de l’usage du compteur des numéros internes. L’API lit ces mêmes lignes via `DATABASE_URL` avec `facturation_demo_app`. Le rôle `facturation_demo_migrate` détient les tables et applique les migrations. L’image du seed requiert les sources de la PR #51. Sa construction et son exécution restent manuelles.
+
+Sur une base de démo neuve, le premier passage annonce trois factures créées et le deuxième, zéro. Pour ouvrir l’interface, utiliser un compte de test déjà provisionné. Si un compte fictif doit être créé, définir `ADMIN_EMAIL` et `ADMIN_PASSWORD` dans l’environnement privé de l’opérateur puis appeler explicitement le script d’administration existant.
+
+```bash
+dc exec -T -e ADMIN_EMAIL -e ADMIN_PASSWORD api /app/node_modules/.bin/tsx - < packages/db/prisma/seed.ts
+```
+
+Après connexion dans le web staging, ouvrir le client **Chantiers de la Comète (démo)** et ses deux chantiers, puis retrouver le brouillon, la facture envoyée `FAC-2025-0001` et la facture payée `FAC-2025-0002`. Le démarrage ordinaire crée zéro compte applicatif et ne lance aucune commande de seed.
 
 ## Construction derrière un proxy TLS
 

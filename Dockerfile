@@ -17,6 +17,7 @@ RUN --mount=type=secret,id=build_ca \
     && chmod a+r package*.json apps/*/package.json packages/*/package.json
 
 FROM dependencies AS migrate
+COPY --chown=node:node docker/staging-grants.sql docker/
 COPY --chown=node:node packages/db/prisma/ packages/db/prisma/
 USER node
 CMD ["npm", "run", "-w", "@facturation/db", "db:deploy"]

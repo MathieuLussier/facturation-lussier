@@ -1,27 +1,36 @@
 name: facturation-staging
 
-x-database-url: &database-url "postgresql://facturation_staging:${STAGING_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_staging"
-
 services:
   postgres:
     extends: {file: compose.services.yaml, service: postgres}
     restart: unless-stopped
     environment:
-      POSTGRES_USER: facturation_staging
-      POSTGRES_DB: facturation_staging
-      POSTGRES_PASSWORD: "${STAGING_DB_PASSWORD:?valeur requise}"
+      POSTGRES_USER: postgres
+      POSTGRES_DB: facturation_demo
+      POSTGRES_PASSWORD: "${STAGING_DB_ADMIN_PASSWORD:?valeur requise}"
+    volumes:
+      - demo-pgdata:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases: [demo-postgres]
 
   migrate:
     extends: {file: compose.services.yaml, service: migrate}
     environment:
       NODE_ENV: production
-      DATABASE_URL: *database-url
+      DATABASE_URL: "postgresql://facturation_demo_migrate:${STAGING_DB_MIGRATE_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
+    command:
+      - sh
+      - -ec
+      - |
+        npm run -w @facturation/db db:deploy
+        node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/staging-grants.sql
 
   api:
     extends: {file: compose.services.yaml, service: api}
     environment:
       NODE_ENV: production
-      DATABASE_URL: *database-url
+      DATABASE_URL: "postgresql://facturation_demo_app:${STAGING_DB_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
       JWT_ACCESS_SECRET: "${STAGING_JWT_ACCESS_SECRET:?valeur requise}"
       JWT_REFRESH_SECRET: "${STAGING_JWT_REFRESH_SECRET:?valeur requise}"
       COOKIE_SECURE: "true"
@@ -38,6 +47,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  pgdata:
+  demo-pgdata:
   uploads:
   storage:
