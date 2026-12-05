@@ -37,9 +37,11 @@ services:
         node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/production-grants.sql
 
   api:
+    networks: [default, proxy]
     extends: {file: compose.services.yaml, service: api}
     environment:
       NODE_ENV: production
+      TRUSTED_CADDY_IPV4: &caddy-ip "${PRODUCTION_CADDY_IPV4:-172.30.53.6}"
       DATABASE_URL: "postgresql://facturation_prod_app:${PRODUCTION_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
       JWT_ACCESS_SECRET: "${PRODUCTION_JWT_ACCESS_SECRET:?valeur requise}"
       JWT_REFRESH_SECRET: "${PRODUCTION_JWT_REFRESH_SECRET:?valeur requise}"
@@ -54,9 +56,13 @@ services:
     restart: unless-stopped
 
   web:
+    networks:
+      proxy:
+        ipv4_address: *caddy-ip
     extends: {file: compose.services.yaml, service: web}
     environment:
       NODE_ENV: production
+      INGRESS_IPV4: "${PRODUCTION_INGRESS_IPV4:-0.0.0.0}"
     ports:
       - "127.0.0.1:${PRODUCTION_WEB_PORT:-4200}:8080"
     restart: unless-stopped
@@ -65,3 +71,9 @@ volumes:
   pgdata:
   uploads:
   storage:
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: "${PRODUCTION_PROXY_SUBNET:-172.30.53.0/29}"

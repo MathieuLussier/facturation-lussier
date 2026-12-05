@@ -131,3 +131,18 @@ secrets:
   build_ca:
     file: ${CODEX_PROXY_CERT:?certificat de session requis}
 ```
+
+## Adresse client et quotas HTTP
+
+En staging et en production, Caddy rejoint l’API par le réseau Compose `proxy`. L’API accepte l’adresse transmise uniquement depuis l’IPv4 réservée à Caddy sur ce réseau. Caddy remplace `X-Forwarded-For` par l’adresse du client qu’il a établie. Les quotas de connexion, de renouvellement et d’envoi restent ceux des routes Nest.
+
+Par défaut, Caddy utilise l’adresse du pair TCP. Pour raccorder un frontal TLS séparé, définir `STAGING_INGRESS_IPV4` ou `PRODUCTION_INGRESS_IPV4` à **l’adresse source exclusive de ce frontal telle que Caddy la voit**. Le frontal doit remplacer les en-têtes transmis par le navigateur avec les informations de la connexion qu’il a acceptée. Caddy vérifie ce pair exact et lit la chaîne depuis la droite. Si le NAT donne la même adresse à plusieurs sources, conserver l’option vide jusqu’à ce que le frontal ait son propre chemin réseau. Les clients derrière une même adresse visible partagent alors son quota.
+
+Le réseau de staging utilise `172.30.52.0/29` et l’adresse Caddy `172.30.52.6`. La production utilise `172.30.53.0/29` et `172.30.53.6`. En cas de chevauchement ou pour une deuxième pile sur le même hôte, choisir un sous-réseau libre et une adresse disponible dans ce sous-réseau via les deux variables préfixées `PROXY_SUBNET` et `CADDY_IPV4`.
+
+Le test Caddy utilise une réponse témoin et deux adresses de documentation dans un conteneur sans réseau externe. Le test Jest exerce le garde de débit en mémoire.
+
+```bash
+docker run --rm --network none -i -v "$PWD/docker/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine sh -s < docker/test-caddy-client-ip.sh
+npm run -w @facturation/api test -- --runInBand src/config/trusted-proxy.spec.ts
+```

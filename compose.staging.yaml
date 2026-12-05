@@ -27,9 +27,11 @@ services:
         node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/staging-grants.sql
 
   api:
+    networks: [default, proxy]
     extends: {file: compose.services.yaml, service: api}
     environment:
       NODE_ENV: production
+      TRUSTED_CADDY_IPV4: &caddy-ip "${STAGING_CADDY_IPV4:-172.30.52.6}"
       DATABASE_URL: "postgresql://facturation_demo_app:${STAGING_DB_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
       JWT_ACCESS_SECRET: "${STAGING_JWT_ACCESS_SECRET:?valeur requise}"
       JWT_REFRESH_SECRET: "${STAGING_JWT_REFRESH_SECRET:?valeur requise}"
@@ -39,9 +41,13 @@ services:
     restart: unless-stopped
 
   web:
+    networks:
+      proxy:
+        ipv4_address: *caddy-ip
     extends: {file: compose.services.yaml, service: web}
     environment:
       NODE_ENV: production
+      INGRESS_IPV4: "${STAGING_INGRESS_IPV4:-0.0.0.0}"
     ports:
       - "127.0.0.1:${STAGING_WEB_PORT:-4100}:8080"
     restart: unless-stopped
@@ -50,3 +56,9 @@ volumes:
   demo-pgdata:
   uploads:
   storage:
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: "${STAGING_PROXY_SUBNET:-172.30.52.0/29}"

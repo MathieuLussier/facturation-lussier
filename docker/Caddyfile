@@ -2,11 +2,19 @@
 	admin off
 	auto_https off
 	persist_config off
+	servers {
+		# Sans frontal configuré, aucun pair TCP ne possède l’adresse non spécifiée.
+		trusted_proxies static "{$INGRESS_IPV4:0.0.0.0}/32"
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
 }
 
 :8080 {
 	handle_path /api/* {
-		reverse_proxy api:4001
+		reverse_proxy api:4001 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
