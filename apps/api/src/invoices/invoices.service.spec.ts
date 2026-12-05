@@ -111,6 +111,7 @@ function makePrisma() {
     invoiceAttachment,
     invoiceEmailReservation: {
       createMany: reserveEmail,
+      delete: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     client,
@@ -670,6 +671,8 @@ describe('InvoicesService', () => {
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
     expect(invoice.update).toHaveBeenCalledTimes(1);
+    expect(prisma.client.invoiceEmailReservation.delete).not.toHaveBeenCalled();
+    expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
     expect(executeRaw).toHaveBeenCalledTimes(2);
   });
 

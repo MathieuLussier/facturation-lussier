@@ -137,13 +137,19 @@ export class InvoiceMailingService {
       }
       throw err;
     } finally {
-      // Une compensation ou un rang non confirmé exige un rapprochement manuel.
-      if (!compensationPending && (!result || result.attempt)) {
-        await this.releaseSend(id, token);
-      }
       if (result?.attempt) {
         const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [dto.to];
-        await this.recordEmailTrace(id, result.attempt, recipients, dto.subject, result.outcome);
+        await this.recordEmailTrace(
+          id,
+          result.attempt,
+          recipients,
+          dto.subject,
+          result.outcome,
+          compensationPending ? undefined : token,
+        );
+      } else if (!result && !compensationPending) {
+        // Aucun passage au transport : seule la réservation reste à libérer.
+        await this.releaseSend(id, token);
       }
     }
   }
@@ -207,6 +213,7 @@ export class InvoiceMailingService {
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
+    tokenToRelease: string | undefined,
   ): Promise<void> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
@@ -215,26 +222,35 @@ export class InvoiceMailingService {
     const isNewerSuccess = Prisma.sql`EXCLUDED."lastSuccessOrder" IS NOT NULL AND
       (trace."lastSuccessOrder" IS NULL OR EXCLUDED."lastSuccessOrder" > trace."lastSuccessOrder")`;
     try {
-      // Un succès écrit après un échec plus récent peut encore être le dernier succès.
-      await this.prisma.client.$executeRaw`
-        INSERT INTO "invoice_email_traces" AS trace
-          ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
-           "errorMessage", "lastSuccessAt", "lastSuccessOrder")
-        VALUES
-          (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
-           ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder})
-        ON CONFLICT ("invoiceId") DO UPDATE SET
-          "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
-          "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
-          "recipients" = CASE WHEN ${isNewer} THEN EXCLUDED."recipients" ELSE trace."recipients" END,
-          "subject" = CASE WHEN ${isNewer} THEN EXCLUDED."subject" ELSE trace."subject" END,
-          "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
-          "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
-          "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
-          "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
-      `;
+      await this.prisma.client.$transaction(async (tx) => {
+        // Un succès écrit après un échec plus récent peut encore être le dernier succès.
+        await tx.$executeRaw`
+          INSERT INTO "invoice_email_traces" AS trace
+            ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
+             "errorMessage", "lastSuccessAt", "lastSuccessOrder")
+          VALUES
+            (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
+             ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder})
+          ON CONFLICT ("invoiceId") DO UPDATE SET
+            "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
+            "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
+            "recipients" = CASE WHEN ${isNewer} THEN EXCLUDED."recipients" ELSE trace."recipients" END,
+            "subject" = CASE WHEN ${isNewer} THEN EXCLUDED."subject" ELSE trace."subject" END,
+            "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
+            "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
+            "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
+            "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
+        `;
+        if (tokenToRelease !== undefined) {
+          await tx.invoiceEmailReservation.delete({
+            where: { invoiceId: id, token: tokenToRelease },
+          });
+        }
+      });
     } catch {
-      this.logger.warn("Impossible d'enregistrer le résultat de l'envoi de la facture.");
+      this.logger.warn(
+        `Persistance du résultat SMTP ${outcome} non confirmée pour la facture ${id}.`,
+      );
     }
   }
 

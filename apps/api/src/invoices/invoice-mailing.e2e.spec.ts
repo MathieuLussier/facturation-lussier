@@ -270,6 +270,51 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
+  it('conserve la réservation et le succès SMTP si la transaction de trace est annulée', async () => {
+    let reservationDeletedInTransaction = false;
+    const interrupted = db.$extends({
+      query: {
+        invoiceEmailReservation: {
+          async delete({ args, query }) {
+            await query(args);
+            reservationDeletedInTransaction = true;
+            throw new Error('Interruption fictive avant la validation de la transaction');
+          },
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+
+    await expect(service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).resolves.toEqual({
+      sent: true,
+      newStatus: 'ENVOYEE',
+    });
+    expect(reservationDeletedInTransaction).toBe(true);
+    const detail = await invoices.findById(invoiceId);
+    expect(detail).toMatchObject({
+      status: 'ENVOYEE',
+      reference: expect.any(String),
+      emailTrace: null,
+    });
+    expect(sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: expect.arrayContaining([
+          expect.objectContaining({ filename: `facture-${detail.reference}.pdf` }),
+        ]),
+      }),
+    );
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
+    await expect(
+      mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: 'Envoi déjà en cours',
+    });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(await invoices.findById(invoiceId)).toEqual(detail);
+  });
+
   it('conserve la référence du brouillon et trace son acceptation tardive après déconnexion', async () => {
     const pool = new PrismaClient();
     const first = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
@@ -343,7 +388,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     { delayedSuccess: true, newerSuccess: true, newerTime: '2030-01-10T14:59:00.123Z' },
     { delayedSuccess: true, newerSuccess: false, newerTime: '2030-01-10T14:59:00.123Z' },
   ])(
-    'ordonne les écritures inversées (succès retardé=$delayedSuccess, succès suivant=$newerSuccess)',
+    'garde la facture réservée pendant l’écriture de la trace (succès retardé=$delayedSuccess, succès suivant=$newerSuccess)',
     async ({ delayedSuccess, newerSuccess, newerTime }) => {
       await numbering.finalizeToEnvoyee(invoiceId);
       const recipients = ['enveloppe-b@example.test', 'copie-b@example.test'];
@@ -382,18 +427,25 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         : expect(delayedSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
       try {
         await firstWriteStarted.waiting;
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
+        await expect(
+          mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+        ).rejects.toMatchObject({
+          status: 503,
+          message: 'Envoi déjà en cours',
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        resumeFirstWrite.open();
+        await delayedResult;
         jest.setSystemTime(new Date(newerTime));
         const newerSend = mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail);
         if (newerSuccess) await expect(newerSend).resolves.toMatchObject({ sent: true });
         else await expect(newerSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
       } finally {
         resumeFirstWrite.open();
+        await Promise.allSettled([delayedResult]);
         jest.useRealTimers();
-        try {
-          await delayedResult;
-        } finally {
-          await firstWorker.$disconnect();
-        }
+        await firstWorker.$disconnect();
       }
 
       const invoice = await invoices.findById(invoiceId);
