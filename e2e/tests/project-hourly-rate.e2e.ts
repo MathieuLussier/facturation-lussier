@@ -67,6 +67,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     clientId: client.id,
     projectId: chantierA.id,
     billingContactId: contact.id,
+    issueDate: '2026-06-01T00:00:00.000Z',
     lines: [{ description: 'Ligne enregistrée', quantity: 2.5, unitPriceCents: 10525 }],
   });
   const invoicePath = `invoices/${draft.id}`;
@@ -319,7 +320,13 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await catalog.nth(4).selectOption(service.id);
   await expect(price(4)).toHaveValue('0.00');
 
-  await page.goto(`/${invoicePath}/edit`);
+  await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+  const historicalInvoiceRow = page.getByRole('row').filter({
+    has: page.getByRole('cell', { name: draft.issueDate.slice(0, 10), exact: true }),
+  });
+  await historicalInvoiceRow.getByRole('cell', { name: client.companyName, exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
   await expect(price(0)).toHaveValue('105.25');
   await project.selectOption(chantierB.id);
   await expect(price(0)).toHaveValue('105.25');
