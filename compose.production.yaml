@@ -1,27 +1,46 @@
 name: facturation-production
 
-x-database-url: &database-url "postgresql://facturation_production:${PRODUCTION_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
-
 services:
   postgres:
     extends: {file: compose.services.yaml, service: postgres}
     restart: unless-stopped
     environment:
-      POSTGRES_USER: facturation_production
+      POSTGRES_USER: postgres
       POSTGRES_DB: facturation_production
-      POSTGRES_PASSWORD: "${PRODUCTION_DB_PASSWORD:?valeur requise}"
+      POSTGRES_PASSWORD: "${PRODUCTION_DB_ADMIN_PASSWORD:?valeur requise}"
+
+  db-roles:
+    profiles: [manual]
+    image: postgres:16-alpine
+    entrypoint: ["psql", "-X", "--no-password", "--set=ON_ERROR_STOP=1"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: facturation_production
+      PGUSER: postgres
+      PGPASSWORD: "${PRODUCTION_DB_ADMIN_PASSWORD:?valeur requise}"
+      APP_PASSWORD: "${PRODUCTION_DB_PASSWORD:?valeur requise}"
+      MIGRATE_PASSWORD: "${PRODUCTION_DB_MIGRATE_PASSWORD:?valeur requise}"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   migrate:
     extends: {file: compose.services.yaml, service: migrate}
     environment:
       NODE_ENV: production
-      DATABASE_URL: *database-url
+      DATABASE_URL: "postgresql://facturation_prod_migrate:${PRODUCTION_DB_MIGRATE_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
+    command:
+      - sh
+      - -ec
+      - |
+        npm run -w @facturation/db db:deploy
+        node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/production-grants.sql
 
   api:
     extends: {file: compose.services.yaml, service: api}
     environment:
       NODE_ENV: production
-      DATABASE_URL: *database-url
+      DATABASE_URL: "postgresql://facturation_prod_app:${PRODUCTION_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
       JWT_ACCESS_SECRET: "${PRODUCTION_JWT_ACCESS_SECRET:?valeur requise}"
       JWT_REFRESH_SECRET: "${PRODUCTION_JWT_REFRESH_SECRET:?valeur requise}"
       COOKIE_SECURE: "true"

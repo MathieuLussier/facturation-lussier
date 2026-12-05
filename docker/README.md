@@ -12,16 +12,16 @@ Les trois piles partagent les définitions de `compose.services.yaml`. Chaque pr
 
 ## Paramètres privés
 
-Choisir un fichier distinct **hors du dépôt**, accessible uniquement à son propriétaire. Utiliser le préfixe `DEV_`, `STAGING_` ou `PRODUCTION_` pour chaque variable. Les noms de base et de rôle PostgreSQL sont propres à chaque pile. En staging, utiliser quatre mots de passe PostgreSQL distincts, générés avec le même format hexadécimal.
+Choisir un fichier distinct **hors du dépôt**, accessible uniquement à son propriétaire. Utiliser le préfixe `DEV_`, `STAGING_` ou `PRODUCTION_` pour chaque variable. Les noms de base et de rôle PostgreSQL sont propres à chaque pile. Utiliser quatre mots de passe PostgreSQL distincts en staging et trois en production, générés avec le même format hexadécimal.
 
-| Suffixe de variable                        | Valeur                                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DB_PASSWORD`                              | Mot de passe propre au projet. Utiliser une valeur hexadécimale aléatoire pour pouvoir l’insérer directement dans l’URL PostgreSQL.        |
-| `DB_ADMIN_PASSWORD`, `DB_MIGRATE_PASSWORD` | En staging, mots de passe séparés pour l’administrateur PostgreSQL et le rôle de migration. `DB_PASSWORD` est réservé à l’API.             |
-| `DB_SEED_PASSWORD`                         | En staging, mot de passe du rôle dédié au seed de démo. Il est lu uniquement avec la surcharge d’outillage manuel.                         |
-| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`  | Deux secrets aléatoires distincts, renouvelés pour chaque environnement.                                                                   |
-| `WEB_ORIGIN`                               | Origine HTTPS exacte du navigateur en préprod et production, sans chemin ni barre finale. En dev, l’origine est `http://localhost:<port>`. |
-| `WEB_PORT`                                 | Port hôte facultatif. Voir les valeurs par défaut ci-dessus.                                                                               |
+| Suffixe de variable                        | Valeur                                                                                                                                          |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DB_PASSWORD`                              | Mot de passe propre au projet. Utiliser une valeur hexadécimale aléatoire pour pouvoir l’insérer directement dans l’URL PostgreSQL.             |
+| `DB_ADMIN_PASSWORD`, `DB_MIGRATE_PASSWORD` | En staging et en production, mots de passe séparés pour l’administrateur PostgreSQL et le rôle de migration. `DB_PASSWORD` est réservé à l’API. |
+| `DB_SEED_PASSWORD`                         | En staging, mot de passe du rôle dédié au seed de démo. Il est lu uniquement avec la surcharge d’outillage manuel.                              |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`  | Deux secrets aléatoires distincts, renouvelés pour chaque environnement.                                                                        |
+| `WEB_ORIGIN`                               | Origine HTTPS exacte du navigateur en préprod et production, sans chemin ni barre finale. En dev, l’origine est `http://localhost:<port>`.      |
+| `WEB_PORT`                                 | Port hôte facultatif. Voir les valeurs par défaut ci-dessus.                                                                                    |
 
 Exemple Bash pour créer une nouvelle configuration de préprod fictive. Remplacer l’origine réservée avant utilisation derrière un frontal. Pour les deux autres piles, adapter `pile` et `prefixe` et renseigner l’origine voulue en production.
 
@@ -35,9 +35,10 @@ fichier="$HOME/.config/facturation/$pile.env"
   set -eC
   {
     cles=(DB_PASSWORD JWT_ACCESS_SECRET JWT_REFRESH_SECRET)
-    if [[ $pile == staging ]]; then
-      cles+=(DB_ADMIN_PASSWORD DB_MIGRATE_PASSWORD DB_SEED_PASSWORD)
+    if [[ $pile == staging || $pile == production ]]; then
+      cles+=(DB_ADMIN_PASSWORD DB_MIGRATE_PASSWORD)
     fi
+    if [[ $pile == staging ]]; then cles+=(DB_SEED_PASSWORD); fi
     for cle in "${cles[@]}"; do
       printf '%s_%s=%s\n' "$prefixe" "$cle" "$(openssl rand -hex 32)"
     done
@@ -69,6 +70,17 @@ staging_tools run --rm -T db-roles < docker/staging-roles.sql
 ```
 
 La base unique `facturation_demo` réside dans `demo-pgdata`. Le nom réseau privé `demo-postgres` est un alias du service PostgreSQL de staging. Si une pile issue d’une ancienne révision a déjà servi, son volume `pgdata` et sa base `facturation_staging` restent à part. Examiner et sauvegarder cette ancienne pile avant toute reprise de données. Pour une démonstration neuve, choisir un nouveau projet si les volumes de logos et de pièces jointes précédents contiennent déjà des fichiers.
+
+**Première initialisation de production sur volume neuf.** Avec `pile=production` et son fichier privé, créer les rôles une fois avant le premier démarrage de l’API.
+
+```bash
+dc up -d --wait postgres
+dc run --rm -T db-roles < docker/production-roles.sql
+```
+
+Le rôle d’initialisation `postgres` est réservé à l’administration. `facturation_prod_migrate` possède le schéma et les objets qu’il crée. `facturation_prod_app` dispose des opérations de données énumérées dans `docker/production-grants.sql`. Revérifier ces droits sur le SHA final déployé si les migrations ou les accès de l’application changent.
+
+**Volume de production existant.** PostgreSQL conserve ses rôles, propriétaires et mots de passe lorsque le volume est réutilisé. Changer les variables Compose ne convertit pas l’ancien superutilisateur `facturation_production`. Avant de changer de version, sauvegarder la base et valider sur une restauration la création des nouveaux rôles, le transfert de propriété des objets applicatifs et de l’historique Prisma au rôle de migration, les droits de l’API et le retrait des anciens accès privilégiés. Le SQL de première initialisation cible uniquement une base neuve. Conserver le volume et la configuration en service jusqu’à validation de cette transition.
 
 Pour démarrer l’application dans la pile choisie, utiliser les commandes suivantes.
 

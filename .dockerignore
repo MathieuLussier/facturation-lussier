@@ -14,7 +14,7 @@
 !packages/config/*.json
 !packages/db/prisma/schema.prisma
 !packages/db/prisma/migrations/**
-!docker/staging-grants.sql
+!docker/*-grants.sql
 !docker/Caddyfile
 !docker/vite.config.mts
 **/.env*
