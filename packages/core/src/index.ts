@@ -30,6 +30,7 @@ export type { Product, CreateProductRequest, UpdateProductRequest } from './prod
 
 export type { Contact, CreateContactRequest, UpdateContactRequest } from './contact';
 
+export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
 export type {
   Project,
   ProjectStatus,

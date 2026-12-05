@@ -260,6 +260,7 @@ model Project {
   name            String
   status          ProjectStatus @default(ACTIF)
   notes           String?
+  hourlyRateCents Int?
   archivedAt      DateTime?
   billingContacts Contact[]     @relation("ProjectBillingContacts")
   invoices        Invoice[]
