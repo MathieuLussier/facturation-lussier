@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { MailService } from './mail.service';
 import type { ConfigService } from '@nestjs/config';
@@ -11,49 +11,187 @@ function makeConfig(values: Record<string, string | undefined>): ConfigService {
 }
 
 const samplePayload = {
-  to: 'client@example.com',
+  to: 'client@example.test',
   subject: 'Facture',
   body: 'Bonjour',
   pdfBuffer: Buffer.from('pdf'),
   attachmentName: 'facture-1.pdf',
 };
 
-describe('MailService', () => {
-  afterEach(() => jest.clearAllMocks());
+const smtpConfig = {
+  NODE_ENV: 'production',
+  SMTP_HOST: 'smtp.example.test',
+  SMTP_FROM: 'Facturation <facturation@example.test>',
+};
+const testRecipient = 'capture+demo@example.test';
 
-  it('isConfigured = false et lève 503 si SMTP_HOST est absent', async () => {
-    const svc = new MailService(makeConfig({}));
-    expect(svc.isConfigured).toBe(false);
-    await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
+describe('MailService', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
-  it('envoie le courriel avec la pièce jointe PDF quand SMTP est configuré', async () => {
-    const sendMail = jest.fn().mockResolvedValue({});
+  it.each([undefined, 'demo', 'production'])(
+    'garde SMTP désactivé sans SMTP_HOST (mode %s)',
+    async (mode) => {
+      const svc = new MailService(makeConfig({ SMTP_DEPLOYMENT_MODE: mode }));
+      expect(() => svc.assertReady()).toThrow(ServiceUnavailableException);
+      expect(nodemailer.createTransport).not.toHaveBeenCalled();
+      await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringContaining("L'envoi de courriels n'est pas configuré"),
+      });
+    },
+  );
+
+  it('conserve le destinataire et la pièce jointe PDF en mode production', async () => {
+    const recipients = ['transport@example.test'];
+    const sendMail = jest.fn().mockResolvedValue({ envelope: { to: recipients } });
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const svc = new MailService(
-      makeConfig({ SMTP_HOST: 'smtp.test', SMTP_USER: 'u', SMTP_PASS: 'p', SMTP_FROM: 'X <x@test>' }),
+      makeConfig({
+        ...smtpConfig,
+        SMTP_DEPLOYMENT_MODE: 'production',
+        SMTP_TEST_RECIPIENT: testRecipient,
+      }),
     );
 
-    expect(svc.isConfigured).toBe(true);
-    await svc.sendInvoiceEmail(samplePayload);
+    expect(() => svc.assertReady()).not.toThrow();
+    await expect(svc.sendInvoiceEmail(samplePayload)).resolves.toEqual(recipients);
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     const arg = sendMail.mock.calls[0][0];
-    expect(arg.to).toBe('client@example.com');
-    expect(arg.from).toBe('X <x@test>');
+    expect(arg.to).toBe(samplePayload.to);
+    expect(arg.from).toBe(smtpConfig.SMTP_FROM);
+    expect(arg).not.toHaveProperty('envelope');
     expect(arg.attachments[0].filename).toBe('facture-1.pdf');
     expect(arg.attachments[0].contentType).toBe('application/pdf');
   });
 
+  it.each([undefined, '', 'demoo', 'Production'])(
+    'refuse un mode SMTP absent ou inconnu (%s) même avec NODE_ENV=production',
+    async (mode) => {
+      const sendMail = jest.fn();
+      (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+      const svc = new MailService(makeConfig({ ...smtpConfig, SMTP_DEPLOYMENT_MODE: mode }));
+
+      await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringContaining('SMTP_DEPLOYMENT_MODE'),
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    undefined,
+    '',
+    '   ',
+    'invalide@example',
+    'a..b@example.test',
+    'capture@example.test, autre@example.test',
+    'capture@example.test; autre@example.test',
+    'Test <capture@example.test>',
+    'Groupe: capture@example.test;',
+    '"capture, autre"@example.test',
+    'capture@example.test\r\nBcc: autre@example.test',
+    'capture@example.test\n',
+  ])('refuse une destination de test absente ou invalide (%j)', async (recipient) => {
+    const sendMail = jest.fn();
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const svc = new MailService(
+      makeConfig({ ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'demo', SMTP_TEST_RECIPIENT: recipient }),
+    );
+
+    await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('SMTP_TEST_RECIPIENT'),
+    });
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('limite les en-têtes et l’enveloppe capturés à une destination de test', async () => {
+    const actualNodemailer = jest.requireActual<typeof nodemailer>('nodemailer');
+    const capture = jest.fn();
+    const transport = actualNodemailer.createTransport<void>({
+      name: 'capture',
+      version: '1.0.0',
+      send(mail, callback) {
+        const envelope = mail.message.getEnvelope();
+        const addresses = mail.message.getAddresses();
+        void mail.message.build().then(
+          (message) => {
+            capture(envelope, addresses, message.toString());
+            callback(null, undefined);
+          },
+          (error: Error) => callback(error, undefined),
+        );
+      },
+    });
+    (nodemailer.createTransport as jest.Mock).mockReturnValue(transport);
+    const svc = new MailService(
+      makeConfig({
+        ...smtpConfig,
+        SMTP_DEPLOYMENT_MODE: 'demo',
+        SMTP_TEST_RECIPIENT: testRecipient,
+      }),
+    );
+
+    const requestedMail = {
+      ...samplePayload,
+      to: 'client@example.test, autre@example.test',
+      cc: 'copie@example.test',
+      bcc: 'copie-cachee@example.test',
+      envelope: { to: ['enveloppe@example.test'] },
+    };
+    await expect(svc.sendInvoiceEmail(requestedMail)).resolves.toEqual([testRecipient]);
+
+    expect(capture).toHaveBeenCalledTimes(1);
+    const [envelope, addresses, message] = capture.mock.calls[0];
+    expect(envelope).toEqual({ from: 'facturation@example.test', to: [testRecipient] });
+    expect(addresses.to).toHaveLength(1);
+    expect(addresses.to[0]).toMatchObject({ address: testRecipient });
+    expect(addresses).not.toHaveProperty('cc');
+    expect(addresses).not.toHaveProperty('bcc');
+    expect(message).toContain(`\r\nTo: ${testRecipient}\r\n`);
+    expect(message).not.toMatch(/\r\n(?:Cc|Bcc):/i);
+    for (const address of [
+      ...requestedMail.to.split(', '),
+      requestedMail.cc,
+      requestedMail.bcc,
+      ...requestedMail.envelope.to,
+    ]) {
+      expect(message).not.toContain(address);
+    }
+  });
+
   it('convertit une erreur SMTP en 503 (sans fuite du détail)', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     const sendMail = jest.fn().mockRejectedValue(new Error('connexion refusée'));
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
-    const svc = new MailService(makeConfig({ SMTP_HOST: 'smtp.test' }));
+    const svc = new MailService(makeConfig({ ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'production' }));
 
     await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
+  });
+
+  it('omet les adresses et la réponse SMTP des journaux d’échec en mode démo', async () => {
+    const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const sendMail = jest.fn().mockRejectedValue(new Error(`Adresse refusée : ${testRecipient}`));
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const svc = new MailService(
+      makeConfig({
+        ...smtpConfig,
+        SMTP_DEPLOYMENT_MODE: 'demo',
+        SMTP_TEST_RECIPIENT: testRecipient,
+      }),
+    );
+
+    await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
+      status: 503,
+      message: "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.",
+    });
+    expect(logError.mock.calls).toEqual([["Échec d'envoi du courriel."]]);
   });
 });

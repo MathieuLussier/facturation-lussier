@@ -11,7 +11,11 @@ import { InvoiceMailingService } from './invoice-mailing.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { InvoicePdfService } from './invoice-pdf.service';
 import type { IssuerService } from '../issuer/issuer.service';
-import type { MailService } from '../mail/mail.service';
+import { ConfigService } from '@nestjs/config';
+import * as nodemailer from 'nodemailer';
+import { MailService } from '../mail/mail.service';
+
+jest.mock('nodemailer');
 
 function makeClientRow() {
   return {
@@ -620,10 +624,76 @@ describe('InvoicesService', () => {
   }
   function fakeMail(configured = true) {
     return {
-      isConfigured: configured,
+      assertReady: () => {
+        if (!configured) throw new ServiceUnavailableException();
+      },
       sendInvoiceEmail: jest.fn().mockResolvedValue(undefined),
     } as unknown as MailService;
   }
+
+  it.each([
+    { SMTP_DEPLOYMENT_MODE: '' },
+    { SMTP_DEPLOYMENT_MODE: 'inconnu' },
+    { SMTP_DEPLOYMENT_MODE: 'demo' },
+    { SMTP_DEPLOYMENT_MODE: 'demo', SMTP_TEST_RECIPIENT: 'invalide' },
+  ])('refuse le routage avant la numérotation', async (routing) => {
+    const { prisma, invoice } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    const numbering = new InvoiceNumberingService(prisma);
+    const finalize = jest.spyOn(numbering, 'finalizeToEnvoyee');
+    const sendMail = jest.fn();
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const mail = new MailService(new ConfigService({ ...routing, SMTP_HOST: 'smtp.example.test' }));
+    await expect(
+      new InvoiceMailingService(prisma, numbering).sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(invoice.findUnique).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it.each(['sendInvoice', 'sendReminder'] as const)(
+    'capture le courrier de %s en démo',
+    async (method) => {
+      const { prisma, invoice } = makePrisma();
+      invoice.findUnique.mockResolvedValue(
+        makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
+      );
+      const testRecipient = 'capture@example.test';
+      const sendMail = jest.fn().mockResolvedValue({});
+      (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+      const mail = new MailService(
+        new ConfigService({
+          NODE_ENV: 'production',
+          SMTP_HOST: 'smtp.example.test',
+          SMTP_DEPLOYMENT_MODE: 'demo',
+          SMTP_TEST_RECIPIENT: testRecipient,
+        }),
+      );
+      const delivery = jest.spyOn(mail, 'sendInvoiceEmail');
+      const mailing = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+      await mailing[method](
+        'inv1',
+        { to: 'client@example.test', subject: 'Document' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      );
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      const [message] = sendMail.mock.calls[0];
+      expect(message.to).toBe(testRecipient);
+      expect(message.envelope.to).toEqual([testRecipient]);
+      expect(message).not.toHaveProperty('cc');
+      expect(message).not.toHaveProperty('bcc');
+      await expect(delivery.mock.results[0].value).resolves.toEqual([testRecipient]);
+    },
+  );
 
   it('sendInvoice finalise un brouillon puis envoie le courriel', async () => {
     const { prisma, invoice } = makePrisma();
@@ -705,7 +775,7 @@ describe('InvoicesService', () => {
       }),
     );
     const mail = {
-      isConfigured: true,
+      assertReady: jest.fn(),
       sendInvoiceEmail: jest.fn().mockRejectedValue(new ServiceUnavailableException('smtp down')),
     } as unknown as MailService;
 
