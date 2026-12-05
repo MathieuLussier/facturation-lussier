@@ -101,8 +101,23 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await dialog.locator('#send-body').fill('Message fictif à conserver');
   const attachment = dialog.getByRole('checkbox', { name: /note-fictive.pdf/ });
   await attachment.uncheck();
-  await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  // Garder la réponse fictive en attente pour observer le bouton pendant la requête.
+  let finishRequest!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finishRequest = resolve;
+  });
+  await page.route(`**/api${invoicePath}/send`, async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Envoi…' })).toBeDisabled();
+  } finally {
+    finishRequest();
+  }
   await expect(dialog.getByRole('alert')).toHaveText(emailError);
+  await expect(dialog.getByRole('button', { name: 'Envoyer', exact: true })).toBeEnabled();
   await expect(trace).toContainText('Échec');
   await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('rejet@example.test');
   await expect(dialog.getByLabel('Objet')).toHaveValue('Sujet fictif rejeté');
