@@ -25,6 +25,8 @@ export interface FacturationScanApi {
 }
 
 export interface FacturationPrintApi {
+  /** Ouvre un PDF dans une fenêtre de bureau distincte. */
+  previewPdf: (base64: string) => Promise<void>;
   /** Imprime un PDF (base64) via le dialogue d'impression natif. */
   printPdf: (base64: string) => Promise<void>;
 }
@@ -36,5 +38,6 @@ contextBridge.exposeInMainWorld('facturationScan', {
 } satisfies FacturationScanApi);
 
 contextBridge.exposeInMainWorld('facturationPrint', {
+  previewPdf: (base64: string): Promise<void> => ipcRenderer.invoke('pdf:preview', base64),
   printPdf: (base64: string): Promise<void> => ipcRenderer.invoke('print:pdf', base64),
 } satisfies FacturationPrintApi);

@@ -1,0 +1,63 @@
+name: facturation-dev
+
+x-database-url: &database-url "postgresql://facturation_dev:${DEV_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_dev"
+
+services:
+  postgres:
+    extends: {file: compose.services.yaml, service: postgres}
+    environment:
+      POSTGRES_USER: facturation_dev
+      POSTGRES_DB: facturation_dev
+      POSTGRES_PASSWORD: "${DEV_DB_PASSWORD:?valeur requise}"
+
+  migrate:
+    extends: {file: compose.services.yaml, service: migrate}
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: *database-url
+
+  api:
+    extends: {file: compose.services.yaml, service: api}
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: *database-url
+      JWT_ACCESS_SECRET: "${DEV_JWT_ACCESS_SECRET:?valeur requise}"
+      JWT_REFRESH_SECRET: "${DEV_JWT_REFRESH_SECRET:?valeur requise}"
+      COOKIE_SECURE: "false"
+      WEB_ORIGIN: "http://localhost:${DEV_WEB_PORT:-4000}"
+      SMTP_HOST: ""
+    build:
+      target: development
+    command: ["npm", "run", "-w", "@facturation/api", "dev"]
+    develop:
+      watch:
+        - action: sync
+          path: ./apps/api/src
+          target: /app/apps/api/src
+        - action: rebuild
+          path: ./packages
+
+  web:
+    extends: {file: compose.services.yaml, service: web}
+    environment:
+      NODE_ENV: development
+    ports:
+      - "127.0.0.1:${DEV_WEB_PORT:-4000}:4000"
+    build:
+      target: development
+    command: ["npm", "run", "-w", "@facturation/web", "dev", "--", "--config", "../../docker/vite.config.mts"]
+    develop:
+      watch:
+        - action: sync
+          path: ./apps/web/src
+          target: /app/apps/web/src
+        - action: sync
+          path: ./apps/web/public
+          target: /app/apps/web/public
+        - action: rebuild
+          path: ./packages
+
+volumes:
+  pgdata:
+  uploads:
+  storage:

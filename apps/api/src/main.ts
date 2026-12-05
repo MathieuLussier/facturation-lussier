@@ -1,30 +1,23 @@
 import 'reflect-metadata';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as (options?: import('cookie-parser').CookieParseOptions) => import('express').RequestHandler;
 import helmet from 'helmet';
-import express from 'express';
-import { existsSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { trustedCaddyAddress } from './config/trusted-proxy';
 import { AppModule } from './app.module';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.set('trust proxy', trustedCaddyAddress(process.env.TRUSTED_CADDY_IPV4));
 
   // Sécurité HTTP
   app.use(helmet());
 
   // Cookies (requis pour le refresh token httpOnly)
   app.use(cookieParser());
-
-  // Fichiers téléversés (logo émetteur) servis publiquement sous /uploads.
-  const uploadsDir = join(process.cwd(), 'uploads');
-  if (!existsSync(uploadsDir)) {
-    mkdirSync(uploadsDir, { recursive: true });
-  }
-  app.use('/uploads', express.static(uploadsDir));
 
   // CORS — autorise les credentials (cookie refresh_token)
   app.enableCors({

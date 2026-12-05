@@ -1,5 +1,6 @@
 export { createHealth } from './health';
 export type { Health } from './health';
+export { quebecCivilDay } from './invoice-dates';
 
 export type {
   Role,
@@ -19,6 +20,7 @@ export type {
   UpdateClientRequest,
   DirectoryEntry,
   DirectoryKind,
+  DirectoryPage,
   Paginated,
 } from './client';
 

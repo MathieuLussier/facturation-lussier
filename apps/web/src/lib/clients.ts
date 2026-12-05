@@ -1,7 +1,7 @@
 import type {
   Client,
   CreateClientRequest,
-  DirectoryEntry,
+  DirectoryPage,
   Paginated,
   UpdateClientRequest,
 } from '@facturation/core';
@@ -30,8 +30,8 @@ export function listClients(params: ListClientsParams = {}): Promise<Paginated<C
   return apiFetch<Paginated<Client>>(`/clients${buildClientsQuery(params)}`);
 }
 
-export function getClientsDirectory(params: ListClientsParams = {}): Promise<Paginated<DirectoryEntry>> {
-  return apiFetch<Paginated<DirectoryEntry>>(`/clients/directory${buildClientsQuery(params)}`);
+export function getClientsDirectory(params: ListClientsParams = {}): Promise<DirectoryPage> {
+  return apiFetch<DirectoryPage>(`/clients/directory${buildClientsQuery(params)}`);
 }
 
 export function getClient(id: string): Promise<Client> {

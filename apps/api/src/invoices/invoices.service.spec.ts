@@ -314,25 +314,35 @@ describe('InvoicesService', () => {
     expect(invoice.findMany.mock.calls[0][0]?.where).toMatchObject({ status: 'ENVOYEE' });
   });
 
-  it('list overdue = envoyées dont l’échéance est dépassée', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findMany.mockResolvedValue([]);
-    invoice.count.mockResolvedValue(0);
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({ overdue: true });
-    const where = invoice.findMany.mock.calls[0][0]?.where as {
-      status?: string;
-      dueDate?: { lt?: Date };
-    };
-    expect(where.status).toBe('ENVOYEE');
-    expect(where.dueDate?.lt).toBeInstanceOf(Date);
-    // Comparaison à MINUIT UTC (jour calendaire), pas à l'instant présent :
-    // une facture due aujourd'hui n'est pas « en retard ».
-    const lt = where.dueDate?.lt as Date;
-    expect(lt.getUTCHours()).toBe(0);
-    expect(lt.getUTCMinutes()).toBe(0);
-    expect(lt.getUTCSeconds()).toBe(0);
-    expect(lt.getUTCMilliseconds()).toBe(0);
-  });
+  it.each([
+    ['2026-12-04T04:59:59.999Z', '2026-12-03'],
+    ['2026-12-04T05:00:00.000Z', '2026-12-04'],
+    ['2026-07-04T03:59:59.999Z', '2026-07-03'],
+    ['2026-07-04T04:00:00.000Z', '2026-07-04'],
+  ])(
+    'list filtre les factures en retard selon le jour civil au Québec à %s',
+    async (now, expectedDay) => {
+      jest.useFakeTimers().setSystemTime(new Date(now));
+      try {
+        const { prisma, invoice } = makePrisma();
+        invoice.findMany.mockResolvedValue([]);
+        invoice.count.mockResolvedValue(0);
+        await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({
+          overdue: true,
+        });
+        const where = {
+          archivedAt: null,
+          status: 'ENVOYEE',
+          totalCents: { gt: 0 },
+          dueDate: { lt: new Date(expectedDay) },
+        };
+        expect(invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+        expect(invoice.count).toHaveBeenCalledWith({ where });
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it('toInvoice: deletable est vrai pour BROUILLON, faux sinon', async () => {
     const { prisma, invoice } = makePrisma();
