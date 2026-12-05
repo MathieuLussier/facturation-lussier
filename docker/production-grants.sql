@@ -5,5 +5,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   TO facturation_prod_app;
 GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation_prod_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_prod_app;
+GRANT SELECT, INSERT, UPDATE ON invoice_email_traces TO facturation_prod_app;
+GRANT SELECT, INSERT, DELETE ON invoice_email_reservations TO facturation_prod_app;
+GRANT USAGE ON SEQUENCE invoice_email_attempt_order_seq TO facturation_prod_app;
 GRANT USAGE ON SEQUENCE invoices_number_seq TO facturation_prod_app;
 COMMIT;
