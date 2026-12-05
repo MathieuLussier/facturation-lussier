@@ -104,8 +104,7 @@ e2e contre un PostgreSQL de service.
   en mode démo, l'API renvoie une erreur 503 avant toute livraison SMTP. Pour
   désactiver SMTP, laisser `SMTP_HOST` vide.
 
-Pour l'intégration Docker, transmettre ces variables au service API à l'exécution
-depuis la configuration privée du serveur. Le formulaire affiche le destinataire
+Pour Docker, suivre la [configuration SMTP et la surcharge de démonstration](docker/README.md). Le formulaire affiche le destinataire
 prévu. Après un envoi de test, l'interface affiche encore la confirmation générique
 d'envoi. L'interface et la trace métier doivent identifier les envois de test pour
 que les utilisateurs puissent reconnaître les envois destinés aux clients.

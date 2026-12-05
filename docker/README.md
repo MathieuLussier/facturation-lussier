@@ -47,7 +47,22 @@ fichier="$HOME/.config/facturation/$pile.env"
 )
 ```
 
-En dev et en staging, le Compose fixe `SMTP_HOST` à une chaîne vide. Le service de courriel de l’API rejette alors l’envoi avec HTTP 503. En production, SMTP reste désactivé par défaut. Une configuration explicite peut fournir `PRODUCTION_SMTP_HOST`, `PRODUCTION_SMTP_PORT`, `PRODUCTION_SMTP_SECURE`, `PRODUCTION_SMTP_FROM` et, si nécessaire, `PRODUCTION_SMTP_USER` et `PRODUCTION_SMTP_PASS`. Pour les tests, laisser l’hôte SMTP vide.
+En dev et en staging, le Compose fixe `SMTP_HOST` à une chaîne vide. Le service de courriel de l’API rejette alors l’envoi avec HTTP 503. En production, SMTP reste désactivé par défaut. Pour autoriser les destinataires habituels, définir explicitement `PRODUCTION_SMTP_DEPLOYMENT_MODE=production`. La configuration peut fournir `PRODUCTION_SMTP_HOST`, `PRODUCTION_SMTP_PORT`, `PRODUCTION_SMTP_SECURE`, `PRODUCTION_SMTP_FROM` et, si nécessaire, `PRODUCTION_SMTP_USER` et `PRODUCTION_SMTP_PASS`. Pour les tests, laisser l’hôte SMTP vide.
+
+Pour le serveur de démonstration, utiliser la surcharge livrée avec le fichier
+privé du staging. Elle fixe `SMTP_DEPLOYMENT_MODE=demo` et conserve
+`NODE_ENV=production`. Garder `STAGING_SMTP_HOST` vide pour désactiver SMTP.
+Pour autoriser les envois de démonstration, fournir dans le fichier privé
+`STAGING_SMTP_HOST` et `STAGING_SMTP_TEST_RECIPIENT` (une seule boîte), ainsi
+que les paramètres du transport si nécessaires (`STAGING_SMTP_PORT`,
+`STAGING_SMTP_SECURE`, `STAGING_SMTP_USER`, `STAGING_SMTP_PASS`, `STAGING_SMTP_FROM`).
+Valider la configuration sans afficher les valeurs privées avec la commande suivante.
+Utiliser les mêmes options de fichiers lors du lancement de la pile.
+
+```sh
+docker compose --env-file "$fichier" -f compose.staging.yaml -f compose.staging.smtp.yaml config --quiet
+```
+
 
 ## Démarrage et arrêt manuels
 
