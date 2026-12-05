@@ -1,0 +1,28 @@
+# Surcharge manuelle de compose.staging.yaml. Exécuter avec « run --rm ».
+services:
+  db-roles:
+    profiles: [manual]
+    image: postgres:16-alpine
+    entrypoint: ["psql", "-X", "--no-password", "--set=ON_ERROR_STOP=1"]
+    environment:
+      PGHOST: demo-postgres
+      PGDATABASE: facturation_demo
+      PGUSER: postgres
+      PGPASSWORD: "${STAGING_DB_ADMIN_PASSWORD:?valeur requise}"
+      APP_PASSWORD: "${STAGING_DB_PASSWORD:?valeur requise}"
+      MIGRATE_PASSWORD: "${STAGING_DB_MIGRATE_PASSWORD:?valeur requise}"
+      SEED_PASSWORD: "${STAGING_DB_SEED_PASSWORD:?valeur requise}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  demo-seed:
+    profiles: [manual]
+    build:
+      context: ./packages/db/prisma
+      dockerfile: ../../../docker/demo-seed.Dockerfile
+      additional_contexts:
+        api_image: service:api
+    environment:
+      NODE_ENV: production
+      DEMO_DATABASE_URL: "postgresql://facturation_demo_seed:${STAGING_DB_SEED_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
