@@ -1,6 +1,9 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import type SMTPTransport from 'nodemailer/lib/smtp-transport';
+
+export const INVOICE_EMAIL_ERROR = "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
 
 export interface SendMailOptions {
   to: string;
@@ -20,7 +23,7 @@ export interface SendMailOptions {
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
-  private readonly transporter: nodemailer.Transporter | null;
+  private readonly transporter: nodemailer.Transporter<SMTPTransport.SentMessageInfo> | null;
   private readonly from: string;
 
   constructor(private readonly config: ConfigService) {
@@ -49,14 +52,14 @@ export class MailService {
   }
 
   /** Envoie un courriel avec la facture en pièce jointe (PDF). */
-  async sendInvoiceEmail(opts: SendMailOptions): Promise<void> {
+  async sendInvoiceEmail(opts: SendMailOptions): Promise<string[]> {
     if (!this.transporter) {
       throw new ServiceUnavailableException(
         "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
       );
     }
     try {
-      await this.transporter.sendMail({
+      const info = await this.transporter.sendMail({
         from: this.from,
         to: opts.to,
         subject: opts.subject,
@@ -66,14 +69,10 @@ export class MailService {
           ...(opts.extraAttachments ?? []),
         ],
       });
-    } catch (err) {
-      this.logger.error(
-        `Échec d'envoi du courriel à ${opts.to}`,
-        err instanceof Error ? err.stack : String(err),
-      );
-      throw new ServiceUnavailableException(
-        "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.",
-      );
+      return info.envelope?.to ?? [opts.to];
+    } catch {
+      this.logger.error("Échec d'envoi du courriel.");
+      throw new ServiceUnavailableException(INVOICE_EMAIL_ERROR);
     }
   }
 }
