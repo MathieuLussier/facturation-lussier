@@ -35,11 +35,14 @@ type TransportResult =
   | { outcome: 'SUCCEEDED'; recipients: string[] }
   | { outcome: 'FAILED'; error: unknown };
 
-type RankedResult = TransportResult & { attempt?: EmailAttempt };
-
 type PreparedReference = Pick<Invoice, 'sequenceYear' | 'sequenceNo'> & { reference: string };
-type AcceptedReservation = PreparedReference & { token: string; acceptedAttemptOrder: bigint };
-type TraceReservation = { action: 'accept' | 'release'; token: string };
+type AcceptedReservation = PreparedReference & {
+  token: string;
+  acceptedAttemptOrder: bigint;
+  acceptedAt: Date | null;
+  acceptedRecipients: string[];
+  acceptedSubject: string | null;
+};
 
 const SENT = { sent: true, newStatus: 'ENVOYEE' } satisfies SendInvoiceResponse;
 
@@ -107,14 +110,15 @@ export class InvoiceMailingService {
       if (reference === null || acceptedAttemptOrder === null) {
         throw new ServiceUnavailableException('Envoi déjà en cours');
       }
-      await this.finalizeAcceptedSend(id, { ...pending, reference, acceptedAttemptOrder });
+      await this.resumeAcceptedSend(id, { ...pending, reference, acceptedAttemptOrder });
       return SENT;
     }
 
     const to = mail.resolveRecipient(dto.to);
     const token = await this.reserveSend(id);
     let prepared: { reference: PreparedReference; allocated?: InvoiceNumber } | undefined;
-    let result: RankedResult | undefined;
+    let result: TransportResult | undefined;
+    let attempt: EmailAttempt | undefined;
     let keepReservation = false;
     try {
       const invoice = await this.findInvoice(id);
@@ -137,7 +141,7 @@ export class InvoiceMailingService {
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(issuedInvoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
-      result = await this.sendAndRank(id, token, () =>
+      result = await this.send(() =>
         mail.sendInvoiceEmail({
           to,
           subject: dto.subject,
@@ -147,27 +151,22 @@ export class InvoiceMailingService {
           extraAttachments,
         }),
       );
-      if (result.outcome === 'FAILED') throw result.error;
-
-      if (prepared) {
-        const attempt = result.attempt;
-        if (
-          !attempt ||
-          !(await this.recordEmailTrace(id, attempt, result.recipients, dto.subject, 'SUCCEEDED', {
-            action: 'accept',
-            token,
-          }))
-        ) {
-          throw new ServiceUnavailableException(
-            'Le transport a accepté le courriel, mais l’enregistrement de cette acceptation n’a pas été confirmé.',
-          );
-        }
-        await this.finalizeAcceptedSend(id, {
-          ...prepared.reference,
+      const attemptedAt = new Date();
+      if (prepared && result.outcome === 'SUCCEEDED') {
+        const accepted = await this.persistAcceptance(
+          id,
           token,
-          acceptedAttemptOrder: attempt.attemptOrder,
-        });
+          prepared.reference,
+          attemptedAt,
+          result.recipients,
+          dto.subject,
+        );
+        await this.resumeAcceptedSend(id, accepted);
+      } else {
+        const attemptOrder = await this.rankAttempt(id, token, result.outcome);
+        if (attemptOrder !== undefined) attempt = { attemptedAt, attemptOrder };
       }
+      if (result.outcome === 'FAILED') throw result.error;
       return SENT;
     } catch (err) {
       if (prepared?.allocated && result?.outcome !== 'SUCCEEDED') {
@@ -184,15 +183,15 @@ export class InvoiceMailingService {
       }
       throw err;
     } finally {
-      if (result?.attempt && (!prepared || result.outcome === 'FAILED')) {
+      if (result && attempt) {
         const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [to];
         await this.recordEmailTrace(
           id,
-          result.attempt,
+          attempt,
           recipients,
           dto.subject,
           result.outcome,
-          keepReservation ? undefined : { action: 'release', token },
+          keepReservation ? undefined : token,
         );
       } else if (!result && !keepReservation) {
         await this.releaseSend(id, token);
@@ -220,6 +219,69 @@ export class InvoiceMailingService {
       });
       return { reference, allocated };
     });
+  }
+
+  private async persistAcceptance(
+    id: string,
+    token: string,
+    prepared: PreparedReference,
+    acceptedAt: Date,
+    acceptedRecipients: string[],
+    acceptedSubject: string,
+  ): Promise<AcceptedReservation> {
+    try {
+      // Le rang et la preuve sont écrits ensemble, indépendamment de la trace.
+      const [saved] = await this.prisma.client.$queryRaw<{ acceptedAttemptOrder: bigint }[]>`
+        UPDATE "invoice_email_reservations"
+        SET "acceptedAttemptOrder" = nextval('invoice_email_attempt_order_seq'),
+            "acceptedAt" = ${acceptedAt},
+            "acceptedRecipients" = ${acceptedRecipients},
+            "acceptedSubject" = ${acceptedSubject}
+        WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
+          AND "reference" = ${prepared.reference} AND "acceptedAttemptOrder" IS NULL
+        RETURNING "acceptedAttemptOrder"
+      `;
+      if (saved)
+        return { ...prepared, token, ...saved, acceptedAt, acceptedRecipients, acceptedSubject };
+    } catch {
+      // La réservation reste en place même si PostgreSQL ne confirme pas l’écriture.
+    }
+    this.logger.warn(`Persistance de l’acceptation SMTP non confirmée pour la facture ${id}.`);
+    throw new ServiceUnavailableException(
+      'Le transport a accepté le courriel, mais l’enregistrement de cette acceptation n’a pas été confirmé.',
+    );
+  }
+
+  private async resumeAcceptedSend(id: string, accepted: AcceptedReservation): Promise<void> {
+    const {
+      acceptedAt,
+      acceptedAttemptOrder: attemptOrder,
+      acceptedRecipients,
+      acceptedSubject,
+    } = accepted;
+    let traceSaved: boolean;
+    if (acceptedAt !== null && acceptedSubject !== null && acceptedRecipients.length > 0) {
+      traceSaved = await this.recordEmailTrace(
+        id,
+        { attemptedAt: acceptedAt, attemptOrder },
+        acceptedRecipients,
+        acceptedSubject,
+        'SUCCEEDED',
+      );
+    } else {
+      // Les anciens marqueurs étaient validés dans la même transaction que leur trace.
+      const trace = await this.prisma.client.invoiceEmailTrace.findUnique({
+        where: { invoiceId: id },
+        select: { lastSuccessOrder: true },
+      });
+      traceSaved = trace?.lastSuccessOrder != null && trace.lastSuccessOrder >= attemptOrder;
+    }
+    if (!traceSaved) {
+      throw new ServiceUnavailableException(
+        'L’acceptation du courriel est enregistrée. Réessayez pour terminer l’écriture de la trace.',
+      );
+    }
+    await this.finalizeAcceptedSend(id, accepted);
   }
 
   private async finalizeAcceptedSend(
@@ -286,29 +348,29 @@ export class InvoiceMailingService {
     }
   }
 
-  private async sendAndRank(
+  private async send(deliver: () => Promise<string[]>): Promise<TransportResult> {
+    try {
+      return { outcome: 'SUCCEEDED', recipients: await deliver() };
+    } catch (error) {
+      return { outcome: 'FAILED', error };
+    }
+  }
+
+  private async rankAttempt(
     id: string,
     token: string,
-    send: () => Promise<string[]>,
-  ): Promise<RankedResult> {
-    let result: TransportResult;
-    try {
-      result = { outcome: 'SUCCEEDED', recipients: await send() };
-    } catch (error) {
-      result = { outcome: 'FAILED', error };
-    }
-    const attemptedAt = new Date();
+    outcome: TransportResult['outcome'],
+  ): Promise<bigint | undefined> {
     try {
       const [rank] = await this.prisma.client.$queryRaw<{ attemptOrder: bigint }[]>`
         SELECT nextval('invoice_email_attempt_order_seq') AS "attemptOrder"
         FROM "invoice_email_reservations" WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
       `;
-      if (rank) return { ...result, attempt: { attemptedAt, attemptOrder: rank.attemptOrder } };
+      if (rank) return rank.attemptOrder;
     } catch {
       // Le résultat du transport reste définitif même si PostgreSQL est indisponible.
     }
-    this.logger.warn(`Rang du résultat SMTP ${result.outcome} non confirmé pour la facture ${id}.`);
-    return result;
+    this.logger.warn(`Rang du résultat SMTP ${outcome} non confirmé pour la facture ${id}.`);
   }
 
   private async recordEmailTrace(
@@ -317,7 +379,7 @@ export class InvoiceMailingService {
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
-    reservation: TraceReservation | undefined,
+    tokenToRelease?: string,
   ): Promise<boolean> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
@@ -345,19 +407,9 @@ export class InvoiceMailingService {
             "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
             "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
         `;
-        if (reservation?.action === 'accept') {
-          await tx.invoiceEmailReservation.update({
-            where: {
-              invoiceId: id,
-              token: reservation.token,
-              reference: { not: null },
-              acceptedAttemptOrder: null,
-            },
-            data: { acceptedAttemptOrder: attemptOrder },
-          });
-        } else if (reservation?.action === 'release') {
+        if (tokenToRelease !== undefined) {
           await tx.invoiceEmailReservation.delete({
-            where: { invoiceId: id, token: reservation.token },
+            where: { invoiceId: id, token: tokenToRelease },
           });
         }
       });

@@ -369,16 +369,96 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
-  it('ne déduit pas l’acceptation si l’écriture de la trace est annulée', async () => {
+  it('reprend la trace annulée depuis la preuve durable, avec le même rang et sans retransmission', async () => {
+    let traceWrittenBeforeRollback = false;
     const interrupted = db.$extends({
       query: {
-        invoiceEmailReservation: {
-          async update({ args, query }) {
-            const result = await query(args);
-            if (args.data.acceptedAttemptOrder)
-              throw new Error('Validation du résultat indisponible');
-            return result;
-          },
+        async $executeRaw({ args, query }) {
+          const result = await query(args);
+          if (args.strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
+            traceWrittenBeforeRollback = true;
+            throw new Error('Validation de la trace indisponible');
+          }
+          return result;
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    const acceptedRecipient = 'enveloppe-reprise@example.test';
+    sendMail.mockResolvedValueOnce({ accepted: [acceptedRecipient] });
+
+    await expect(
+      service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('écriture de la trace'),
+    });
+    expect(traceWrittenBeforeRollback).toBe(true);
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: null,
+    });
+    const accepted = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+    expect(accepted).toMatchObject({
+      reference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
+      acceptedAt: expect.any(Date),
+      acceptedRecipients: [acceptedRecipient],
+      acceptedSubject: firstEmail.subject,
+    });
+    expect(typeof accepted.acceptedAttemptOrder).toBe('bigint');
+    expect(sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: expect.arrayContaining([
+          expect.objectContaining({ filename: `facture-${accepted.reference}.pdf` }),
+        ]),
+      }),
+    );
+
+    const pool = new PrismaClient();
+    const retry = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
+    const mailDisabled = new MailService({ get: () => undefined } as unknown as ConfigService);
+    jest.mocked(pdf.generate).mockClear();
+    try {
+      // Les options de cette demande ne peuvent pas remplacer le résultat réellement accepté.
+      await expect(
+        retry.sendInvoice(invoiceId, nextEmail, pdf, issuer, mailDisabled),
+      ).resolves.toEqual({
+        sent: true,
+        newStatus: 'ENVOYEE',
+      });
+    } finally {
+      await pool.$disconnect();
+    }
+
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'ENVOYEE',
+      reference: accepted.reference,
+      sequenceYear: accepted.sequenceYear,
+      sequenceNo: accepted.sequenceNo,
+    });
+    expect(await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } })).toMatchObject({
+      outcome: 'SUCCEEDED',
+      attemptOrder: accepted.acceptedAttemptOrder,
+      lastSuccessOrder: accepted.acceptedAttemptOrder,
+      attemptedAt: accepted.acceptedAt,
+      lastSuccessAt: accepted.acceptedAt,
+      recipients: [acceptedRecipient],
+      subject: firstEmail.subject,
+    });
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(jest.mocked(pdf.generate)).not.toHaveBeenCalled();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('ne déduit pas l’acceptation si aucune preuve n’a pu être enregistrée', async () => {
+    const interrupted = db.$extends({
+      query: {
+        async $queryRaw({ args, query }) {
+          if (args.strings.join(' ').includes('SET "acceptedAttemptOrder"')) {
+            throw new Error('Écriture de la preuve indisponible');
+          }
+          return query(args);
         },
       },
     });
@@ -390,9 +470,13 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       status: 503,
       message: expect.stringContaining('enregistrement de cette acceptation'),
     });
-    expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toMatchObject({
+    const accepted = await db.invoiceEmailReservation.findUnique({ where: { invoiceId } });
+    expect(accepted).toMatchObject({
       reference: expect.any(String),
       acceptedAttemptOrder: null,
+      acceptedAt: null,
+      acceptedRecipients: [],
+      acceptedSubject: null,
     });
     expect(await invoices.findById(invoiceId)).toMatchObject({
       status: 'BROUILLON',
@@ -404,6 +488,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     ).rejects.toMatchObject({
       message: 'Envoi déjà en cours',
     });
+    expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(accepted);
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
@@ -553,6 +638,39 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       await db.invoice.delete({ where: { id: other.id } });
     }
     expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('reprend un ancien marqueur accepté en conservant sa trace déjà enregistrée', async () => {
+    const reference = 'FAC-TEST-ACCEPTATION';
+    await db.invoiceEmailReservation.create({
+      data: {
+        invoiceId,
+        token: '00000000-0000-4000-8000-000000000014',
+        reference,
+        acceptedAttemptOrder: 42n,
+      },
+    });
+    const acceptedAt = new Date('2026-12-01T14:00:00Z');
+    const trace = await db.invoiceEmailTrace.create({
+      data: {
+        invoiceId,
+        attemptedAt: acceptedAt,
+        attemptOrder: 42n,
+        recipients: [firstEmail.to],
+        subject: firstEmail.subject,
+        outcome: 'SUCCEEDED',
+        lastSuccessAt: acceptedAt,
+        lastSuccessOrder: 42n,
+      },
+    });
+    await expect(mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail)).resolves.toEqual({
+      sent: true,
+      newStatus: 'ENVOYEE',
+    });
+    expect(await invoices.findById(invoiceId)).toMatchObject({ status: 'ENVOYEE', reference });
+    expect(await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } })).toEqual(trace);
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(sendMail).not.toHaveBeenCalled();
   });
 
   it('conserve la réservation et le succès SMTP d’un renvoi si la transaction de trace est annulée', async () => {

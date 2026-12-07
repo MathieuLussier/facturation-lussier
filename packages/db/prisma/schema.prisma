@@ -197,6 +197,9 @@ model InvoiceEmailReservation {
   sequenceYear         Int?
   sequenceNo           Int?
   acceptedAttemptOrder BigInt?
+  acceptedAt           DateTime?
+  acceptedRecipients   String[] @default([])
+  acceptedSubject      String?
 
   @@map("invoice_email_reservations")
 }
