@@ -2,13 +2,17 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import {
-  computeInvoiceTotals,
+  computeHourlyLineAmountCents,
+  computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
+  formatBillableMinutes,
   formatCents,
+  validateInvoiceWorkPeriod,
   type Client,
   type Contact,
   type CreateInvoiceRequest,
   type Invoice,
+  type InvoiceWorkPeriod,
   type Product,
   type Project,
 } from '@facturation/core';
@@ -20,17 +24,29 @@ import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
+type LinePrice = { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' };
+
 interface LineDraft {
   description: string;
   quantity: string;
   isHourly: boolean;
-  unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
+  isPersisted: boolean;
+  /** Plage conservée en mémoire pendant un changement de produit. */
+  workPeriod: WorkPeriodDraft | null;
+  unitPrice: LinePrice | null;
+  /** Tarif horaire manuel ou enregistré conservé pendant le passage à un produit non horaire. */
+  hourlyPriceOverride?: LinePrice;
 }
 
+type WorkPeriodDraft = Omit<InvoiceWorkPeriod, 'lunchMinutes'> & { lunchMinutes: string };
+
+const EMPTY_WORK_PERIOD: WorkPeriodDraft = { startTime: '', endTime: '', lunchMinutes: '0' };
 const EMPTY_LINE: LineDraft = {
   description: '',
   quantity: '1',
   isHourly: false,
+  isPersisted: false,
+  workPeriod: null,
   unitPrice: null,
 };
 const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
@@ -41,7 +57,11 @@ function savedLineDraft(line: Invoice['lines'][number]): LineDraft {
   return {
     description: line.description,
     quantity: String(line.quantity),
-    isHourly: false,
+    isHourly: Boolean(line.workPeriod),
+    isPersisted: true,
+    workPeriod: line.workPeriod
+      ? { ...line.workPeriod, lunchMinutes: String(line.workPeriod.lunchMinutes) }
+      : null,
     unitPrice: { value: centsToInput(line.unitPriceCents), source: 'saved' },
   };
 }
@@ -55,6 +75,26 @@ function applyProjectHourlyPrice(line: LineDraft, value: string | null): LineDra
 
 function parseQty(v: string): number {
   return Number.parseFloat(v.replace(',', '.')) || 0;
+}
+
+function readWorkPeriod(draft: WorkPeriodDraft | null) {
+  if (draft === null) return null;
+  const workPeriod = {
+    ...draft,
+    lunchMinutes: /^\d+$/.test(draft.lunchMinutes) ? Number(draft.lunchMinutes) : NaN,
+  };
+  const period = validateInvoiceWorkPeriod(workPeriod);
+  if ('error' in period) return { ...period, billableMinutes: null, duration: '', workPeriod };
+  return {
+    ...period,
+    error: null,
+    duration: formatBillableMinutes(period.billableMinutes),
+    workPeriod,
+  };
+}
+
+function formatPreviewCents(cents: number | null | undefined): string {
+  return cents == null ? '—' : formatCents(cents);
 }
 
 /** Délais de paiement proposés ('' = aucune échéance, 'custom' = date manuelle). */
@@ -104,6 +144,7 @@ function InvoiceForm({ id }: { id?: string }) {
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
+  const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
 
@@ -181,7 +222,9 @@ function InvoiceForm({ id }: { id?: string }) {
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
   const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
-  const displayedLines = headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines;
+  const displayedLines = (headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines).map((line) =>
+    !line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line,
+  );
   const selectionLoading = !invoiceReady || (clientId && !clients) || (projectId && !projects);
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
@@ -210,14 +253,20 @@ function InvoiceForm({ id }: { id?: string }) {
     ? selectedProject.billingContacts.filter((c) => !c.archivedAt)
     : companyContacts.filter((c) => c.isBillingContact && !c.archivedAt);
 
+  const workPeriods = displayedLines.map((line) => readWorkPeriod(line.workPeriod));
+  const amounts = displayedLines.map((line, i) => {
+    const period = workPeriods[i];
+    const price = dollarsToCents(line.unitPrice?.value ?? '');
+    if (!period) return computeLineAmountCents(parseQty(line.quantity), price);
+    return period.billableMinutes === null
+      ? null
+      : computeHourlyLineAmountCents(period.billableMinutes, price);
+  });
   const totals =
     headerOnlyInvoice ??
-    computeInvoiceTotals(
-      lines.map((l) => ({
-        quantity: parseQty(l.quantity),
-        unitPriceCents: dollarsToCents(l.unitPrice?.value ?? ''),
-      })),
-    );
+    (amounts.every((amount) => amount !== null)
+      ? computeInvoiceTotalsFromAmounts(amounts)
+      : undefined);
 
   const onProjectChange = (id: string): void => {
     const nextRate = projectOptions.find((project) => project.id === id)?.hourlyRateCents ?? null;
@@ -229,11 +278,20 @@ function InvoiceForm({ id }: { id?: string }) {
 
   const setLine = (i: number, changes: Partial<LineDraft>) =>
     setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...changes } : l)));
+  const setWorkPeriod = (i: number, changes: Partial<WorkPeriodDraft>) =>
+    setLines((prev) =>
+      prev.map((line, idx) =>
+        idx === i && line.workPeriod
+          ? { ...line, workPeriod: { ...line.workPeriod, ...changes } }
+          : line,
+      ),
+    );
   const addLine = () => setLines((prev) => [...prev, { ...EMPTY_LINE }]);
   const addHourlyLine = () => {
     const line: LineDraft = {
       ...EMPTY_LINE,
       isHourly: true,
+      workPeriod: EMPTY_WORK_PERIOD,
       unitPrice: hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
     };
     // La ligne vide affichée à l'ouverture n'est encore qu'un emplacement de saisie.
@@ -249,19 +307,27 @@ function InvoiceForm({ id }: { id?: string }) {
         ? { value: hourlyUnitPrice, source: 'project' }
         : { value: centsToInput(product.unitPriceCents), source: 'catalog' };
     setLines((prev) =>
-      prev.map((line, i) =>
-        i === index
-          ? {
-              ...line,
-              isHourly,
-              description: product.description ? `${product.name} — ${product.description}` : product.name,
-              unitPrice:
-                isHourly && (line.unitPrice?.source === 'manual' || line.unitPrice?.source === 'saved')
-                  ? line.unitPrice
-                  : prefilledPrice,
-            }
-          : line,
-      ),
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const price = line.unitPrice;
+        const manualOrSavedPrice =
+          price?.source === 'manual' || price?.source === 'saved' ? price : undefined;
+        const hourlyPriceOverride =
+          line.isHourly && line.workPeriod ? manualOrSavedPrice : line.hourlyPriceOverride;
+        const reactivatesWorkPeriod = !line.isHourly && line.workPeriod !== null;
+        const retainedPrice = reactivatesWorkPeriod ? hourlyPriceOverride : manualOrSavedPrice;
+        return {
+          ...line,
+          isHourly,
+          workPeriod:
+            line.workPeriod ?? (isHourly && !line.isPersisted ? EMPTY_WORK_PERIOD : null),
+          description: product.description
+            ? `${product.name} — ${product.description}`
+            : product.name,
+          unitPrice: isHourly ? (retainedPrice ?? prefilledPrice) : prefilledPrice,
+          hourlyPriceOverride: isHourly ? undefined : hourlyPriceOverride,
+        };
+      }),
     );
   };
 
@@ -281,22 +347,29 @@ function InvoiceForm({ id }: { id?: string }) {
     e.preventDefault();
     if (!canSubmit || !selectedClient) return;
     setError('');
+    setShowWorkPeriodErrors(true);
     const invoiceLines: CreateInvoiceRequest['lines'] = [];
     if (!headerOnlyInvoice) {
       if (lines.some((l) => !l.description.trim())) {
         setError('Chaque ligne doit avoir une description.');
         return;
       }
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const unitPrice = line.unitPrice?.value ?? null;
         if (unitPrice === null) {
           setError('Chaque ligne doit avoir un prix unitaire.');
           return;
         }
+        const period = workPeriods[index];
+        if (period && period.billableMinutes === null) {
+          setError(`Corrigez la plage horaire de la ligne ${index + 1}.`);
+          return;
+        }
         invoiceLines.push({
           description: line.description.trim(),
-          quantity: parseQty(line.quantity),
+          quantity: period ? period.billableMinutes / 60 : parseQty(line.quantity),
           unitPriceCents: dollarsToCents(unitPrice),
+          ...(period ? { workPeriod: period.workPeriod } : {}),
         });
       }
     }
@@ -513,7 +586,12 @@ function InvoiceForm({ id }: { id?: string }) {
           )}
           <fieldset disabled={submitting || !canEditLines} className="min-w-0 space-y-3">
             {displayedLines.map((l, i) => (
-              <div key={i} className="grid grid-cols-12 items-end gap-2">
+              <div
+                key={i}
+                role="group"
+                aria-label={`Ligne ${i + 1}`}
+                className="grid grid-cols-12 items-end gap-2"
+              >
                 {products.length > 0 && (
                   <div className="col-span-12">
                     <select
@@ -535,7 +613,7 @@ function InvoiceForm({ id }: { id?: string }) {
                     </select>
                   </div>
                 )}
-                <div className="col-span-6">
+                <div className={l.workPeriod ? 'col-span-12 sm:col-span-6' : 'col-span-6'}>
                   <Input
                     id={`line-desc-${i}`}
                     label={i === 0 ? 'Description' : ''}
@@ -544,17 +622,26 @@ function InvoiceForm({ id }: { id?: string }) {
                     onChange={(e) => setLine(i, { description: e.target.value })}
                   />
                 </div>
-                <div className="col-span-2">
-                  <Input
-                    id={`line-qty-${i}`}
-                    label={i === 0 ? 'Qté' : ''}
-                    type="text"
-                    inputMode="decimal"
-                    value={l.quantity}
-                    onChange={(e) => setLine(i, { quantity: e.target.value })}
-                  />
+                <div className={l.workPeriod ? 'col-span-4 sm:col-span-2' : 'col-span-2'}>
+                  {l.workPeriod ? (
+                    <Input
+                      id={`line-qty-${i}`}
+                      label="Durée facturable"
+                      value={workPeriods[i]?.duration ?? ''}
+                      readOnly
+                    />
+                  ) : (
+                    <Input
+                      id={`line-qty-${i}`}
+                      label={i === 0 ? 'Qté' : ''}
+                      type="text"
+                      inputMode="decimal"
+                      value={l.quantity}
+                      onChange={(e) => setLine(i, { quantity: e.target.value })}
+                    />
+                  )}
                 </div>
-                <div className="col-span-2">
+                <div className={l.workPeriod ? 'col-span-4 sm:col-span-2' : 'col-span-2'}>
                   <Input
                     id={`line-price-${i}`}
                     label={i === 0 ? 'Prix unit. ($)' : ''}
@@ -567,15 +654,11 @@ function InvoiceForm({ id }: { id?: string }) {
                     }}
                   />
                 </div>
-                <div className="col-span-2 flex items-center justify-between gap-1 pb-2">
+                <div
+                  className={`${l.workPeriod ? 'col-span-4 sm:col-span-2' : 'col-span-2'} flex items-center justify-between gap-1 pb-2`}
+                >
                   <span className="text-sm text-muted">
-                    {formatCents(
-                      headerOnlyInvoice?.lines[i]?.amountCents ??
-                        computeLineAmountCents(
-                          parseQty(l.quantity),
-                          dollarsToCents(l.unitPrice?.value ?? ''),
-                        ),
-                    )}
+                    {formatPreviewCents(headerOnlyInvoice?.lines[i]?.amountCents ?? amounts[i])}
                   </span>
                   <button
                     type="button"
@@ -587,6 +670,36 @@ function InvoiceForm({ id }: { id?: string }) {
                     ✕
                   </button>
                 </div>
+                {l.workPeriod && (
+                  <div className="col-span-12 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Input
+                      id={`line-start-${i}`}
+                      label="Début"
+                      type="time"
+                      value={l.workPeriod.startTime}
+                      onChange={(e) => setWorkPeriod(i, { startTime: e.target.value })}
+                    />
+                    <Input
+                      id={`line-end-${i}`}
+                      label="Fin"
+                      type="time"
+                      value={l.workPeriod.endTime}
+                      onChange={(e) => setWorkPeriod(i, { endTime: e.target.value })}
+                    />
+                    <Input
+                      id={`line-lunch-${i}`}
+                      label="Lunch (minutes)"
+                      inputMode="numeric"
+                      value={l.workPeriod.lunchMinutes}
+                      onChange={(e) => setWorkPeriod(i, { lunchMinutes: e.target.value })}
+                    />
+                    {showWorkPeriodErrors && workPeriods[i]?.error && (
+                      <p role="alert" className="text-xs text-danger sm:col-span-3">
+                        {workPeriods[i]?.error}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
             <div className="mt-4 flex flex-wrap gap-2">
@@ -610,19 +723,19 @@ function InvoiceForm({ id }: { id?: string }) {
           <dl className="ml-auto max-w-xs space-y-1 text-sm">
             <div className="flex justify-between">
               <dt className="text-muted">Sous-total</dt>
-              <dd className="text-fg">{formatCents(totals.subtotalCents)}</dd>
+              <dd className="text-fg">{formatPreviewCents(totals?.subtotalCents)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-muted">TPS (5 %)</dt>
-              <dd className="text-fg">{formatCents(totals.gstCents)}</dd>
+              <dd className="text-fg">{formatPreviewCents(totals?.gstCents)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-muted">TVQ (9,975 %)</dt>
-              <dd className="text-fg">{formatCents(totals.qstCents)}</dd>
+              <dd className="text-fg">{formatPreviewCents(totals?.qstCents)}</dd>
             </div>
             <div className="flex justify-between border-t border-border pt-2 font-semibold">
               <dt className="text-fg">Total</dt>
-              <dd className="text-fg">{formatCents(totals.totalCents)}</dd>
+              <dd className="text-fg">{formatPreviewCents(totals?.totalCents)}</dd>
             </div>
           </dl>
         </Card>

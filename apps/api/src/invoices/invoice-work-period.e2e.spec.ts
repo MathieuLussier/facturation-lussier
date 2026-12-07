@@ -1,0 +1,151 @@
+import { randomUUID } from 'node:crypto';
+import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { Invoice } from '@facturation/core';
+import request from 'supertest';
+import { AppModule } from '../app.module';
+import { AuthService } from '../auth/auth.service';
+import { MailService } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
+
+const manual = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
+const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
+const hourly = {
+  description: 'Intervention fictive',
+  quantity: 1,
+  unitPriceCents: 13275,
+  workPeriod,
+};
+
+describe('Plages horaires des factures (PostgreSQL)', () => {
+  let app: INestApplication;
+  let db: PrismaService['client'];
+  let authorization: string;
+  let userId: string;
+  let clientId: string;
+  let projectId: string;
+  const sendInvoiceEmail = jest.fn();
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService)
+      .useValue({ sendInvoiceEmail })
+      .compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    db = module.get(PrismaService).client;
+
+    const email = `work-period-${randomUUID()}@example.test`;
+    const password = 'HeuresTest123!';
+    const user = await module
+      .get(AuthService)
+      .createUser({ email, name: 'Membre fictif', password, role: 'MEMBER' });
+    userId = user.id;
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email, password })
+      .expect(200);
+    authorization = `Bearer ${(login.body as { accessToken: string }).accessToken}`;
+    const client = await db.client.create({ data: { companyName: 'Client fictif horaire' } });
+    clientId = client.id;
+    const project = await db.project.create({
+      data: { companyId: clientId, name: 'Chantier fictif horaire', hourlyRateCents: 13275 },
+    });
+    projectId = project.id;
+  });
+
+  afterAll(async () => {
+    if (clientId) await db.invoice.deleteMany({ where: { clientId } });
+    if (projectId) await db.project.delete({ where: { id: projectId } });
+    if (clientId) await db.client.delete({ where: { id: clientId } });
+    if (userId) await db.user.delete({ where: { id: userId } });
+    await app?.close();
+  });
+
+  const api = () => request(app.getHttpServer());
+  const create = (lines: object[]) =>
+    api().post('/invoices').set({ authorization }).send({ clientId, projectId, lines });
+  const update = (id: string, lines: object[]) =>
+    api().patch(`/invoices/${id}`).set({ authorization }).send({ clientId, projectId, lines });
+  const read = async (id: string): Promise<Invoice> => {
+    const result = await api().get(`/invoices/${id}`).set({ authorization }).expect(200);
+    return result.body as Invoice;
+  };
+
+  it('calcule le demi-cent à partir des minutes et conserve la ligne manuelle à la mise à jour', async () => {
+    await api()
+      .post('/invoices')
+      .send({ clientId, projectId, lines: [hourly] })
+      .expect(401);
+    const response = await create([manual, hourly]).expect(201);
+    const created = response.body as Invoice;
+    expect(created).toMatchObject({
+      subtotalCents: 118163,
+      lines: [
+        { ...manual, amountCents: 9750 },
+        { quantity: 490 / 60, amountCents: 108413, unitPriceCents: 13275, workPeriod },
+      ],
+    });
+    expect(created.lines[0]).not.toHaveProperty('workPeriod');
+    expect(await read(created.id)).toEqual(created);
+
+    const changedPeriod = { ...workPeriod, lunchMinutes: 31 };
+    const result = await update(created.id, [
+      manual,
+      { ...hourly, workPeriod: changedPeriod },
+    ]).expect(200);
+    const saved = result.body as Invoice;
+    expect(saved).toMatchObject({
+      subtotalCents: 117941,
+      lines: [
+        { ...manual, amountCents: 9750 },
+        {
+          quantity: 489 / 60,
+          amountCents: 108191,
+          unitPriceCents: 13275,
+          workPeriod: changedPeriod,
+        },
+      ],
+    });
+    expect(saved.lines[0]).not.toHaveProperty('workPeriod');
+    expect(await read(created.id)).toEqual(saved);
+    expect(sendInvoiceEmail).not.toHaveBeenCalled();
+  });
+
+  it('refuse les plages invalides à la création et à la modification sans écraser les lignes', async () => {
+    const validPeriod = { ...workPeriod, endTime: '15:00', lunchMinutes: 31 };
+    const result = await create([{ ...hourly, workPeriod: validPeriod }]).expect(201);
+    const created = result.body as Invoice;
+    expect(created).toMatchObject({
+      subtotalCents: 99341,
+      lines: [{ quantity: 449 / 60, amountCents: 99341, workPeriod: validPeriod }],
+    });
+
+    const invalidPeriods = [
+      [{ ...workPeriod, endTime: '06:59' }, 'avant l’heure de début'],
+      [{ ...workPeriod, lunchMinutes: 521 }, 'dépasser la durée'],
+      [{ ...workPeriod, lunchMinutes: -1 }, 'nombre entier'],
+      [{ ...workPeriod, lunchMinutes: 1.5 }, 'nombre entier'],
+      [{ ...workPeriod, lunchMinutes: '30' }, 'nombre entier'],
+      [{ ...workPeriod, startTime: '24:00' }, 'heures de début et de fin valides'],
+      [{ ...workPeriod, endTime: '15:40:01' }, 'heures de début et de fin valides'],
+      [{ startTime: '07:00', lunchMinutes: 30 }, 'heures de début et de fin valides'],
+      [null, 'La plage horaire doit contenir'],
+      [{ ...workPeriod, amountCents: 1 }, 'amountCents should not exist'],
+    ] as const;
+
+    const countBefore = await db.invoice.count({ where: { clientId } });
+    for (const [invalidPeriod, message] of invalidPeriods) {
+      const lines = [manual, { ...hourly, workPeriod: invalidPeriod }];
+      const rejectedCreate = await create(lines).expect(400);
+      expect(rejectedCreate.text).toContain(message);
+      const rejectedUpdate = await update(created.id, lines).expect(400);
+      expect(rejectedUpdate.text).toContain(message);
+    }
+    expect(await db.invoice.count({ where: { clientId } })).toBe(countBefore);
+    expect(await read(created.id)).toEqual(created);
+  });
+});

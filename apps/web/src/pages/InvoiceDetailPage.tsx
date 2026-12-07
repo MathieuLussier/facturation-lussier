@@ -2,8 +2,11 @@ import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
+  formatBillableMinutes,
   formatCents,
+  validateInvoiceWorkPeriod,
   type Invoice,
+  type InvoiceLine,
   type InvoiceAttachment as InvoiceAttachmentType,
   type RecordInvoicePaymentRequest,
 } from '@facturation/core';
@@ -32,6 +35,13 @@ import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
 import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
+
+function formatLineQuantity(line: InvoiceLine): string | number {
+  const period = line.workPeriod && validateInvoiceWorkPeriod(line.workPeriod);
+  return period && 'billableMinutes' in period
+    ? formatBillableMinutes(period.billableMinutes)
+    : line.quantity;
+}
 
 /** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
 function isOverdue(invoice: Invoice): boolean {
@@ -394,7 +404,7 @@ export function InvoiceDetailPage() {
                   {invoice.lines.map((l) => (
                     <tr key={l.id} className="text-fg">
                       <td className="px-4 py-3">{l.description}</td>
-                      <td className="px-4 py-3 text-right">{l.quantity}</td>
+                      <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
                       <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
                       <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
                     </tr>

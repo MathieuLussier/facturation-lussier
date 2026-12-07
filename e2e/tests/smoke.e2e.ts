@@ -17,7 +17,10 @@ test('navigation authentifiée : les pages migrées se chargent et fonctionnent'
   // Factures : changer de filtre recharge la liste (useApiResource) sans erreur.
   await nav.getByRole('link', { name: 'Factures' }).click();
   await expect(page.getByRole('heading', { name: 'Factures' })).toBeVisible();
-  await page.getByRole('button', { name: 'Payée' }).click();
+  await page
+    .getByRole('button', { name: 'Payée', exact: true })
+    .and(page.locator('[aria-pressed]'))
+    .click();
   await expect(page.getByRole('heading', { name: 'Factures' })).toBeVisible();
 
   // Clients : recherche sans résultat.

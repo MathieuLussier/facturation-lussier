@@ -1,0 +1,319 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import type { Client, Invoice, Product, Project } from '@facturation/core';
+import { login } from './helpers';
+
+test.use({ channel: 'chromium' });
+
+const manualLine = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
+const hourlyDescription = 'Intervention horaire fictive';
+
+async function read<T>(response: Promise<APIResponse>): Promise<T> {
+  const result = await response;
+  await expect(result).toBeOK();
+  return result.json();
+}
+
+function invoicesLink(page: Page): Locator {
+  return page.getByRole('navigation').first().getByRole('link', { name: 'Factures', exact: true });
+}
+
+async function newDraft(page: Page, headers: Record<string, string>): Promise<string> {
+  const client = await read<Client>(
+    page.request.post('/api/clients', {
+      headers,
+      data: { companyName: `Client fictif heures ${randomUUID().slice(0, 8)}` },
+    }),
+  );
+  const project = await read<Project>(
+    page.request.post('/api/projects', {
+      headers,
+      data: { name: 'Chantier fictif à 132,75 $/h', companyId: client.id, hourlyRateCents: 13275 },
+    }),
+  );
+  await invoicesLink(page).click();
+  await page.getByRole('link', { name: 'Nouvelle facture' }).click();
+  await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
+  await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
+  return client.companyName;
+}
+
+function subtotal(page: Page): Locator {
+  return page.locator('dl > div').filter({ hasText: 'Sous-total' }).locator('dd');
+}
+
+async function addHourlyLine(page: Page, index: number, endTime: string, lunch: string) {
+  await page.getByRole('button', { name: '+ Ajouter une ligne horaire', exact: true }).click();
+  await page.locator(`#line-desc-${index}`).fill(hourlyDescription);
+  await expect(page.locator(`#line-price-${index}`)).toHaveValue('132.75');
+  const line = page.getByRole('group', { name: `Ligne ${index + 1}`, exact: true });
+  await line.getByLabel('Début', { exact: true }).fill('07:00');
+  await line.getByLabel('Fin', { exact: true }).fill(endTime);
+  await line.getByLabel('Lunch (minutes)', { exact: true }).fill(lunch);
+  return line;
+}
+
+async function save(page: Page, invoiceId?: string): Promise<Invoice> {
+  const method = invoiceId ? 'PATCH' : 'POST';
+  const path = invoiceId ? `/invoices/${invoiceId}` : '/invoices';
+  const pending = page.waitForResponse(
+    (response) => response.url().endsWith(`/api${path}`) && response.request().method() === method,
+  );
+  await page
+    .getByRole('button', { name: invoiceId ? 'Enregistrer' : 'Créer la facture', exact: true })
+    .click();
+  const response = await pending;
+  expect(response.status()).toBe(invoiceId ? 200 : 201);
+  const invoice: Invoice = await response.json();
+  await expect(page).toHaveURL(new RegExp(`/invoices/${invoice.id}$`));
+  return invoice;
+}
+
+async function reopenDraft(page: Page, id: string, clientName: string): Promise<Invoice> {
+  await invoicesLink(page).click();
+  const pending = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/invoices/${id}`) && response.request().method() === 'GET',
+  );
+  await page.getByRole('cell', { name: clientName, exact: true }).click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  return response.json();
+}
+
+async function checkSingleHourlyDraft(page: Page, headers: Record<string, string>) {
+  const clientName = await newDraft(page, headers);
+  const line = await addHourlyLine(page, 0, '15:00', '30');
+  const duration = line.getByLabel('Durée facturable');
+  const lunch = line.getByLabel('Lunch (minutes)', { exact: true });
+  const endTime = line.getByLabel('Fin', { exact: true });
+  await expect(duration).toHaveValue('7 h 30');
+  await expect(duration).toHaveAttribute('readonly', '');
+  await lunch.fill('60');
+  await expect(duration).toHaveValue('7 h 00');
+
+  const secondLine = await addHourlyLine(page, 1, '09:00', '0');
+  await secondLine.getByLabel('Lunch (minutes)').fill('15');
+  await expect(secondLine.getByLabel('Durée facturable')).toHaveValue('1 h 45');
+  await expect(duration).toHaveValue('7 h 00');
+  await secondLine.getByRole('button', { name: 'Retirer la ligne' }).click();
+
+  const create = page.getByRole('button', { name: 'Créer la facture', exact: true });
+  let writes = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/invoices') && request.method() === 'POST') writes++;
+  });
+  await lunch.fill('481');
+  await create.click();
+  await expect(line.getByRole('alert')).toHaveText(/le lunch ne peut pas dépasser/i);
+  await lunch.fill('1.5');
+  await create.click();
+  await expect(line.getByRole('alert')).toHaveText(/nombre entier/);
+  await lunch.fill('31');
+  await endTime.fill('06:59');
+  await create.click();
+  await expect(line.getByRole('alert')).toHaveText(/avant l’heure de début/);
+  await endTime.fill('');
+  await create.click();
+  await expect(line.getByRole('alert')).toHaveText(/heures de début et de fin valides/);
+  expect(writes).toBe(0);
+
+  await endTime.fill('15:00');
+  await expect(duration).toHaveValue('7 h 29');
+  await expect(line.getByText('993,41 $', { exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('993,41 $');
+  const created = await save(page);
+  expect(created).toMatchObject({
+    subtotalCents: 99341,
+    lines: [{ amountCents: 99341, quantity: 449 / 60 }],
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
+  const row = page.getByRole('row').filter({ hasText: hourlyDescription });
+  await expect(row.getByRole('cell', { name: '7 h 29', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: '993,41 $', exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('993,41 $');
+
+  const popup = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Voir le PDF', exact: true }).click();
+  const viewer = await popup;
+  const frame = viewer.locator('iframe[title="PDF de la facture"]');
+  await expect(frame).toBeVisible();
+  await expect
+    .poll(() => frame.evaluate((el: HTMLIFrameElement) => el.contentDocument?.contentType))
+    .toBe('application/pdf');
+  await viewer.close();
+
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expect(duration).toHaveValue('7 h 29');
+  await expect(line.getByLabel('Début')).toHaveValue('07:00');
+  await expect(endTime).toHaveValue('15:00');
+  await expect(lunch).toHaveValue('31');
+  await expect(subtotal(page)).toHaveText('993,41 $');
+}
+
+async function checkMixedDraft(page: Page, headers: Record<string, string>) {
+  const clientName = await newDraft(page, headers);
+  await page.locator('#line-desc-0').fill(manualLine.description);
+  await page.locator('#line-qty-0').fill('12,5');
+  await page.locator('#line-price-0').fill('7,80');
+  const manual = page.getByRole('group', { name: 'Ligne 1', exact: true });
+  const hourly = await addHourlyLine(page, 1, '15:40', '30');
+  await expect(manual.getByLabel('Début')).toHaveCount(0);
+  await expect(manual.getByText('97,50 $', { exact: true })).toBeVisible();
+  await expect(hourly.getByLabel('Durée facturable')).toHaveValue('8 h 10');
+  await expect(hourly.getByText('1 084,13 $', { exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('1 181,63 $');
+
+  const created = await save(page);
+  const expectedManual = { ...manualLine, amountCents: 9750 };
+  expect(created).toMatchObject({
+    subtotalCents: 118163,
+    lines: [expectedManual, { amountCents: 108413, quantity: 490 / 60 }],
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
+  const hourlyRow = page.getByRole('row').filter({ hasText: hourlyDescription });
+  const manualRow = page.getByRole('row').filter({ hasText: manualLine.description });
+  await expect(hourlyRow.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
+  await expect(manualRow.getByRole('cell', { name: '97,50 $', exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('1 181,63 $');
+
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const lunch = hourly.getByLabel('Lunch (minutes)');
+  await expect(lunch).toHaveValue('30');
+  await expect(subtotal(page)).toHaveText('1 181,63 $');
+  await lunch.fill('31');
+  await expect(hourly.getByLabel('Durée facturable')).toHaveValue('8 h 09');
+  await expect(hourly.getByText('1 081,91 $', { exact: true })).toBeVisible();
+  await expect(manual.getByText('97,50 $', { exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('1 179,41 $');
+
+  const updated = await save(page, created.id);
+  expect(updated).toMatchObject({
+    subtotalCents: 117941,
+    lines: [
+      expectedManual,
+      { amountCents: 108191, quantity: 489 / 60, workPeriod: { lunchMinutes: 31 } },
+    ],
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(updated);
+  await expect(hourlyRow.getByRole('cell', { name: '1 081,91 $', exact: true })).toBeVisible();
+  await expect(manualRow.getByRole('cell', { name: '97,50 $', exact: true })).toBeVisible();
+  await expect(subtotal(page)).toHaveText('1 179,41 $');
+}
+
+async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
+  const postProduct = (name: string, unit: string, unitPriceCents: number) =>
+    read<Product>(
+      page.request.post('/api/products', { headers, data: { name, unit, unitPriceCents } }),
+    );
+  const nonHourlyProduct = await postProduct('Transport fictif à la tonne', 'tonne', 780);
+  const hourlyProduct = await postProduct('Transport fictif horaire', 'heure', 8800);
+  const clientName = await newDraft(page, headers);
+  await page.locator('#line-desc-0').fill(manualLine.description);
+  await page.locator('#line-qty-0').fill('12,5');
+  await page.locator('#line-price-0').fill('7,80');
+  const historical = page.getByRole('group', { name: 'Ligne 1', exact: true });
+  const hourly = await addHourlyLine(page, 1, '15:40', '30');
+  const hourlyWithOverride = await addHourlyLine(page, 2, '15:40', '30');
+  await page.locator('#line-price-2').fill('150,00');
+
+  const catalog = (line: Locator) =>
+    line.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
+  const newHourly = { line: hourly, price: '132.75', amount: '1 084,13 $' };
+  const hourlyCases = [
+    newHourly,
+    { line: hourlyWithOverride, price: '150.00', amount: '1 225,00 $' },
+  ];
+  const expectHourlyPeriod = async ({ line, price, amount }: (typeof hourlyCases)[number]) => {
+    await expect(line.getByLabel('Début', { exact: true })).toHaveValue('07:00');
+    await expect(line.getByLabel('Fin', { exact: true })).toHaveValue('15:40');
+    await expect(line.getByLabel('Lunch (minutes)', { exact: true })).toHaveValue('30');
+    await expect(line.getByLabel('Durée facturable', { exact: true })).toHaveValue('8 h 10');
+    await expect(line.locator('input[id^="line-price-"]')).toHaveValue(price);
+    await expect(line.getByText(amount, { exact: true })).toBeVisible();
+  };
+  const switchCatalogProducts = async (scenario: (typeof hourlyCases)[number]) => {
+    const { line } = scenario;
+    await expectHourlyPeriod(scenario);
+    await catalog(line).selectOption(nonHourlyProduct.id);
+    await expect(line.getByLabel('Début', { exact: true })).toHaveCount(0);
+    await expect(line.locator('input[id^="line-qty-"]')).toBeEditable();
+    await line.locator('input[id^="line-price-"]').fill('10,00');
+    await expect(line.locator('input[id^="line-price-"]')).toHaveValue('10,00');
+    await catalog(line).selectOption(hourlyProduct.id);
+    await expectHourlyPeriod(scenario);
+  };
+
+  await switchCatalogProducts(newHourly);
+  const created = await save(page);
+  expect(created.lines[0]).not.toHaveProperty('workPeriod');
+  const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
+  expect(created.lines[1]).toMatchObject({
+    workPeriod,
+    unitPriceCents: 13275,
+    amountCents: 108413,
+  });
+  expect(created.lines[2]).toMatchObject({
+    workPeriod,
+    unitPriceCents: 15000,
+    amountCents: 122500,
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
+  await expect(page.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  for (const scenario of hourlyCases) await switchCatalogProducts(scenario);
+
+  await catalog(historical).selectOption(hourlyProduct.id);
+  await expect(historical.getByLabel('Début', { exact: true })).toHaveCount(0);
+  await expect(page.locator('#line-qty-0')).toHaveValue('12.5');
+  await expect(historical.getByText('97,50 $', { exact: true })).toBeVisible();
+
+  const restored = await save(page, created.id);
+  expect(restored.lines[0]).not.toHaveProperty('workPeriod');
+  expect(restored.lines[0]).toMatchObject({ quantity: 12.5, amountCents: 9750 });
+  expect(restored.lines[1]).toMatchObject({
+    workPeriod,
+    amountCents: 108413,
+    unitPriceCents: 13275,
+  });
+  expect(restored.lines[2]).toMatchObject({
+    workPeriod,
+    unitPriceCents: 15000,
+    amountCents: 122500,
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(restored);
+  await expect(page.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: '1 225,00 $', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  for (const scenario of hourlyCases) await expectHourlyPeriod(scenario);
+  await expect(historical.getByLabel('Début', { exact: true })).toHaveCount(0);
+
+  await catalog(hourlyWithOverride).selectOption(nonHourlyProduct.id);
+  await page.locator('#line-qty-2').fill('3');
+  await expect(page.locator('#line-price-2')).toHaveValue('7.80');
+  await expect(hourlyWithOverride.getByText('23,40 $', { exact: true })).toBeVisible();
+  const patch = page.waitForRequest(
+    (request) =>
+      request.url().endsWith(`/api/invoices/${created.id}`) && request.method() === 'PATCH',
+  );
+  const converted = await save(page, created.id);
+  expect((await patch).postDataJSON().lines[2]).not.toHaveProperty('workPeriod');
+  expect(converted.lines[2]).not.toHaveProperty('workPeriod');
+  expect(converted.lines[2]).toMatchObject({ quantity: 3, unitPriceCents: 780, amountCents: 2340 });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(converted);
+}
+
+test('vérifie les montants horaires à la création, à la modification et à la réouverture', async ({
+  page,
+}) => {
+  const loginResponse = page.waitForResponse('**/api/auth/login');
+  await login(page);
+  const { accessToken } = await (await loginResponse).json();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  await test.step('saisir 449 minutes dans un brouillon vide et vérifier l’aperçu PDF', () =>
+    checkSingleHourlyDraft(page, headers));
+  await test.step('enregistrer un brouillon mixte et modifier uniquement le lunch', () =>
+    checkMixedDraft(page, headers));
+  await test.step('retrouver la plage enregistrée après un aller-retour dans le catalogue', () =>
+    checkCatalogSwitch(page, headers));
+});

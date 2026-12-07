@@ -236,6 +236,9 @@ model InvoiceLine {
   unitPriceCents Int
   amountCents    Int
   position       Int     @default(0)
+  startTime      String?
+  endTime        String?
+  lunchMinutes   Int?
 
   @@index([invoiceId])
   @@map("invoice_lines")
