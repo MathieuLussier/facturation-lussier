@@ -226,8 +226,12 @@ export function InvoiceDetailPage() {
   useEffect(() => setEditingInvoice(null), [id]);
 
   const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
+  const emailActionsDisabled = busy || Boolean(invoiceToEdit);
   const startEditing = (): void => {
-    if (invoice?.editable && invoice.id === id && !invoiceToEdit) setEditingInvoice(invoice);
+    if (invoice?.editable && invoice.id === id && !invoiceToEdit) {
+      setSendModal((current) => ({ ...current, open: false }));
+      setEditingInvoice(invoice);
+    }
   };
   const finishEditing = (saved: Invoice): void => {
     setInvoice((current) => {
@@ -241,6 +245,17 @@ export function InvoiceDetailPage() {
   };
 
   const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
+  const openEmailComposer = (mode: 'send' | 'remind'): void => {
+    if (
+      emailActionsDisabled ||
+      !canSend ||
+      invoice.id !== id ||
+      (mode === 'remind' && invoice.status !== 'ENVOYEE')
+    ) {
+      return;
+    }
+    setSendModal({ open: true, mode });
+  };
   const ribbon = invoice ? ribbonFor(invoice) : null;
   const client = invoice?.client;
   const cityLine = client
@@ -265,8 +280,12 @@ export function InvoiceDetailPage() {
               Modifier
             </Button>
           )}
-          {canSend && invoice && (
-            <Button variant="primary" disabled={busy} onClick={() => setSendModal({ open: true, mode: 'send' })}>
+          {canSend && (
+            <Button
+              variant="primary"
+              disabled={emailActionsDisabled}
+              onClick={() => openEmailComposer('send')}
+            >
               <Send className="h-4 w-4" aria-hidden="true" />
               Envoyer par courriel
             </Button>
@@ -299,11 +318,12 @@ export function InvoiceDetailPage() {
               <InvoiceActionsMenu
                 invoice={invoice}
                 busy={busy}
+                emailActionsDisabled={emailActionsDisabled}
                 onRecordPayment={() => setPaymentModalOpen(true)}
                 onCancelInvoice={() => void handleCancel()}
                 onEdit={startEditing}
-                onSend={() => setSendModal({ open: true, mode: 'send' })}
-                onRemind={() => setSendModal({ open: true, mode: 'remind' })}
+                onSend={() => openEmailComposer('send')}
+                onRemind={() => openEmailComposer('remind')}
                 onDownloadPdf={() => void downloadPdf()}
                 onToggleArchive={() => void toggleArchive()}
                 onDelete={() => void remove()}
@@ -483,7 +503,7 @@ export function InvoiceDetailPage() {
             busy={busy}
           />
           <SendInvoiceModal
-            open={sendModal.open}
+            open={sendModal.open && !invoiceToEdit}
             mode={sendModal.mode}
             invoice={invoice}
             onClose={() => setSendModal((s) => ({ ...s, open: false }))}

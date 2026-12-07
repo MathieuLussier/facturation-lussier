@@ -17,6 +17,7 @@ import type { Invoice } from '@facturation/core';
 interface InvoiceActionsMenuProps {
   invoice: Invoice;
   busy?: boolean;
+  emailActionsDisabled: boolean;
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
   onEdit: () => void;
@@ -31,19 +32,22 @@ function MenuItem({
   children,
   onClick,
   danger,
+  disabled,
   icon: Icon,
 }: {
   children: ReactNode;
   onClick: () => void;
   danger?: boolean;
+  disabled?: boolean;
   icon: LucideIcon;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
+      disabled={disabled}
       onClick={onClick}
-      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-2 ${
+      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors enabled:hover:bg-surface-2 disabled:opacity-50 ${
         danger ? 'text-danger' : 'text-fg'
       }`}
     >
@@ -57,6 +61,7 @@ function MenuItem({
 export function InvoiceActionsMenu({
   invoice,
   busy,
+  emailActionsDisabled,
   onRecordPayment,
   onCancelInvoice,
   onEdit,
@@ -120,13 +125,13 @@ export function InvoiceActionsMenu({
             </MenuItem>
           )}
           {canSend && (
-            <MenuItem onClick={run(onSend)} icon={Send}>
+            <MenuItem onClick={run(onSend)} icon={Send} disabled={emailActionsDisabled}>
               Envoyer par courriel
             </MenuItem>
           )}
           {invoice.status === 'ENVOYEE' && (
             <>
-              <MenuItem onClick={run(onRemind)} icon={Bell}>
+              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled}>
                 Envoyer un rappel
               </MenuItem>
               <MenuItem onClick={run(onRecordPayment)} icon={BadgeCheck}>
