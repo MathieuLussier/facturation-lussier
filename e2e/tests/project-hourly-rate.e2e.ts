@@ -357,6 +357,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(price(5)).toHaveValue('0');
 
     await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
     await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
     const historical = await get<Invoice>(invoicePath);
