@@ -53,7 +53,7 @@ export function InvoiceTable({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm xl:[&_th]:px-3 xl:[&_td]:px-3">
+      <table className="w-full text-sm xl:[&_th]:px-2.5 xl:[&_td]:px-2.5">
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">
             <th className="px-4 py-2.5 whitespace-nowrap">N°</th>
