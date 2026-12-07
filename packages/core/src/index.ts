@@ -42,13 +42,18 @@ export {
   GST_RATE,
   QST_RATE,
   computeLineAmountCents,
+  computeHourlyLineAmountCents,
   computeInvoiceTotals,
+  computeInvoiceTotalsFromAmounts,
+  validateInvoiceWorkPeriod,
+  formatBillableMinutes,
   formatCents,
   formatInvoiceRef,
 } from './invoice';
 export type {
   Invoice,
   InvoiceLine,
+  InvoiceWorkPeriod,
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,

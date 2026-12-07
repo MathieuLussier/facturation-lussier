@@ -5,9 +5,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
-  computeInvoiceTotals,
+  computeHourlyLineAmountCents,
+  computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
   quebecCivilDay,
+  validateInvoiceWorkPeriod,
+  type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
   type Invoice,
   type InvoiceStats,
@@ -36,6 +39,33 @@ interface ListParams {
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
+
+function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
+  const { description, quantity, unitPriceCents, workPeriod } = line;
+  if (workPeriod === undefined) {
+    return {
+      description,
+      quantity,
+      unitPriceCents,
+      amountCents: computeLineAmountCents(quantity, unitPriceCents),
+      position,
+    };
+  }
+  const period = validateInvoiceWorkPeriod(workPeriod);
+  if ('error' in period) {
+    throw new BadRequestException(`Ligne ${position + 1} — ${period.error}`);
+  }
+  return {
+    description,
+    quantity: period.billableMinutes / 60,
+    unitPriceCents,
+    amountCents: computeHourlyLineAmountCents(period.billableMinutes, unitPriceCents),
+    position,
+    startTime: workPeriod.startTime,
+    endTime: workPeriod.endTime,
+    lunchMinutes: workPeriod.lunchMinutes,
+  };
+}
 
 /**
  * Transitions de statut autorisées (machine à états). Une facture ne peut jamais
@@ -234,7 +264,8 @@ export class InvoicesService {
       }
     }
 
-    const totals = computeInvoiceTotals(data.lines);
+    const lines = data.lines.map(priceInvoiceLine);
+    const totals = computeInvoiceTotalsFromAmounts(lines.map((line) => line.amountCents));
 
     const row = await db.invoice.create({
       data: {
@@ -249,15 +280,7 @@ export class InvoicesService {
         qstCents: totals.qstCents,
         totalCents: totals.totalCents,
         createdById,
-        lines: {
-          create: data.lines.map((l, index) => ({
-            description: l.description,
-            quantity: l.quantity,
-            unitPriceCents: l.unitPriceCents,
-            amountCents: computeLineAmountCents(l.quantity, l.unitPriceCents),
-            position: index,
-          })),
-        },
+        lines: { create: lines },
       },
       include: INCLUDE_FULL,
     });
@@ -412,7 +435,8 @@ export class InvoicesService {
       return toInvoice(row);
     }
 
-    const totals = computeInvoiceTotals(lines);
+    const pricedLines = lines.map(priceInvoiceLine);
+    const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
 
     const row = await db.$transaction(async (tx) => {
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
@@ -429,15 +453,7 @@ export class InvoicesService {
           gstCents: totals.gstCents,
           qstCents: totals.qstCents,
           totalCents: totals.totalCents,
-          lines: {
-            create: lines.map((l, index) => ({
-              description: l.description,
-              quantity: l.quantity,
-              unitPriceCents: l.unitPriceCents,
-              amountCents: computeLineAmountCents(l.quantity, l.unitPriceCents),
-              position: index,
-            })),
-          },
+          lines: { create: pricedLines },
         },
         include: INCLUDE_FULL,
       });

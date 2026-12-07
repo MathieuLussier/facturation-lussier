@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIResponse } from '@playwright/test';
+import { expect, test, type APIResponse, type Page } from '@playwright/test';
 import type { Client, Contact, Invoice, Product, Project } from '@facturation/core';
 import { login } from './helpers';
 
@@ -9,6 +9,11 @@ async function read<T>(response: Promise<APIResponse>): Promise<T> {
   const result = await response;
   await expect(result).toBeOK();
   return result.json();
+}
+
+async function enterHours(page: Page, index: number, endTime = '08:00'): Promise<void> {
+  await page.locator(`#line-start-${index}`).fill('07:00');
+  await page.locator(`#line-end-${index}`).fill(endTime);
 }
 
 test('le taux du chantier préremplit les nouvelles lignes et préserve le brouillon', async ({
@@ -112,7 +117,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await addHourlyLine.click();
   await description(3).fill('Camion fictif ajouté avant le taux');
   const quantity = page.locator('#line-qty-3');
-  await quantity.fill('2,5');
+  await enterHours(page, 3, '09:30');
   await addLine.click();
   await catalog.nth(4).selectOption(forfait.id);
   await addHourlyLine.click();
@@ -132,7 +137,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(description(1)).toHaveValue('Ligne manuelle en cours');
     await expect(price(1)).toHaveValue('98,50');
     await expect(description(3)).toHaveValue('Camion fictif ajouté avant le taux');
-    await expect(quantity).toHaveValue('2,5');
+    await expect(quantity).toHaveValue('2 h 30');
     await expect(price(4)).toHaveValue('55.00');
     await expect(price(5)).toHaveValue('0');
   };
@@ -173,6 +178,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await addHourlyLine.click();
   await expect(price(7)).toHaveValue('145.25');
   await description(7).fill('Camion fictif B');
+  for (const index of [2, 5, 6, 7]) await enterHours(page, index);
   await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
   await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
@@ -247,6 +253,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await addHourlyLine.click();
   await price(4).fill('0');
   await catalog.nth(4).selectOption(service.id);
+  for (const index of [0, 1, 3, 4]) await enterHours(page, index);
 
   await project.selectOption(chantierB.id);
   await expect(price(0)).toHaveValue('132.75');
@@ -279,7 +286,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await expect(price(1)).toHaveValue('78.00');
   await addHourlyLine.click();
   await description(5).fill('Ligne horaire ajoutée sans taux');
-  await page.locator('#line-qty-5').fill('2');
+  await enterHours(page, 5, '09:00');
   await expect(price(5)).toHaveValue('');
 
   await project.selectOption(chantierB.id);
@@ -480,6 +487,7 @@ for (const hourlyRateCents of [13275, null]) {
     await addLine.click();
     await catalog.nth(3).selectOption(forfait.id);
     await expect(price(3)).toHaveValue('55.00');
+    for (const index of [1, 2]) await enterHours(page, index);
     await expect(notes).toHaveValue('Brouillon fictif saisi pendant le chargement');
     if (hourlyRateCents === null) await expect(warning).toBeVisible();
     else await expect(warning).toBeHidden();
