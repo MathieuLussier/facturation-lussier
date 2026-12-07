@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Outlet, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthContext';
 import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AppLayout } from './components/AppLayout';
@@ -48,31 +48,39 @@ const app = (
               </ProtectedRoute>
             }
           >
-            <Route path="/" element={<HomePage />} />
-            <Route path="/clients" element={<ClientsPage />} />
-            <Route path="/clients/:id" element={<ClientDetailPage />} />
             <Route path="/produits" element={<ProductsPage />} />
-            <Route path="/achats" element={<PurchasesPage />} />
             <Route path="/invoices" element={<InvoicesPage />} />
-            <Route path="/invoices/new" element={<InvoiceFormPage />} />
             <Route path="/invoices/:id" element={<InvoiceDetailPage />} />
-            <Route path="/invoices/:id/edit" element={<InvoiceFormPage />} />
             <Route
-              path="/issuer"
               element={
-                <ProtectedRoute requiredRole="ADMIN">
-                  <IssuerPage />
-                </ProtectedRoute>
+                <div className="mx-auto w-full max-w-4xl">
+                  <Outlet />
+                </div>
               }
-            />
-            <Route
-              path="/users"
-              element={
-                <ProtectedRoute requiredRole="ADMIN">
-                  <UsersPage />
-                </ProtectedRoute>
-              }
-            />
+            >
+              <Route path="/" element={<HomePage />} />
+              <Route path="/clients" element={<ClientsPage />} />
+              <Route path="/clients/:id" element={<ClientDetailPage />} />
+              <Route path="/achats" element={<PurchasesPage />} />
+              <Route path="/invoices/new" element={<InvoiceFormPage />} />
+              <Route path="/invoices/:id/edit" element={<InvoiceFormPage />} />
+              <Route
+                path="/issuer"
+                element={
+                  <ProtectedRoute requiredRole="ADMIN">
+                    <IssuerPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/users"
+                element={
+                  <ProtectedRoute requiredRole="ADMIN">
+                    <UsersPage />
+                  </ProtectedRoute>
+                }
+              />
+            </Route>
           </Route>
         </Routes>
           </ConfirmProvider>

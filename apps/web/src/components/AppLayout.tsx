@@ -92,9 +92,9 @@ export function AppLayout() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* En-tête (mobile : marque + nav condensée ; partout : bascule de thème) */}
         <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-border bg-surface/80 px-4 py-3 backdrop-blur sm:px-8 sm:justify-end">
-          <div className="flex items-center gap-3 sm:hidden">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 sm:hidden">
             <span className="font-semibold">Lussier</span>
-            <nav className="flex gap-1">
+            <nav className="flex flex-wrap gap-1">
               {items.map((item) => (
                 <NavLink
                   key={item.to}
@@ -113,7 +113,7 @@ export function AppLayout() {
               ))}
             </nav>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Link
               to="/invoices/new"
               className="hidden items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-brand-fg transition-colors hover:opacity-90 sm:inline-flex"
@@ -133,9 +133,7 @@ export function AppLayout() {
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8">
-          <div className="mx-auto w-full max-w-4xl">
-            <Outlet />
-          </div>
+          <Outlet />
         </main>
       </div>
     </div>

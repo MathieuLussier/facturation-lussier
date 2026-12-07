@@ -357,7 +357,7 @@ export function InvoiceDetailPage() {
 
           {/* Lignes + totaux */}
           <Card>
-            <div className="overflow-hidden rounded-lg">
+            <div className="overflow-x-auto rounded-t-lg">
               <table className="w-full text-sm">
                 <thead className="bg-surface-2 text-left text-muted">
                   <tr>
@@ -378,25 +378,25 @@ export function InvoiceDetailPage() {
                   ))}
                 </tbody>
               </table>
-              <dl className="ml-auto max-w-xs space-y-1 p-4 text-sm">
-                <div className="flex justify-between">
-                  <dt className="text-muted">Sous-total</dt>
-                  <dd className="text-fg">{formatCents(invoice.subtotalCents)}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-muted">TPS (5 %)</dt>
-                  <dd className="text-fg">{formatCents(invoice.gstCents)}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-muted">TVQ (9,975 %)</dt>
-                  <dd className="text-fg">{formatCents(invoice.qstCents)}</dd>
-                </div>
-                <div className="flex justify-between border-t border-border pt-2 font-semibold">
-                  <dt className="text-fg">Total</dt>
-                  <dd className="text-fg">{formatCents(invoice.totalCents)}</dd>
-                </div>
-              </dl>
             </div>
+            <dl className="ml-auto max-w-xs space-y-1 p-4 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-muted">Sous-total</dt>
+                <dd className="text-fg">{formatCents(invoice.subtotalCents)}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted">TPS (5 %)</dt>
+                <dd className="text-fg">{formatCents(invoice.gstCents)}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-muted">TVQ (9,975 %)</dt>
+                <dd className="text-fg">{formatCents(invoice.qstCents)}</dd>
+              </div>
+              <div className="flex justify-between border-t border-border pt-2 font-semibold">
+                <dt className="text-fg">Total</dt>
+                <dd className="text-fg">{formatCents(invoice.totalCents)}</dd>
+              </div>
+            </dl>
           </Card>
 
           {invoice.notes && (
