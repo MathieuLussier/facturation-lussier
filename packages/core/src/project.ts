@@ -2,6 +2,9 @@ import type { Contact } from './contact';
 
 export type ProjectStatus = 'ACTIF' | 'TERMINE';
 
+/** Plus grande valeur en cents stockable dans un entier PostgreSQL. */
+export const MAX_PROJECT_HOURLY_RATE_CENTS = 2_147_483_647;
+
 /** Projet rattaché à une entreprise, avec ses contacts de facturation. */
 export interface Project {
   id: string;
@@ -9,6 +12,8 @@ export interface Project {
   name: string;
   status: ProjectStatus;
   notes: string | null;
+  /** Taux horaire contractuel en cents. Null si aucun taux n'est configuré. */
+  hourlyRateCents: number | null;
   /** Date d'archivage (ISO) ; null si actif. */
   archivedAt: string | null;
   /** Calculé serveur : suppression définitive possible (aucune facture rattachée). */
@@ -24,6 +29,7 @@ export interface CreateProjectRequest {
   name: string;
   status?: ProjectStatus;
   notes?: string | null;
+  hourlyRateCents?: number | null;
   /** Ids des contacts de facturation (doivent appartenir à l'entreprise). */
   billingContactIds: string[];
 }

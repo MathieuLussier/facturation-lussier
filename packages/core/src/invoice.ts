@@ -118,8 +118,8 @@ export interface CreateInvoiceRequest {
 }
 
 /**
- * Édition du contenu d'une facture (BROUILLON ou ENVOYEE). Les lignes sont
- * toujours remplacées intégralement ; les totaux sont recalculés côté serveur.
+ * Édition du contenu d'une facture (BROUILLON ou ENVOYEE).
+ * Sur une facture déjà sans projet, omettre les lignes permet d'éditer l'en-tête seul.
  */
 export interface UpdateInvoiceRequest {
   clientId?: string;
@@ -128,7 +128,7 @@ export interface UpdateInvoiceRequest {
   issueDate?: string;
   dueDate?: string | null;
   notes?: string | null;
-  lines: CreateInvoiceLineInput[];
+  lines?: CreateInvoiceLineInput[];
 }
 
 export interface UpdateInvoiceStatusRequest {
