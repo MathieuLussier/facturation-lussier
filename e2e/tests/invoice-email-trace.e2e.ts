@@ -1,0 +1,166 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { Invoice } from '@facturation/core';
+
+const invoicePath = '/invoices/fiction';
+const successTime = '2026-12-04T14:00:00.000Z';
+const failureTime = '2026-12-04T14:15:00.000Z';
+const emailError = "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
+
+const draft: Invoice = {
+  id: 'fiction',
+  number: 1,
+  reference: null,
+  sequenceYear: null,
+  sequenceNo: null,
+  status: 'BROUILLON',
+  clientId: 'client-fictif',
+  projectId: null,
+  billingContactId: null,
+  issueDate: '2026-12-04T00:00:00.000Z',
+  dueDate: '2030-01-20T00:00:00.000Z',
+  notes: null,
+  archivedAt: null,
+  paidAt: null,
+  paymentMethod: null,
+  subtotalCents: 10000,
+  gstCents: 500,
+  qstCents: 998,
+  totalCents: 11498,
+  lines: [],
+  attachments: [
+    {
+      id: 'piece-fictive',
+      invoiceId: 'fiction',
+      fileName: 'note-fictive.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 200,
+      createdAt: successTime,
+    },
+  ],
+  emailTrace: null,
+  createdAt: successTime,
+  updatedAt: successTime,
+};
+
+async function mockInvoiceApi(page: Page, outcomes: Array<'SUCCEEDED' | 'FAILED'>) {
+  let invoice = { ...draft };
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/auth/refresh') {
+      return route.fulfill({ json: { accessToken: 'jeton-fictif', expiresInSec: 3600 } });
+    }
+    if (path === '/api/auth/me') {
+      return route.fulfill({
+        json: { email: 'web@example.test', name: 'Web fictif', role: 'MEMBER' },
+      });
+    }
+    if (path === `/api${invoicePath}` && route.request().method() === 'GET') {
+      return route.fulfill({ json: invoice });
+    }
+    if (path === `/api${invoicePath}/send` && route.request().method() === 'POST') {
+      const outcome = outcomes.shift();
+      if (!outcome) return route.fulfill({ status: 500 });
+      const { to, subject } = route.request().postDataJSON();
+      const succeeded = outcome === 'SUCCEEDED';
+      invoice = {
+        ...invoice,
+        ...(succeeded && { status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
+        emailTrace: {
+          attemptedAt: succeeded ? successTime : failureTime,
+          recipients: [to],
+          subject,
+          outcome,
+          errorMessage: succeeded ? null : emailError,
+          lastSuccessAt: succeeded ? successTime : (invoice.emailTrace?.lastSuccessAt ?? null),
+        },
+      };
+      return succeeded
+        ? route.fulfill({ status: 201, json: { sent: true, newStatus: 'ENVOYEE' } })
+        : route.fulfill({ status: 503, json: { message: emailError } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto(invoicePath);
+}
+
+async function compose(page: Page, to: string, subject: string) {
+  await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Composer le courriel' });
+  await dialog.getByLabel('À', { exact: true }).fill(to);
+  await dialog.getByLabel('Objet').fill(subject);
+  return dialog;
+}
+
+test('actualise le dernier essai après un rejet et conserve la saisie du composeur', async ({
+  page,
+}) => {
+  await mockInvoiceApi(page, ['FAILED']);
+  const trace = page.getByRole('region', { name: 'Dernier essai d’envoi par courriel' });
+  await expect(trace).toContainText('Aucun essai d’envoi enregistré.');
+  const dialog = await compose(page, 'rejet@example.test', 'Sujet fictif rejeté');
+  await dialog.locator('#send-body').fill('Message fictif à conserver');
+  const attachment = dialog.getByRole('checkbox', { name: /note-fictive.pdf/ });
+  await attachment.uncheck();
+  // Garder la réponse fictive en attente pour observer le bouton pendant la requête.
+  let finishRequest!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finishRequest = resolve;
+  });
+  await page.route(`**/api${invoicePath}/send`, async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Envoi…' })).toBeDisabled();
+  } finally {
+    finishRequest();
+  }
+  await expect(dialog.getByRole('alert')).toHaveText(emailError);
+  await expect(dialog.getByRole('button', { name: 'Envoyer', exact: true })).toBeEnabled();
+  await expect(trace).toContainText('Échec');
+  await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('rejet@example.test');
+  await expect(dialog.getByLabel('Objet')).toHaveValue('Sujet fictif rejeté');
+  await expect(dialog.locator('#send-body')).toHaveValue('Message fictif à conserver');
+  await expect(attachment).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Brouillon' })).toBeVisible();
+  await expect(trace).toContainText('rejet@example.test');
+  await expect(trace).toContainText('Sujet fictif rejeté');
+  await expect(trace).toContainText(emailError);
+  await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
+  await expect(trace).not.toContainText('Dernier envoi réussi');
+});
+
+test('affiche le succès puis distingue sa date de celle du nouvel échec', async ({ page }) => {
+  await mockInvoiceApi(page, ['SUCCEEDED', 'FAILED']);
+  const trace = page.getByRole('region', { name: 'Dernier essai d’envoi par courriel' });
+  const first = await compose(page, 'succes@example.test', 'Sujet fictif accepté');
+  await first.getByRole('button', { name: 'Envoyer', exact: true }).click();
+
+  await expect(first).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'FAC-2026-0001' })).toBeVisible();
+  await expect(trace).toContainText('Réussi');
+  await expect(trace).toContainText('succes@example.test');
+  await expect(trace).toContainText('Sujet fictif accepté');
+  await expect(trace.locator('time')).toHaveAttribute('datetime', successTime);
+
+  const second = await compose(page, 'nouveau@example.test', 'Sujet fictif en échec');
+  await second.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  await expect(second.getByRole('alert')).toHaveText(emailError);
+  await second.getByRole('button', { name: 'Annuler' }).click();
+
+  await expect(page.getByRole('heading', { name: 'FAC-2026-0001' })).toBeVisible();
+  await expect(page.getByText('2030-01-20', { exact: true })).toBeVisible();
+  await expect(trace).toContainText('Échec');
+  await expect(trace).toContainText('nouveau@example.test');
+  await expect(trace).toContainText('Sujet fictif en échec');
+  await expect(trace.getByText('Date et heure').locator('..').locator('time')).toHaveAttribute(
+    'datetime',
+    failureTime,
+  );
+  await expect(
+    trace.getByText('Dernier envoi réussi').locator('..').locator('time'),
+  ).toHaveAttribute('datetime', successTime);
+});

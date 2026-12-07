@@ -48,8 +48,8 @@ export class MailService {
     });
   }
 
-  assertReady(): void {
-    this.getRouting();
+  resolveRecipient(requested: string): string {
+    return this.getRouting().testRecipient ?? requested;
   }
 
   private getRouting() {
@@ -91,7 +91,7 @@ export class MailService {
           ...(opts.extraAttachments ?? []),
         ],
       });
-      return info?.envelope?.to ?? [to];
+      return testRecipient ? [testRecipient] : (info?.envelope?.to ?? [to]);
     } catch {
       this.logger.error("Échec d'envoi du courriel.");
       throw new ServiceUnavailableException(INVOICE_EMAIL_ERROR);

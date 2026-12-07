@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
-import { MailService } from './mail.service';
+import { INVOICE_EMAIL_ERROR, MailService } from './mail.service';
 import type { ConfigService } from '@nestjs/config';
 
 jest.mock('nodemailer');
@@ -35,7 +35,7 @@ describe('MailService', () => {
     'garde SMTP désactivé sans SMTP_HOST (mode %s)',
     async (mode) => {
       const svc = new MailService(makeConfig({ SMTP_DEPLOYMENT_MODE: mode }));
-      expect(() => svc.assertReady()).toThrow(ServiceUnavailableException);
+      expect(() => svc.resolveRecipient(samplePayload.to)).toThrow(ServiceUnavailableException);
       expect(nodemailer.createTransport).not.toHaveBeenCalled();
       await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
         status: 503,
@@ -56,12 +56,13 @@ describe('MailService', () => {
       }),
     );
 
-    expect(() => svc.assertReady()).not.toThrow();
+    expect(() => svc.resolveRecipient(samplePayload.to)).not.toThrow();
     await expect(svc.sendInvoiceEmail(samplePayload)).resolves.toEqual(recipients);
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     const arg = sendMail.mock.calls[0][0];
     expect(arg.to).toBe(samplePayload.to);
+    expect(arg.subject).toBe(samplePayload.subject);
     expect(arg.from).toBe(smtpConfig.SMTP_FROM);
     expect(arg).not.toHaveProperty('envelope');
     expect(arg.attachments[0].filename).toBe('facture-1.pdf');
@@ -167,13 +168,14 @@ describe('MailService', () => {
 
   it('convertit une erreur SMTP en 503 (sans fuite du détail)', async () => {
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    const sendMail = jest.fn().mockRejectedValue(new Error('connexion refusée'));
+    const sendMail = jest.fn().mockRejectedValue(new Error('identifiant fictif confidentiel'));
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const svc = new MailService(makeConfig({ ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'production' }));
 
-    await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
+    await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toMatchObject({
+      status: 503,
+      message: INVOICE_EMAIL_ERROR,
+    });
   });
 
   it('omet les adresses et la réponse SMTP des journaux d’échec en mode démo', async () => {
