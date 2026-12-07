@@ -337,7 +337,7 @@ function InvoiceForm({ id }: { id?: string }) {
       const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
       navigate(`/invoices/${inv.id}`);
     } catch (err) {
-      setError(invoiceSaveError(err));
+      setError(invoiceSaveError(err, isEdit));
     } finally {
       setSubmitting(false);
     }

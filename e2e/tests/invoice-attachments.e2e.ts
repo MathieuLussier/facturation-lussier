@@ -12,7 +12,8 @@ const cases = [
   },
   {
     status: 503,
-    message: 'Le serveur rencontre un problème. Réessayez dans quelques instants.',
+    message:
+      'Le serveur ne confirme pas le téléversement. Rechargez la facture et vérifiez ses pièces jointes avant de réessayer.',
   },
 ];
 

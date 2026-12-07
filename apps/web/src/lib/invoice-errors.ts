@@ -2,6 +2,7 @@ import { ApiError, ApiNetworkError } from './api';
 
 const RETRY_NETWORK = 'Vérifiez votre connexion Internet et réessayez.';
 const SERVER_RETRY = 'Le serveur rencontre un problème. Réessayez dans quelques instants.';
+const CHECK_INVOICES = 'Vérifiez la liste des factures avant de réessayer.';
 
 export function invoiceLoadError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
@@ -15,8 +16,12 @@ export function invoiceLoadError(error: unknown): string {
   return 'Impossible de charger les données de la facture. Rechargez la page.';
 }
 
-export function invoiceSaveError(error: unknown): string {
-  if (error instanceof ApiNetworkError) return `Connexion réseau indisponible. ${RETRY_NETWORK}`;
+export function invoiceSaveError(error: unknown, isEdit: boolean): string {
+  if (error instanceof ApiNetworkError) {
+    return isEdit
+      ? `Connexion réseau indisponible. ${RETRY_NETWORK}`
+      : `Connexion réseau interrompue. ${CHECK_INVOICES}`;
+  }
   if (error instanceof ApiError) {
     switch (error.status) {
       case 400:
@@ -27,9 +32,15 @@ export function invoiceSaveError(error: unknown): string {
       case 409:
         return 'La facture ne peut pas être modifiée. Vérifiez son état avant de réessayer.';
     }
-    if (error.status >= 500) return SERVER_RETRY;
+    if (error.status >= 500) {
+      return isEdit
+        ? SERVER_RETRY
+        : `Le serveur ne confirme pas la création du brouillon. ${CHECK_INVOICES}`;
+    }
   }
-  return 'Impossible d’enregistrer la facture. Réessayez.';
+  return isEdit
+    ? 'Impossible d’enregistrer la facture. Réessayez.'
+    : `Création du brouillon non confirmée. ${CHECK_INVOICES}`;
 }
 
 export function hourlyRateSaveError(error: unknown): string {

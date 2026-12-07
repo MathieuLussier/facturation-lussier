@@ -119,7 +119,9 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   }
   await expect(dialog.getByRole('alert')).toHaveText(serverMessage);
   await expect(dialog.getByRole('button', { name: 'Envoyer', exact: true })).toBeEnabled();
-  await expect(trace).toContainText('Échec');
+  await expect(
+    trace.getByText('Envoi non confirmé. Vérifiez avant de renvoyer.', { exact: true }),
+  ).toBeVisible();
   await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('rejet@example.test');
   await expect(dialog.getByLabel('Objet')).toHaveValue('Sujet fictif rejeté');
   await expect(dialog.locator('#send-body')).toHaveValue('Message fictif à conserver');
@@ -129,7 +131,6 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(page.getByRole('heading', { name: 'Brouillon' })).toBeVisible();
   await expect(trace).toContainText('rejet@example.test');
   await expect(trace).toContainText('Sujet fictif rejeté');
-  await expect(trace).toContainText('Le courriel n’a pas été envoyé.');
   await expect(page.getByText(internalDetail)).toBeHidden();
   await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
   await expect(trace).not.toContainText('Dernier envoi réussi');
@@ -155,7 +156,9 @@ test('affiche le succès puis distingue sa date de celle du nouvel échec', asyn
 
   await expect(page.getByRole('heading', { name: 'FAC-2026-0001' })).toBeVisible();
   await expect(page.getByText('2030-01-20', { exact: true })).toBeVisible();
-  await expect(trace).toContainText('Échec');
+  await expect(
+    trace.getByText('Envoi non confirmé. Vérifiez avant de renvoyer.', { exact: true }),
+  ).toBeVisible();
   await expect(trace).toContainText('nouveau@example.test');
   await expect(trace).toContainText('Sujet fictif en échec');
   await expect(trace.getByText('Date et heure').locator('..').locator('time')).toHaveAttribute(
