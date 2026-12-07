@@ -314,6 +314,8 @@ function InvoiceForm({ id }: { id?: string }) {
           price?.source === 'manual' || price?.source === 'saved' ? price : undefined;
         const hourlyPriceOverride =
           line.isHourly && line.workPeriod ? manualOrSavedPrice : line.hourlyPriceOverride;
+        const reactivatesWorkPeriod = !line.isHourly && line.workPeriod !== null;
+        const retainedPrice = reactivatesWorkPeriod ? hourlyPriceOverride : manualOrSavedPrice;
         return {
           ...line,
           isHourly,
@@ -322,9 +324,7 @@ function InvoiceForm({ id }: { id?: string }) {
           description: product.description
             ? `${product.name} — ${product.description}`
             : product.name,
-          unitPrice: isHourly
-            ? (hourlyPriceOverride ?? manualOrSavedPrice ?? prefilledPrice)
-            : prefilledPrice,
+          unitPrice: isHourly ? (retainedPrice ?? prefilledPrice) : prefilledPrice,
           hourlyPriceOverride: isHourly ? undefined : hourlyPriceOverride,
         };
       }),

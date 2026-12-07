@@ -216,21 +216,12 @@ async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
   const hourly = await addHourlyLine(page, 1, '15:40', '30');
   const hourlyWithOverride = await addHourlyLine(page, 2, '15:40', '30');
   await page.locator('#line-price-2').fill('150,00');
-  const created = await save(page);
-  expect(created.lines[0]).not.toHaveProperty('workPeriod');
-  const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
-  expect(created.lines[1]).toMatchObject({ workPeriod, amountCents: 108413 });
-  expect(created.lines[2]).toMatchObject({
-    workPeriod,
-    unitPriceCents: 15000,
-    amountCents: 122500,
-  });
-  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
 
   const catalog = (line: Locator) =>
     line.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
+  const newHourly = { line: hourly, price: '132.75', amount: '1 084,13 $' };
   const hourlyCases = [
-    { line: hourly, price: '132.75', amount: '1 084,13 $' },
+    newHourly,
     { line: hourlyWithOverride, price: '150.00', amount: '1 225,00 $' },
   ];
   const expectHourlyPeriod = async ({ line, price, amount }: (typeof hourlyCases)[number]) => {
@@ -241,15 +232,36 @@ async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
     await expect(line.locator('input[id^="line-price-"]')).toHaveValue(price);
     await expect(line.getByText(amount, { exact: true })).toBeVisible();
   };
-  for (const scenario of hourlyCases) {
+  const switchCatalogProducts = async (scenario: (typeof hourlyCases)[number]) => {
     const { line } = scenario;
     await expectHourlyPeriod(scenario);
     await catalog(line).selectOption(nonHourlyProduct.id);
     await expect(line.getByLabel('Début', { exact: true })).toHaveCount(0);
     await expect(line.locator('input[id^="line-qty-"]')).toBeEditable();
+    await line.locator('input[id^="line-price-"]').fill('10,00');
+    await expect(line.locator('input[id^="line-price-"]')).toHaveValue('10,00');
     await catalog(line).selectOption(hourlyProduct.id);
     await expectHourlyPeriod(scenario);
-  }
+  };
+
+  await switchCatalogProducts(newHourly);
+  const created = await save(page);
+  expect(created.lines[0]).not.toHaveProperty('workPeriod');
+  const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
+  expect(created.lines[1]).toMatchObject({
+    workPeriod,
+    unitPriceCents: 13275,
+    amountCents: 108413,
+  });
+  expect(created.lines[2]).toMatchObject({
+    workPeriod,
+    unitPriceCents: 15000,
+    amountCents: 122500,
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
+  await expect(page.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  for (const scenario of hourlyCases) await switchCatalogProducts(scenario);
 
   await catalog(historical).selectOption(hourlyProduct.id);
   await expect(historical.getByLabel('Début', { exact: true })).toHaveCount(0);
