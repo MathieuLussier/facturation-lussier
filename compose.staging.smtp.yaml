@@ -1,0 +1,12 @@
+# Surcharge facultative du serveur de démonstration.
+services:
+  api:
+    environment:
+      SMTP_DEPLOYMENT_MODE: demo
+      SMTP_TEST_RECIPIENT: "${STAGING_SMTP_TEST_RECIPIENT:-}"
+      SMTP_HOST: "${STAGING_SMTP_HOST:-}"
+      SMTP_PORT: "${STAGING_SMTP_PORT:-587}"
+      SMTP_SECURE: "${STAGING_SMTP_SECURE:-false}"
+      SMTP_USER: "${STAGING_SMTP_USER:-}"
+      SMTP_PASS: "${STAGING_SMTP_PASS:-}"
+      SMTP_FROM: "${STAGING_SMTP_FROM:-Facturation <no-reply@localhost>}"

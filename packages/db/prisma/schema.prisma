@@ -170,6 +170,8 @@ model Invoice {
   totalCents    Int           @default(0)
   lines         InvoiceLine[]
   attachments   InvoiceAttachment[]
+  emailTrace    InvoiceEmailTrace?
+  emailReservation InvoiceEmailReservation?
   createdById   String?
   createdBy     User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now())
@@ -179,6 +181,35 @@ model Invoice {
   @@index([projectId])
   @@index([archivedAt])
   @@map("invoices")
+}
+
+enum InvoiceEmailOutcome {
+  SUCCEEDED
+  FAILED
+}
+
+model InvoiceEmailReservation {
+  invoiceId String   @id
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  token     String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@map("invoice_email_reservations")
+}
+
+model InvoiceEmailTrace {
+  invoiceId      String              @id
+  invoice        Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  attemptedAt    DateTime
+  attemptOrder   BigInt              @default(0)
+  recipients     String[]
+  subject        String
+  outcome        InvoiceEmailOutcome
+  errorMessage   String?
+  lastSuccessAt  DateTime?
+  lastSuccessOrder BigInt?
+
+  @@map("invoice_email_traces")
 }
 
 /** Compteur de numérotation sans trou, une ligne par année (incrémenté en transaction). */
@@ -260,6 +291,7 @@ model Project {
   name            String
   status          ProjectStatus @default(ACTIF)
   notes           String?
+  hourlyRateCents Int?
   archivedAt      DateTime?
   billingContacts Contact[]     @relation("ProjectBillingContacts")
   invoices        Invoice[]
@@ -289,4 +321,23 @@ model Product {
   @@index([archivedAt])
   @@index([name])
   @@map("products")
+}
+
+model Purchase {
+  id                     String   @id @default(cuid())
+  date                   DateTime @db.Date
+  supplier               String
+  description            String
+  subtotalCents          Int
+  gstCents               Int
+  qstCents               Int
+  totalCents             Int
+  declaredGstCreditCents Int?
+  declaredQstCreditCents Int?
+  receiptRef             String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([date, id])
+  @@map("purchases")
 }

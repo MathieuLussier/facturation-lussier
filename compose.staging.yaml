@@ -1,0 +1,64 @@
+name: facturation-staging
+
+services:
+  postgres:
+    extends: {file: compose.services.yaml, service: postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: facturation_demo
+      POSTGRES_PASSWORD: "${STAGING_DB_ADMIN_PASSWORD:?valeur requise}"
+    volumes:
+      - demo-pgdata:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases: [demo-postgres]
+
+  migrate:
+    extends: {file: compose.services.yaml, service: migrate}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: "postgresql://facturation_demo_migrate:${STAGING_DB_MIGRATE_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
+    command:
+      - sh
+      - -ec
+      - |
+        npm run -w @facturation/db db:deploy
+        node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/staging-grants.sql
+
+  api:
+    networks: [default, proxy]
+    extends: {file: compose.services.yaml, service: api}
+    environment:
+      NODE_ENV: production
+      TRUSTED_CADDY_IPV4: &caddy-ip "${STAGING_CADDY_IPV4:-172.30.52.6}"
+      DATABASE_URL: "postgresql://facturation_demo_app:${STAGING_DB_PASSWORD:?valeur requise}@demo-postgres:5432/facturation_demo"
+      JWT_ACCESS_SECRET: "${STAGING_JWT_ACCESS_SECRET:?valeur requise}"
+      JWT_REFRESH_SECRET: "${STAGING_JWT_REFRESH_SECRET:?valeur requise}"
+      COOKIE_SECURE: "true"
+      WEB_ORIGIN: "${STAGING_WEB_ORIGIN:?valeur requise}"
+      SMTP_HOST: ""
+    restart: unless-stopped
+
+  web:
+    networks:
+      proxy:
+        ipv4_address: *caddy-ip
+    extends: {file: compose.services.yaml, service: web}
+    environment:
+      NODE_ENV: production
+      INGRESS_IPV4: "${STAGING_INGRESS_IPV4:-0.0.0.0}"
+    ports:
+      - "127.0.0.1:${STAGING_WEB_PORT:-4100}:8080"
+    restart: unless-stopped
+
+volumes:
+  demo-pgdata:
+  uploads:
+  storage:
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: "${STAGING_PROXY_SUBNET:-172.30.52.0/29}"

@@ -7,13 +7,14 @@ import {
   IsString,
   MaxLength,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { InvoiceLineInput } from './create-invoice.dto';
 
 /**
- * Édition du contenu d'une facture. Les champs d'en-tête sont optionnels mais
- * les lignes sont toujours fournies au complet (remplacement intégral).
+ * Édition du contenu d'une facture. Les lignes fournies remplacent toutes les lignes.
+ * Leur omission sert à modifier l'en-tête d'une facture déjà sans projet.
  */
 export class UpdateInvoiceDto {
   @IsOptional()
@@ -42,9 +43,10 @@ export class UpdateInvoiceDto {
   @MaxLength(2000)
   notes?: string;
 
+  @ValidateIf((_object, value) => value !== undefined)
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => InvoiceLineInput)
-  lines!: InvoiceLineInput[];
+  lines?: InvoiceLineInput[];
 }

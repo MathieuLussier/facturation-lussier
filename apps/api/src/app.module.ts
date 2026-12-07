@@ -12,6 +12,7 @@ import { InvoicesModule } from './invoices/invoices.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { ProjectsModule } from './projects/projects.module';
 import { ProductsModule } from './products/products.module';
+import { PurchasesModule } from './purchases/purchases.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './auth/guards/roles.guard';
 import { validateEnv } from './config/env.validation';
@@ -42,6 +43,7 @@ import { validateEnv } from './config/env.validation';
     ContactsModule,
     ProjectsModule,
     ProductsModule,
+    PurchasesModule,
   ],
   providers: [
     // JwtAuthGuard global — toutes les routes protégées par défaut

@@ -17,6 +17,7 @@ import {
   type UpdateInvoiceRequest,
 } from '@facturation/core';
 import * as fs from 'fs';
+import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceNumberingService } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
@@ -61,10 +62,7 @@ export class InvoicesService {
     private readonly numbering: InvoiceNumberingService,
   ) {}
 
-  async list(params: ListParams): Promise<Paginated<Invoice>> {
-    const page = params.page ?? DEFAULT_PAGE;
-    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
-    const db = this.prisma.client;
+  private listWhere(params: ListParams) {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
@@ -76,6 +74,15 @@ export class InvoicesService {
           }
         : {}),
     };
+
+    return where;
+  }
+
+  async list(params: ListParams): Promise<Paginated<Invoice>> {
+    const page = params.page ?? DEFAULT_PAGE;
+    const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+    const db = this.prisma.client;
+    const where = this.listWhere(params);
 
     const [rows, total] = await db.$transaction([
       db.invoice.findMany({
@@ -89,6 +96,47 @@ export class InvoicesService {
     ]);
 
     return { items: rows.map(toInvoice), total, page, pageSize };
+  }
+
+  async exportCsv(params: ListParams): Promise<string> {
+    const rows = await this.prisma.client.invoice.findMany({
+      where: this.listWhere(params),
+      orderBy: { number: 'desc' },
+      select: {
+        reference: true,
+        client: { select: { companyName: true } },
+        status: true,
+        issueDate: true,
+        dueDate: true,
+        subtotalCents: true,
+        gstCents: true,
+        qstCents: true,
+        totalCents: true,
+        paidAt: true,
+        paymentMethod: true,
+      },
+    });
+
+    return accountingCsv(
+      [
+        'Référence', 'Client', 'Statut', 'Date de facturation', 'Échéance',
+        'Sous-total (CAD)', 'TPS (CAD)', 'TVQ (CAD)', 'Total (CAD)',
+        'Date de paiement', 'Mode de paiement',
+      ],
+      rows.map((invoice) => [
+        invoice.reference,
+        invoice.client.companyName,
+        invoice.status,
+        invoice.issueDate.toISOString().slice(0, 10),
+        invoice.dueDate?.toISOString().slice(0, 10) ?? null,
+        invoice.subtotalCents,
+        invoice.gstCents,
+        invoice.qstCents,
+        invoice.totalCents,
+        invoice.paidAt?.toISOString().slice(0, 10) ?? null,
+        invoice.paymentMethod,
+      ]),
+    );
   }
 
   /** Agrégats pour le tableau de bord. */
@@ -293,13 +341,19 @@ export class InvoicesService {
 
   /**
    * Édite le contenu d'une facture (client/projet/contact/dates/notes/lignes).
-   * Autorisé seulement en BROUILLON ou ENVOYEE ; les totaux sont recalculés et
-   * les lignes intégralement remplacées.
+   * Autorisé en BROUILLON ou ENVOYEE. Les totaux sont recalculés quand les
+   * lignes sont remplacées.
    */
   async update(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
     const current = await this.findById(id);
     if (current.status === 'PAYEE' || current.status === 'ANNULEE') {
       throw new ConflictException('Cette facture ne peut plus être modifiée.');
+    }
+    const lines = data.lines;
+    if (lines === undefined && (current.projectId !== null || data.projectId)) {
+      throw new BadRequestException(
+        'L’édition de l’en-tête seul est réservée aux factures sans projet.',
+      );
     }
 
     const db = this.prisma.client;
@@ -328,7 +382,37 @@ export class InvoicesService {
       }
     }
 
-    const totals = computeInvoiceTotals(data.lines);
+    const issueDate = data.issueDate ? new Date(data.issueDate) : undefined;
+    const dueDate = data.dueDate ? new Date(data.dueDate) : null;
+    if (lines === undefined) {
+      const row = await db.$transaction(async (tx) => {
+        const { count } = await tx.invoice.updateMany({
+          where: {
+            id,
+            clientId: current.clientId,
+            projectId: null,
+            status: { in: ['BROUILLON', 'ENVOYEE'] },
+          },
+          data: {
+            clientId,
+            billingContactId:
+              data.billingContactId === undefined && clientId === current.clientId
+                ? undefined
+                : (data.billingContactId || null),
+            issueDate,
+            dueDate: data.dueDate === undefined ? undefined : dueDate,
+            notes: data.notes,
+          },
+        });
+        if (count === 0) {
+          throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
+        }
+        return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_FULL });
+      });
+      return toInvoice(row);
+    }
+
+    const totals = computeInvoiceTotals(lines);
 
     const row = await db.$transaction(async (tx) => {
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
@@ -338,15 +422,15 @@ export class InvoicesService {
           clientId,
           projectId: data.projectId ?? null,
           billingContactId: data.billingContactId ?? null,
-          issueDate: data.issueDate ? new Date(data.issueDate) : undefined,
-          dueDate: data.dueDate ? new Date(data.dueDate) : null,
+          issueDate,
+          dueDate,
           notes: data.notes ?? null,
           subtotalCents: totals.subtotalCents,
           gstCents: totals.gstCents,
           qstCents: totals.qstCents,
           totalCents: totals.totalCents,
           lines: {
-            create: data.lines.map((l, index) => ({
+            create: lines.map((l, index) => ({
               description: l.description,
               quantity: l.quantity,
               unitPriceCents: l.unitPriceCents,

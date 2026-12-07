@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { login } from './helpers';
+import { ADMIN_EMAIL, login } from './helpers';
 
 /**
  * Smoke E2E des pages migrées vers useApiResource. Un seul login, puis
@@ -38,5 +38,5 @@ test('navigation authentifiée : les pages migrées se chargent et fonctionnent'
   // Utilisateurs (admin).
   await nav.getByRole('link', { name: 'Utilisateurs' }).click();
   await expect(page.getByRole('heading', { name: 'Utilisateurs', exact: true })).toBeVisible();
-  await expect(page.getByText('admin@facturation.local')).toBeVisible();
+  await expect(page.getByRole('listitem').getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
 });

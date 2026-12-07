@@ -11,7 +11,11 @@ import { InvoiceMailingService } from './invoice-mailing.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { InvoicePdfService } from './invoice-pdf.service';
 import type { IssuerService } from '../issuer/issuer.service';
-import type { MailService } from '../mail/mail.service';
+import { ConfigService } from '@nestjs/config';
+import * as nodemailer from 'nodemailer';
+import { MailService } from '../mail/mail.service';
+
+jest.mock('nodemailer');
 
 function makeClientRow() {
   return {
@@ -78,13 +82,16 @@ function makePrisma() {
     findMany: jest.fn(),
     count: jest.fn(),
     findUnique: jest.fn(),
+    findUniqueOrThrow: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
     delete: jest.fn(),
     groupBy: jest.fn(),
     aggregate: jest.fn(),
   };
   const invoiceLine = { deleteMany: jest.fn() };
+  const reserveEmail = jest.fn().mockResolvedValue({ count: 1 });
   const invoiceAttachment = { findMany: jest.fn().mockResolvedValue([]) };
   const client = { findUnique: jest.fn() };
   const project = { findUnique: jest.fn() };
@@ -92,11 +99,14 @@ function makePrisma() {
   const executeRaw = jest.fn().mockResolvedValue(1);
   // queryRaw sert 2 requêtes dans finalizeToEnvoyee : le verrou (SELECT ... FOR
   // UPDATE) renvoie {status,reference}, l'incrément renvoie {lastNumber}. Défaut :
-  // facture BROUILLON non numérotée (chemin nominal). Les tests surchargent au besoin.
+  // facture BROUILLON non numérotée (chemin nominal). Réserve aussi le rang SMTP.
   const queryRaw = jest.fn((strings: unknown): Promise<Array<Record<string, unknown>>> => {
     const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
     if (text.includes('FOR UPDATE')) {
       return Promise.resolve([{ status: 'BROUILLON', reference: null }]);
+    }
+    if (text.includes('nextval')) {
+      return Promise.resolve([{ attemptOrder: 1n }]);
     }
     return Promise.resolve([{ lastNumber: 1 }]);
   });
@@ -105,6 +115,11 @@ function makePrisma() {
     invoice,
     invoiceLine,
     invoiceAttachment,
+    invoiceEmailReservation: {
+      createMany: reserveEmail,
+      delete: jest.fn().mockResolvedValue({}),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     client,
     project,
     contact,
@@ -125,6 +140,7 @@ function makePrisma() {
     contact,
     executeRaw,
     queryRaw,
+    reserveEmail,
   };
 }
 
@@ -420,6 +436,66 @@ describe('InvoicesService', () => {
     expect(arg.data.lines.create[0].amountCents).toBe(20000);
   });
 
+  it('update sans lignes modifie l’en-tête seul si la facture était déjà sans projet', async () => {
+    const { prisma, invoice, invoiceLine, client } = makePrisma();
+    const original = makeInvoiceRow();
+    invoice.findUnique.mockResolvedValue(original);
+    client.findUnique.mockResolvedValue(makeClientRow());
+    invoice.updateMany.mockResolvedValue({ count: 1 });
+    invoice.findUniqueOrThrow.mockResolvedValue({ ...original, notes: 'Note mise à jour' });
+
+    const updated = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update(
+      'inv1',
+      { notes: 'Note mise à jour' },
+    );
+
+    expect(invoice.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'inv1',
+        clientId: 'cl1',
+        projectId: null,
+        status: { in: ['BROUILLON', 'ENVOYEE'] },
+      },
+      data: { clientId: 'cl1', notes: 'Note mise à jour' },
+    });
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+    expect(updated.notes).toBe('Note mise à jour');
+    expect(updated.lines[0]?.id).toBe('l1');
+  });
+
+  it.each([
+    { currentProject: 'projet1', requestedProject: undefined },
+    { currentProject: null, requestedProject: 'projet1' },
+  ])('update sans lignes refuse un projet existant ou demandé (%j)', async (example) => {
+    const { prisma, invoice, invoiceLine } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ projectId: example.currentProject }));
+
+    await expect(
+      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+        projectId: example.requestedProject,
+        notes: 'Note mise à jour',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(invoice.updateMany).not.toHaveBeenCalled();
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('update sans lignes refuse une facture sortie du parcours pendant l’enregistrement', async () => {
+    const { prisma, invoice, invoiceLine, client } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    client.findUnique.mockResolvedValue(makeClientRow());
+    invoice.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+        notes: 'Note mise à jour',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(invoice.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(invoiceLine.deleteMany).not.toHaveBeenCalled();
+  });
+
   it('update est autorisé pour une facture ENVOYEE', async () => {
     const { prisma, invoice, client } = makePrisma();
     invoice.findUnique.mockResolvedValue(
@@ -620,10 +696,77 @@ describe('InvoicesService', () => {
   }
   function fakeMail(configured = true) {
     return {
-      isConfigured: configured,
-      sendInvoiceEmail: jest.fn().mockResolvedValue(undefined),
+      resolveRecipient: (to: string) => {
+        if (!configured) throw new ServiceUnavailableException();
+        return to;
+      },
+      sendInvoiceEmail: jest.fn().mockResolvedValue(['client@example.test']),
     } as unknown as MailService;
   }
+
+  it.each([
+    { SMTP_DEPLOYMENT_MODE: '' },
+    { SMTP_DEPLOYMENT_MODE: 'inconnu' },
+    { SMTP_DEPLOYMENT_MODE: 'demo' },
+    { SMTP_DEPLOYMENT_MODE: 'demo', SMTP_TEST_RECIPIENT: 'invalide' },
+  ])('refuse le routage avant la numérotation', async (routing) => {
+    const { prisma, invoice } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    const numbering = new InvoiceNumberingService(prisma);
+    const finalize = jest.spyOn(numbering, 'finalizeToEnvoyee');
+    const sendMail = jest.fn();
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const mail = new MailService(new ConfigService({ ...routing, SMTP_HOST: 'smtp.example.test' }));
+    await expect(
+      new InvoiceMailingService(prisma, numbering).sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(invoice.findUnique).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it.each(['sendInvoice', 'sendReminder'] as const)(
+    'capture le courrier de %s en démo',
+    async (method) => {
+      const { prisma, invoice } = makePrisma();
+      invoice.findUnique.mockResolvedValue(
+        makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
+      );
+      const testRecipient = 'capture@example.test';
+      const sendMail = jest.fn().mockResolvedValue({});
+      (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+      const mail = new MailService(
+        new ConfigService({
+          NODE_ENV: 'production',
+          SMTP_HOST: 'smtp.example.test',
+          SMTP_DEPLOYMENT_MODE: 'demo',
+          SMTP_TEST_RECIPIENT: testRecipient,
+        }),
+      );
+      const delivery = jest.spyOn(mail, 'sendInvoiceEmail');
+      const mailing = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+      await mailing[method](
+        'inv1',
+        { to: 'client@example.test', subject: 'Document' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      );
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      const [message] = sendMail.mock.calls[0];
+      expect(message.to).toBe(testRecipient);
+      expect(message.envelope.to).toEqual([testRecipient]);
+      expect(message).not.toHaveProperty('cc');
+      expect(message).not.toHaveProperty('bcc');
+      await expect(delivery.mock.results[0].value).resolves.toEqual([testRecipient]);
+    },
+  );
 
   it('sendInvoice finalise un brouillon puis envoie le courriel', async () => {
     const { prisma, invoice } = makePrisma();
@@ -638,6 +781,105 @@ describe('InvoicesService', () => {
     ).sendInvoice('inv1', { to: 'a@b.com', subject: 'Facture' }, fakePdf(), fakeIssuer(), mail);
     expect(res).toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('sendInvoice garde le succès SMTP et le numéro si la trace ne peut pas être écrite', async () => {
+    const { prisma, invoice, executeRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
+    invoice.update.mockResolvedValue(
+      makeInvoiceRow({
+        status: 'ENVOYEE',
+        reference: 'FAC-2026-0001',
+        sequenceYear: 2026,
+        sequenceNo: 1,
+      }),
+    );
+    executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      if (strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
+        throw new Error('erreur DB fictive');
+      }
+      return 1;
+    });
+    const mail = fakeMail();
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture fictive' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+    expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
+    expect(invoice.update).toHaveBeenCalledTimes(1);
+    expect(prisma.client.invoiceEmailReservation.delete).not.toHaveBeenCalled();
+    expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
+    expect(executeRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
+    const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
+    queryRaw.mockRejectedValueOnce(new Error('rang indisponible'));
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'client@example.test', subject: 'Facture fictive' },
+        fakePdf(),
+        fakeIssuer(),
+        fakeMail(),
+      ),
+    ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('sendInvoice ne passe pas au transport quand le verrou est indisponible', async () => {
+    const { prisma, invoice, reserveEmail } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
+    reserveEmail.mockRejectedValueOnce(new Error('réservation indisponible'));
+    const mail = fakeMail();
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'a@example.test', subject: 'Facture' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+  });
+
+  it('sendInvoice écarte une réservation occupée avant de lire le brouillon', async () => {
+    const { prisma, invoice, reserveEmail, executeRaw, queryRaw } = makePrisma();
+    reserveEmail.mockResolvedValueOnce({ count: 0 });
+    const mail = fakeMail();
+    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
+
+    await expect(
+      service.sendInvoice(
+        'inv1',
+        { to: 'a@example.test', subject: 'Facture' },
+        fakePdf(),
+        fakeIssuer(),
+        mail,
+      ),
+    ).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
+
+    expect(invoice.findUnique).not.toHaveBeenCalled();
+    expect(invoice.update).not.toHaveBeenCalled();
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
+    expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
   });
 
   it('sendInvoice lève 503 si le courriel n’est pas configuré', async () => {
@@ -705,7 +947,7 @@ describe('InvoicesService', () => {
       }),
     );
     const mail = {
-      isConfigured: true,
+      resolveRecipient: (to: string) => to,
       sendInvoiceEmail: jest.fn().mockRejectedValue(new ServiceUnavailableException('smtp down')),
     } as unknown as MailService;
 

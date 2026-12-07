@@ -1,0 +1,13 @@
+-- Les tables sont détenues par le rôle de migration. L’API ne modifie pas le schéma.
+BEGIN;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  users, refresh_tokens, clients, contacts, projects, invoices, invoice_attachments, products
+  TO facturation_prod_app;
+GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation_prod_app;
+GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_prod_app;
+GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_prod_app;
+GRANT SELECT, INSERT, UPDATE ON invoice_email_traces TO facturation_prod_app;
+GRANT SELECT, INSERT, DELETE ON invoice_email_reservations TO facturation_prod_app;
+GRANT USAGE ON SEQUENCE invoice_email_attempt_order_seq TO facturation_prod_app;
+GRANT USAGE ON SEQUENCE invoices_number_seq TO facturation_prod_app;
+COMMIT;

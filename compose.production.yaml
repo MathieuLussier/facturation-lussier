@@ -1,0 +1,80 @@
+name: facturation-production
+
+services:
+  postgres:
+    extends: {file: compose.services.yaml, service: postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: facturation_production
+      POSTGRES_PASSWORD: "${PRODUCTION_DB_ADMIN_PASSWORD:?valeur requise}"
+
+  db-roles:
+    profiles: [manual]
+    image: postgres:16-alpine
+    entrypoint: ["psql", "-X", "--no-password", "--set=ON_ERROR_STOP=1"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: facturation_production
+      PGUSER: postgres
+      PGPASSWORD: "${PRODUCTION_DB_ADMIN_PASSWORD:?valeur requise}"
+      APP_PASSWORD: "${PRODUCTION_DB_PASSWORD:?valeur requise}"
+      MIGRATE_PASSWORD: "${PRODUCTION_DB_MIGRATE_PASSWORD:?valeur requise}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    extends: {file: compose.services.yaml, service: migrate}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: "postgresql://facturation_prod_migrate:${PRODUCTION_DB_MIGRATE_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
+    command:
+      - sh
+      - -ec
+      - |
+        npm run -w @facturation/db db:deploy
+        node_modules/.bin/prisma db execute --schema packages/db/prisma/schema.prisma --file /app/docker/production-grants.sql
+
+  api:
+    networks: [default, proxy]
+    extends: {file: compose.services.yaml, service: api}
+    environment:
+      NODE_ENV: production
+      TRUSTED_CADDY_IPV4: &caddy-ip "${PRODUCTION_CADDY_IPV4:-172.30.53.6}"
+      DATABASE_URL: "postgresql://facturation_prod_app:${PRODUCTION_DB_PASSWORD:?valeur requise}@postgres:5432/facturation_production"
+      JWT_ACCESS_SECRET: "${PRODUCTION_JWT_ACCESS_SECRET:?valeur requise}"
+      JWT_REFRESH_SECRET: "${PRODUCTION_JWT_REFRESH_SECRET:?valeur requise}"
+      COOKIE_SECURE: "true"
+      WEB_ORIGIN: "${PRODUCTION_WEB_ORIGIN:?valeur requise}"
+      SMTP_DEPLOYMENT_MODE: "${PRODUCTION_SMTP_DEPLOYMENT_MODE:-}"
+      SMTP_HOST: "${PRODUCTION_SMTP_HOST:-}"
+      SMTP_PORT: "${PRODUCTION_SMTP_PORT:-587}"
+      SMTP_SECURE: "${PRODUCTION_SMTP_SECURE:-false}"
+      SMTP_USER: "${PRODUCTION_SMTP_USER:-}"
+      SMTP_PASS: "${PRODUCTION_SMTP_PASS:-}"
+      SMTP_FROM: "${PRODUCTION_SMTP_FROM:-Facturation <no-reply@localhost>}"
+    restart: unless-stopped
+
+  web:
+    networks:
+      proxy:
+        ipv4_address: *caddy-ip
+    extends: {file: compose.services.yaml, service: web}
+    environment:
+      NODE_ENV: production
+      INGRESS_IPV4: "${PRODUCTION_INGRESS_IPV4:-0.0.0.0}"
+    ports:
+      - "127.0.0.1:${PRODUCTION_WEB_PORT:-4200}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:
+  storage:
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: "${PRODUCTION_PROXY_SUBNET:-172.30.53.0/29}"

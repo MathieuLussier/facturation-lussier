@@ -86,6 +86,40 @@ e2e contre un PostgreSQL de service.
 - API : `npm run build` puis `node apps/api/dist/main.js` (définir `NODE_ENV=production`,
   les secrets JWT, `DATABASE_URL`, `COOKIE_SECURE=true`, `WEB_ORIGIN`).
 - Migrations en production : `npm run -w @facturation/db db:deploy` (prisma migrate deploy).
+  Pour les migrations des rangs et des réservations SMTP, suspendre les nouveaux
+  envois, attendre la fin des envois et écritures en cours, puis arrêter toutes les anciennes
+  instances API. Appliquer les migrations avant de démarrer les nouvelles instances.
+  L’heure de succès déjà enregistrée est conservée. Si le dernier essai était
+  un succès, son rang sert de rang initial du succès. Après un échec, un succès
+  historique reçoit le rang initial 0. La séquence ordonne les réservations sur
+  une même base PostgreSQL, entre workers et après redémarrage de l'API.
+  L’envoi réserve la facture dans `invoice_email_reservations` avant sa lecture
+  et garde la réservation jusqu’au résultat du transport, à son rang et à la fin
+  d’une éventuelle compensation. La réservation survit à une coupure de connexion
+  ou à l’arrêt de l’API. Une demande qui trouve la facture réservée reçoit
+  immédiatement HTTP 503 « Envoi déjà en cours ».
+  Si une réservation subsiste après un incident, suspendre les envois de la facture,
+  confirmer l’arrêt du processus propriétaire, vérifier le résultat auprès du
+  transport et rapprocher la trace avant de libérer manuellement cette réservation.
 - Web : `npm run -w @facturation/web build` → servir `apps/web/dist` derrière un reverse
   proxy qui route `/api` vers l'API.
 - Desktop : `npm --prefix desktop run build:win` (voir `desktop/README`).
+
+### Courriels de facture et rappels
+
+- Sur le serveur de développement déployé, garder `NODE_ENV=production` et injecter
+  `SMTP_DEPLOYMENT_MODE=demo` ainsi que `SMTP_TEST_RECIPIENT` dans l'environnement
+  privé du processus API. `SMTP_TEST_RECIPIENT` doit contenir une seule adresse
+  simple, sans nom affiché, espaces ni liste. La boîte de test reçoit seule le
+  message et figure seule dans le champ `To`.
+- En production, définir explicitement `SMTP_DEPLOYMENT_MODE=production` pour
+  envoyer aux destinataires saisis. Ajouter cette variable aux déploiements SMTP
+  existants avant d'adopter ce changement.
+- Si le mode est absent ou inconnu, ou si l'adresse de test est absente ou invalide
+  en mode démo, l'API renvoie une erreur 503 avant toute livraison SMTP. Pour
+  désactiver SMTP, laisser `SMTP_HOST` vide.
+
+Pour Docker, suivre la [configuration SMTP et la surcharge de démonstration](docker/README.md). Le formulaire affiche le destinataire
+prévu. Après un envoi de test, l’interface affiche une confirmation générique. La trace de
+l’envoi de facture indique la boîte de test, y compris en cas de refus du transport.
+Un rappel utilise le même routage et préserve la trace du dernier envoi de facture.

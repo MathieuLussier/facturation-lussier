@@ -1,11 +1,15 @@
 import {
   IsArray,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
+import { MAX_PROJECT_HOURLY_RATE_CENTS } from '@facturation/core';
 
 export class CreateProjectDto {
   @IsString()
@@ -25,6 +29,12 @@ export class CreateProjectDto {
   @IsString()
   @MaxLength(2000)
   notes?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_PROJECT_HOURLY_RATE_CENTS)
+  hourlyRateCents?: number | null;
 
   @IsOptional()
   @IsArray({ message: 'billingContactIds doit être un tableau' })

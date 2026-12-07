@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -48,6 +49,14 @@ export class InvoicesController {
   @Get('stats')
   stats(): Promise<InvoiceStats> {
     return this.invoices.stats();
+  }
+
+  @Get('export.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="factures.csv"')
+  @Header('Cache-Control', 'no-store')
+  exportCsv(@Query() query: ListInvoicesQuery): Promise<string> {
+    return this.invoices.exportCsv(query);
   }
 
   @Get(':id')

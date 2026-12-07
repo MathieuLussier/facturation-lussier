@@ -30,6 +30,7 @@ import { InvoiceStatusBar } from './invoices/InvoiceStatusBar';
 import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
+import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
 
 /** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
 function isOverdue(invoice: Invoice): boolean {
@@ -396,6 +397,8 @@ export function InvoiceDetailPage() {
             </Card>
           )}
 
+          <InvoiceEmailTraceCard trace={invoice.emailTrace ?? null} />
+
           <InvoiceAttachments
             invoiceId={invoice.id}
             attachments={invoice.attachments ?? []}
@@ -413,6 +416,7 @@ export function InvoiceDetailPage() {
             mode={sendModal.mode}
             invoice={invoice}
             onClose={() => setSendModal((s) => ({ ...s, open: false }))}
+            onSendFailed={load}
             onSent={() => {
               notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
               void load();

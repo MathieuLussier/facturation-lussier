@@ -8,7 +8,7 @@ Après le premier parcours, compléter les fonctionnalités suivantes :
 
 - conditions de paiement par client et projet;
 - date d'échéance;
-- surcharge carburant hebdomadaire visible;
+- [surcharge carburant V1](30-facturation/surcharge-carburant.md) saisie volontairement par chantier et journée, avec une sous-ligne et un montant par camion;
 - historique des tarifs appliqués;
 - impression du dossier client;
 - composeur FR/EN et envoi explicite du courriel;
@@ -23,8 +23,9 @@ Priorité secondaire, après le premier parcours : concevoir l’import des fact
 ## Phase 2 — Dossiers et numérisation
 
 - dossier de facturation hebdomadaire;
-- rattachement direct des bons et billets;
-- numérisation depuis Electron;
+- [parcours V1 des bons](30-facturation/workflow.md#création-du-brouillon-et-ajout-des-bons) avec choix manuel du client puis du chantier, création du brouillon, ajout individuel des scans et rattachement manuel aux interventions;
+- rattachement des billets de carrière;
+- validation de la numérisation native Windows depuis le brouillon, distincte de l'ajout de fichiers par navigateur;
 - checklist de complétude;
 - PDF combiné;
 - regroupement par semaine, entreprise cliente et chantier;
@@ -54,7 +55,7 @@ Priorité secondaire, après le premier parcours : concevoir l’import des fact
 ## Phase 5 — Automatisation avancée
 
 - détection d'anomalies;
-- OCR amélioré;
+- OCR amélioré pour une évolution après le parcours V1 des bons;
 - reconnaissance des formats de SMS;
 - tarifs hebdomadaires proposés;
 - paiements partiels;

@@ -1,5 +1,18 @@
 import type { Project, CreateProjectRequest, UpdateProjectRequest } from '@facturation/core';
+import { MAX_PROJECT_HOURLY_RATE_CENTS } from '@facturation/core';
 import { apiFetch } from './api';
+import { dollarsToCents } from './invoices';
+
+/** Valide la saisie avant de la convertir en cents, sans arrondir de décimales en trop. */
+export function parseHourlyRate(input: string): number | null {
+  const value = input.trim();
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(value)) return null;
+  const dollars = Number(value.replace(',', '.'));
+  if (dollars > MAX_PROJECT_HOURLY_RATE_CENTS / 100) return null;
+  return dollarsToCents(value);
+}
+
+export const HOURLY_RATE_ERROR = 'Saisissez un taux horaire valide avec au plus deux décimales.';
 
 export interface ListProjectsParams {
   companyId?: string;

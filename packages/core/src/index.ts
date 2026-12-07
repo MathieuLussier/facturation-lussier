@@ -20,6 +20,7 @@ export type {
   UpdateClientRequest,
   DirectoryEntry,
   DirectoryKind,
+  DirectoryPage,
   Paginated,
 } from './client';
 
@@ -29,6 +30,7 @@ export type { Product, CreateProductRequest, UpdateProductRequest } from './prod
 
 export type { Contact, CreateContactRequest, UpdateContactRequest } from './contact';
 
+export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
 export type {
   Project,
   ProjectStatus,
@@ -48,6 +50,7 @@ export type {
   Invoice,
   InvoiceLine,
   InvoiceAttachment,
+  InvoiceEmailTrace,
   InvoiceStatus,
   PaymentMethod,
   InvoiceTotals,
@@ -59,3 +62,5 @@ export type {
   SendInvoiceRequest,
   SendInvoiceResponse,
 } from './invoice';
+
+export type { Purchase, PurchaseInput } from './purchase';
