@@ -18,6 +18,13 @@ export interface InvoiceTotals {
   totalCents: number;
 }
 
+/** Plage horaire d'une même journée, au format HH:mm (24 h). */
+export interface InvoiceWorkPeriod {
+  startTime: string;
+  endTime: string;
+  lunchMinutes: number;
+}
+
 export interface InvoiceLine {
   id: string;
   description: string;
@@ -25,6 +32,7 @@ export interface InvoiceLine {
   quantity: number;
   unitPriceCents: number;
   amountCents: number;
+  workPeriod?: InvoiceWorkPeriod;
 }
 
 /** Pièce jointe d'une facture (jointe au courriel d'envoi). */
@@ -105,6 +113,8 @@ export interface CreateInvoiceLineInput {
   description: string;
   quantity: number;
   unitPriceCents: number;
+  /** Lorsqu'elle est fournie, la plage détermine la quantité horaire. */
+  workPeriod?: InvoiceWorkPeriod;
 }
 
 export interface CreateInvoiceRequest {
@@ -158,6 +168,47 @@ export function computeLineAmountCents(quantity: number, unitPriceCents: number)
   return Math.round(quantity * unitPriceCents);
 }
 
+const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+function minuteOfDay(time: string): number {
+  return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+}
+
+export function validateInvoiceWorkPeriod(
+  period: InvoiceWorkPeriod,
+): { billableMinutes: number } | { error: string } {
+  const { startTime, endTime, lunchMinutes } = period;
+  if (
+    typeof startTime !== 'string' ||
+    startTime.length !== 5 ||
+    !CLOCK_TIME.test(startTime) ||
+    typeof endTime !== 'string' ||
+    endTime.length !== 5 ||
+    !CLOCK_TIME.test(endTime)
+  ) {
+    return { error: 'Saisissez des heures de début et de fin valides (HH:mm).' };
+  }
+  const duration = minuteOfDay(endTime) - minuteOfDay(startTime);
+  if (duration < 0) {
+    return { error: 'L’heure de fin ne peut pas être avant l’heure de début.' };
+  }
+  if (!Number.isInteger(lunchMinutes) || lunchMinutes < 0) {
+    return { error: 'Le lunch doit être un nombre entier de minutes, au minimum 0.' };
+  }
+  if (lunchMinutes > duration) {
+    return { error: 'Le lunch ne peut pas dépasser la durée entre le début et la fin.' };
+  }
+  return { billableMinutes: duration - lunchMinutes };
+}
+
+export function computeHourlyLineAmountCents(minutes: number, unitPriceCents: number): number {
+  return Math.round((minutes * unitPriceCents) / 60);
+}
+
+export function formatBillableMinutes(minutes: number): string {
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`;
+}
+
 /**
  * Calcule les totaux d'une facture (Québec : TPS 5 % et TVQ 9,975 %,
  * toutes deux appliquées sur le sous-total, sans composition). Tout en cents entiers.
@@ -165,10 +216,13 @@ export function computeLineAmountCents(quantity: number, unitPriceCents: number)
 export function computeInvoiceTotals(
   lines: ReadonlyArray<{ quantity: number; unitPriceCents: number }>,
 ): InvoiceTotals {
-  const subtotalCents = lines.reduce(
-    (sum, l) => sum + computeLineAmountCents(l.quantity, l.unitPriceCents),
-    0,
+  return computeInvoiceTotalsFromAmounts(
+    lines.map((line) => computeLineAmountCents(line.quantity, line.unitPriceCents)),
   );
+}
+
+export function computeInvoiceTotalsFromAmounts(amountsCents: readonly number[]): InvoiceTotals {
+  const subtotalCents = amountsCents.reduce((sum, amount) => sum + amount, 0);
   const gstCents = Math.round(subtotalCents * GST_RATE);
   const qstCents = Math.round(subtotalCents * QST_RATE);
   return {
