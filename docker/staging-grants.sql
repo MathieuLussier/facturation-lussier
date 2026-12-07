@@ -4,6 +4,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   users, refresh_tokens, clients, contacts, projects, invoices, invoice_attachments, products
   TO facturation_demo_app;
 GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation_demo_app;
+GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_demo_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_demo_app;
 
 GRANT SELECT, INSERT ON issuer_profile, clients, projects, invoices, invoice_lines, invoice_sequences
