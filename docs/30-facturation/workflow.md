@@ -21,9 +21,15 @@ Le projet peut donc définir son propre nom légal, son adresse, son contact, so
 
 ## Regroupement V1
 
-Une facture regroupe les interventions d'un même client et d'un même chantier du lundi au dimanche inclus, selon la date locale du travail. La date du scan et celle de la remise du bon ne déterminent pas la semaine. Deux chantiers d'un client restent séparés. Pour les exceptions de regroupement, voir la [règle confirmée dans le #26](https://github.com/MathieuLussier/facturation-lussier/issues/26).
+Une facture regroupe les interventions d'un même client et d'un même chantier du lundi au dimanche inclus, selon la date locale du travail. La date du scan et celle de la remise du bon ne déterminent pas la semaine. Deux chantiers d'un client restent séparés. Voir l'[exception de clôture de trimestre](#exception-de-clôture-de-trimestre).
 
 Les interventions des deux camions peuvent figurer sur la même facture. Ajouter une ligne seulement pour une intervention réellement travaillée, avec le camion, la date et les heures correspondantes.
+
+### Exception de clôture de trimestre
+
+Lorsqu'une date de clôture de trimestre validée par l'entreprise tombe pendant la semaine de facturation, répartir les travaux du même client et du même chantier selon leur date locale. Les travaux jusqu'à la date de clôture inclusivement appartiennent à la période qui se termine. Ceux effectués après cette date appartiennent à la période suivante. Produire deux factures seulement si les deux périodes contiennent des travaux. Si une seule période contient des travaux, produire une seule facture. Voir la [règle confirmée dans le #26](https://github.com/MathieuLussier/facturation-lussier/issues/26).
+
+Exemple fictif du #26. Si la clôture validée est le 30 novembre et que le chantier a des travaux les 30 novembre et 1er décembre dans la même semaine, les bons du 30 novembre vont sur la facture de la période qui se termine et ceux du 1er décembre sur la facture de la période suivante.
 
 ## Création du brouillon et ajout des bons
 

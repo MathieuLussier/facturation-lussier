@@ -12,7 +12,7 @@
 - **RM-010** — Les modes de facturation soutenus sont l'heure, le voyage, la tonne, le forfait et une unité exceptionnelle.
 - **RM-011** — La facturation à l'heure représente le scénario principal.
 - **RM-012** — Les heures peuvent être calculées automatiquement à partir du début, de la fin et des pauses, mais doivent rester vérifiables.
-- **RM-013** — Les bons du même client, chantier et de la même semaine sont regroupés sur une facture; les lignes distinguent camion, date et heures.
+- **RM-013** — Regrouper sur une facture les bons du même client et du même chantier pour la semaine, sous réserve de l'[exception de clôture de trimestre](30-facturation/workflow.md#exception-de-clôture-de-trimestre). Produire une facture par période contenant des travaux lorsqu'une clôture validée par l'entreprise scinde la semaine. Les lignes distinguent le camion, la date et les heures.
 - **RM-014** — Deux chantiers distincts donnent deux factures, même pour un même client.
 - **RM-015** — Chaque projet peut posséder son propre profil de facturation; sinon, celui du client est utilisé.
 - **RM-016** — Le tarif de base est défini par projet.
