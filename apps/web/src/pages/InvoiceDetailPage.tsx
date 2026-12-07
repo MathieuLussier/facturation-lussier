@@ -8,16 +8,16 @@ import {
   type Invoice,
   type InvoiceLine,
   type InvoiceAttachment as InvoiceAttachmentType,
-  type InvoiceStatus,
-  type PaymentMethod,
+  type RecordInvoicePaymentRequest,
 } from '@facturation/core';
 import {
   archiveInvoice,
+  cancelInvoice,
   deleteInvoice,
   downloadInvoicePdf,
   getInvoice,
   unarchiveInvoice,
-  updateInvoiceStatus,
+  recordInvoicePayment,
   uploadInvoiceAttachment,
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
@@ -97,26 +97,49 @@ export function InvoiceDetailPage() {
     if (invoiceData) setInvoice(invoiceData);
   }, [invoiceData]);
 
-  const changeStatus = async (
-    status: InvoiceStatus,
-    paidAt?: string,
-    paymentMethod?: PaymentMethod,
-  ): Promise<void> => {
+  const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
     setBusy(true);
     try {
-      setInvoice(await updateInvoiceStatus(id, status, paidAt, paymentMethod));
-      notify('Statut mis à jour', 'success');
+      setInvoice(await recordInvoicePayment(id, payment));
+      setPaymentModalOpen(false);
+      notify('Paiement enregistré', 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Erreur lors du changement de statut.', 'error');
+      setPaymentModalOpen(false);
+      notify(
+        err instanceof Error ? err.message : 'Erreur lors de l’enregistrement du paiement.',
+        'error',
+      );
+      void load();
     } finally {
       setBusy(false);
     }
   };
 
-  const handlePaymentConfirm = (paidAt: string, paymentMethod: PaymentMethod): void => {
-    setPaymentModalOpen(false);
-    void changeStatus('PAYEE', paidAt, paymentMethod);
+  const handleCancel = async (): Promise<void> => {
+    if (!id) return;
+    if (
+      !(await confirm({
+        title: 'Annuler la facture',
+        message: 'Confirmez-vous l’annulation de cette facture ?',
+        confirmLabel: 'Confirmer l’annulation',
+        tone: 'danger',
+      }))
+    )
+      return;
+    setBusy(true);
+    try {
+      setInvoice(await cancelInvoice(id));
+      notify('Facture annulée', 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Erreur lors de l’annulation de la facture.',
+        'error',
+      );
+      void load();
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handlePdf = async (action: InvoicePdfAction): Promise<void> => {
@@ -276,8 +299,8 @@ export function InvoiceDetailPage() {
               <InvoiceActionsMenu
                 invoice={invoice}
                 busy={busy}
-                onSetStatus={(s) => void changeStatus(s)}
-                onRequestPayee={() => setPaymentModalOpen(true)}
+                onRecordPayment={() => setPaymentModalOpen(true)}
+                onCancelInvoice={() => void handleCancel()}
                 onEdit={startEditing}
                 onSend={() => setSendModal({ open: true, mode: 'send' })}
                 onRemind={() => setSendModal({ open: true, mode: 'remind' })}
@@ -455,7 +478,8 @@ export function InvoiceDetailPage() {
           <PaymentModal
             open={paymentModalOpen}
             onClose={() => setPaymentModalOpen(false)}
-            onConfirm={handlePaymentConfirm}
+            totalCents={invoice.totalCents}
+            onConfirm={(payment) => void handlePaymentConfirm(payment)}
             busy={busy}
           />
           <SendInvoiceModal

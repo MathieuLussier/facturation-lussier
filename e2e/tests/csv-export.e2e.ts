@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { quebecCivilDay, type AuthTokens, type Client, type Invoice } from '@facturation/core';
 import { expect, test, type Page } from '@playwright/test';
+import { PrismaClient } from '@prisma/client';
 import { login } from './helpers';
 
 test.use({ channel: 'chromium', timezoneId: 'America/Toronto' });
@@ -17,6 +18,21 @@ async function loginForCsv(page: Page): Promise<{ Authorization: string }> {
   ]);
   const { accessToken } = (await response.json()) as AuthTokens;
   return { Authorization: `Bearer ${accessToken}` };
+}
+
+/** Prépare une facture déjà émise sur la base de test, sans utiliser le transport. */
+async function issuedFixture(invoice: Invoice): Promise<Invoice> {
+  const db = new PrismaClient();
+  try {
+    const reference = `FAC-TEST-${invoice.number}`;
+    await db.invoice.update({
+      where: { id: invoice.id },
+      data: { status: 'ENVOYEE', reference },
+    });
+    return { ...invoice, status: 'ENVOYEE', reference };
+  } finally {
+    await db.$disconnect();
+  }
 }
 
 test('télécharge les CSV des factures et des clients depuis les listes filtrées', async ({
@@ -41,18 +57,25 @@ test('télécharge les CSV des factures et des clients depuis les listes filtré
   const created = await request.post('/api/invoices', { headers, data: invoiceData });
   await expect(created).toBeOK();
   const invoice = (await created.json()) as Invoice;
-  const statusUrl = `/api/invoices/${invoice.id}/status`;
-  const sent = await request.patch(statusUrl, { headers, data: { status: 'ENVOYEE' } });
-  await expect(sent).toBeOK();
-  const { reference } = (await sent.json()) as Invoice;
-  const paid = await request.patch(statusUrl, {
-    headers,
-    data: { status: 'PAYEE', paidAt: '2026-01-20', paymentMethod: 'CHEQUE' },
-  });
-  await expect(paid).toBeOK();
+  const { reference } = await issuedFixture(invoice);
 
   const nav = page.getByRole('navigation').first();
   await nav.getByRole('link', { name: 'Factures' }).click();
+  const invoiceRow = page.getByRole('row').filter({ hasText: reference! });
+  await expect(invoiceRow.getByText('Envoyée', { exact: true })).toBeVisible();
+  await invoiceRow.getByRole('button', { name: 'Enregistrer un paiement' }).click();
+  const payment = page.getByRole('dialog', { name: 'Enregistrer un paiement' });
+  await expect(payment.getByText('Montant à régler en totalité', { exact: false })).toBeVisible();
+  await payment.getByLabel('Date du paiement').fill('2026-01-20');
+  await payment.getByLabel('Mode de paiement').selectOption('CHEQUE');
+  await payment.getByRole('button', { name: 'Confirmer le paiement intégral' }).click();
+  await expect(invoiceRow.getByText('Payée', { exact: true })).toBeVisible();
+  await expect(invoiceRow.getByRole('button', { name: 'Annuler la facture' })).toHaveCount(0);
+  await invoiceRow.click();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Payée');
+  await expect(page.getByText('2026-01-20 — Chèque')).toBeVisible();
+  await page.getByRole('link', { name: 'Factures', exact: true }).last().click();
+
   const paidFilter = page
     .getByRole('button', { name: 'Payée', exact: true })
     .and(page.locator('[aria-pressed]'));
@@ -209,21 +232,15 @@ test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans
       },
     });
     await expect(created).toBeOK();
-    const { id } = (await created.json()) as Invoice;
-    const sent = await request.patch(`/api/invoices/${id}/status`, {
-      headers,
-      data: { status: 'ENVOYEE' },
-    });
-    await expect(sent).toBeOK();
-    return (await sent.json()) as Invoice;
+    return issuedFixture((await created.json()) as Invoice);
   }
 
   const overdue = await createSentInvoice(yesterday);
   const dueToday = await createSentInvoice(todayIso);
   const paid = await createSentInvoice(yesterday);
-  const paidResponse = await request.patch(`/api/invoices/${paid.id}/status`, {
+  const paidResponse = await request.patch(`/api/invoices/${paid.id}/payment`, {
     headers,
-    data: { status: 'PAYEE', paidAt: todayIso, paymentMethod: 'CHEQUE' },
+    data: { paidAt: todayIso, paymentMethod: 'CHEQUE', amountCents: paid.totalCents },
   });
   await expect(paidResponse).toBeOK();
   expect(overdue.reference).toBeTruthy();

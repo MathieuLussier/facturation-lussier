@@ -56,6 +56,7 @@ export function SendInvoiceModal({
   onSendFailed,
 }: SendInvoiceModalProps) {
   const initializedFor = useRef<string | null>(null);
+  const resend = useRef(false);
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -75,6 +76,7 @@ export function SendInvoiceModal({
     const draftKey = `${invoice.id}:${mode}`;
     if (initializedFor.current === draftKey) return;
     initializedFor.current = draftKey;
+    resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
     setTo(invoice.billingContact?.email ?? invoice.client?.email ?? '');
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
@@ -106,7 +108,7 @@ export function SendInvoiceModal({
     try {
       const payload = { to: to.trim(), subject, body, attachmentIds: selectedIds };
       if (mode === 'send') {
-        await sendInvoice(invoice.id, payload);
+        await sendInvoice(invoice.id, { ...payload, resend: resend.current });
       } else {
         await sendInvoiceReminder(invoice.id, payload);
       }

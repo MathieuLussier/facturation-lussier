@@ -1,7 +1,12 @@
 import 'reflect-metadata';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
-import { INVOICE_EMAIL_ERROR, MailService } from './mail.service';
+import {
+  INVOICE_EMAIL_ERROR,
+  InvoiceEmailRejectedException,
+  InvoiceEmailUnconfirmedException,
+  MailService,
+} from './mail.service';
 import type { ConfigService } from '@nestjs/config';
 
 jest.mock('nodemailer');
@@ -46,7 +51,7 @@ describe('MailService', () => {
 
   it('conserve le destinataire et la pièce jointe PDF en mode production', async () => {
     const recipients = ['transport@example.test'];
-    const sendMail = jest.fn().mockResolvedValue({ envelope: { to: recipients } });
+    const sendMail = jest.fn().mockResolvedValue({ accepted: recipients });
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const svc = new MailService(
       makeConfig({
@@ -114,7 +119,7 @@ describe('MailService', () => {
   it('limite les en-têtes et l’enveloppe capturés à une destination de test', async () => {
     const actualNodemailer = jest.requireActual<typeof nodemailer>('nodemailer');
     const capture = jest.fn();
-    const transport = actualNodemailer.createTransport<void>({
+    const transport = actualNodemailer.createTransport<{ accepted: string[] }>({
       name: 'capture',
       version: '1.0.0',
       send(mail, callback) {
@@ -123,9 +128,9 @@ describe('MailService', () => {
         void mail.message.build().then(
           (message) => {
             capture(envelope, addresses, message.toString());
-            callback(null, undefined);
+            callback(null, { accepted: envelope.to });
           },
-          (error: Error) => callback(error, undefined),
+          (error: Error) => callback(error, { accepted: [] }),
         );
       },
     });
@@ -165,6 +170,40 @@ describe('MailService', () => {
       expect(message).not.toContain(address);
     }
   });
+
+  it.each([
+    {
+      code: 'EENVELOPE',
+      command: 'RCPT TO',
+      responseCode: 450,
+      expected: InvoiceEmailRejectedException,
+    },
+    {
+      code: 'EMESSAGE',
+      command: 'DATA',
+      responseCode: 550,
+      expected: InvoiceEmailRejectedException,
+    },
+    { code: 'ETIMEDOUT', command: 'DATA', expected: InvoiceEmailUnconfirmedException },
+    {
+      code: 'ECONNECTION',
+      command: 'CONN',
+      responseCode: 451,
+      expected: InvoiceEmailUnconfirmedException,
+    },
+  ])(
+    'distingue le refus SMTP confirmé ($code, $responseCode)',
+    async ({ expected, ...details }) => {
+      const sendMail = jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('Réponse SMTP fictive'), details));
+      (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+      const svc = new MailService(
+        makeConfig({ ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'production' }),
+      );
+      await expect(svc.sendInvoiceEmail(samplePayload)).rejects.toBeInstanceOf(expected);
+    },
+  );
 
   it('convertit une erreur SMTP en 503 (sans fuite du détail)', async () => {
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);

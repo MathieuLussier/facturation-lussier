@@ -19,7 +19,9 @@ export function InvoiceStatusBar({ status, overdue, archived }: InvoiceStatusBar
   if (status === 'ANNULEE') {
     return (
       <div className="flex items-center gap-2">
-        <Badge tone="danger">Annulée</Badge>
+        <span aria-current="step">
+          <Badge tone="danger">Annulée</Badge>
+        </span>
         {archived && <Badge tone="warning">Archivée</Badge>}
       </div>
     );
@@ -37,6 +39,7 @@ export function InvoiceStatusBar({ status, overdue, archived }: InvoiceStatusBar
             </span>
           )}
           <span
+            aria-current={i === currentIndex ? 'step' : undefined}
             className={[
               'rounded-md px-2.5 py-1 text-xs font-medium',
               i === currentIndex

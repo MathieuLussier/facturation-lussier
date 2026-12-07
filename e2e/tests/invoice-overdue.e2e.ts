@@ -54,6 +54,7 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   const all = [overdue, dueToday, draft, paid];
   const invoiceQueries: string[] = [];
   const unexpectedRequests: string[] = [];
+  let cancellations = 0;
 
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -74,12 +75,23 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
     if (url.pathname === '/api/invoices' && request.method() === 'GET') {
       const filter = url.searchParams.get('overdue');
       invoiceQueries.push(filter ?? '');
-      const items = filter === 'true' ? [overdue] : all;
+      const items =
+        filter === 'true'
+          ? all.filter((invoice) => invoice === overdue && invoice.status === 'ENVOYEE')
+          : all;
       return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 500 } });
     }
     if (request.method() === 'GET') {
       const detail = all.find(({ id }) => url.pathname === `/api/invoices/${id}`);
       if (detail) return route.fulfill({ json: detail });
+    }
+    if (request.method() === 'PATCH' && url.pathname === `/api/invoices/${overdue.id}/cancel`) {
+      cancellations += 1;
+      if (cancellations === 1) {
+        return route.fulfill({ status: 409, json: { message: 'Annulation refusée pour le test' } });
+      }
+      overdue.status = 'ANNULEE';
+      return route.fulfill({ json: overdue });
     }
     unexpectedRequests.push(`${request.method()} ${url.pathname}`);
     return route.abort();
@@ -99,14 +111,19 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   await expect(draftRow.getByRole('button', { name: 'Rappel', exact: true })).toHaveCount(0);
   await expect(paidRow.getByRole('button', { name: 'Rappel', exact: true })).toHaveCount(0);
 
-  await paidRow.getByRole('button', { name: 'Payée', exact: true }).click();
-  const statusList = page.getByRole('listbox');
-  await expect(statusList.getByRole('option', { name: 'Annulée', exact: true })).toHaveCount(0);
-  await expect(statusList.getByRole('option', { name: 'Envoyée', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await overdueRow.getByRole('button', { name: 'Envoyée', exact: true }).click();
-  await expect(statusList.getByRole('option', { name: 'Annulée', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  for (const [row, status] of [
+    [draftRow, 'Brouillon'],
+    [paidRow, 'Payée'],
+    [overdueRow, 'Envoyée'],
+  ] as const) {
+    await expect(row.getByText(status, { exact: true }).last()).toBeVisible();
+    await expect(row.getByRole('button', { name: status, exact: true })).toHaveCount(0);
+  }
+  await expect(table.getByRole('listbox')).toHaveCount(0);
+  await expect(paidRow.getByRole('button', { name: 'Annuler la facture' })).toHaveCount(0);
+  await expect(draftRow.getByRole('button', { name: 'Enregistrer un paiement' })).toHaveCount(0);
+  await expect(overdueRow.getByRole('button', { name: 'Enregistrer un paiement' })).toBeEnabled();
+  await expect(overdueRow.getByRole('button', { name: 'Annuler la facture' })).toBeEnabled();
 
   const filter = page.getByRole('button', { name: 'En retard', exact: true });
   await filter.click();
@@ -134,18 +151,51 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   };
 
   const paidMenu = await openActions(paid.id);
-  await expect(paidMenu.getByRole('menuitemradio', { name: 'Annulée', exact: true })).toHaveCount(
-    0,
-  );
-  await expect(paidMenu.getByRole('menuitemradio', { name: 'Payée', exact: true })).toBeChecked();
-  await expect(paidMenu.getByRole('menuitemradio', { name: 'Envoyée', exact: true })).toBeEnabled();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Payée');
+  await expect(paidMenu.getByRole('menuitem', { name: 'Annuler la facture' })).toHaveCount(0);
+  await expect(paidMenu.getByRole('menuitem', { name: 'Enregistrer un paiement' })).toHaveCount(0);
+  await expect(paidMenu.getByRole('menuitemradio')).toHaveCount(0);
 
   const draftMenu = await openActions(draft.id);
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
+  await expect(draftMenu.getByRole('menuitem', { name: 'Envoyer par courriel' })).toBeEnabled();
   await expect(draftMenu.getByRole('menuitem', { name: 'Envoyer un rappel' })).toHaveCount(0);
+  await expect(draftMenu.getByRole('menuitem', { name: 'Enregistrer un paiement' })).toHaveCount(0);
+  await expect(draftMenu.getByRole('menuitem', { name: 'Annuler la facture' })).toHaveCount(0);
   await expect(draftMenu.getByRole('menuitem', { name: 'Supprimer', exact: true })).toBeEnabled();
 
   const sentMenu = await openActions(overdue.id);
-  await expect(sentMenu.getByRole('menuitemradio', { name: 'Annulée', exact: true })).toBeEnabled();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Envoyée');
+  await expect(sentMenu.getByRole('menuitemradio')).toHaveCount(0);
   await expect(sentMenu.getByRole('menuitem', { name: 'Envoyer un rappel' })).toBeEnabled();
+  await sentMenu.getByRole('menuitem', { name: 'Enregistrer un paiement' }).click();
+  const payment = page.getByRole('dialog', { name: 'Enregistrer un paiement' });
+  await expect(payment.getByLabel('Date du paiement')).toBeVisible();
+  await expect(payment.getByLabel('Mode de paiement')).toBeVisible();
+  await payment.getByRole('button', { name: 'Annuler', exact: true }).click();
+
+  const confirm = page.getByRole('dialog', { name: 'Annuler la facture' });
+  const requestCancellation = async () => {
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await sentMenu.getByRole('menuitem', { name: 'Annuler la facture' }).click();
+    await expect(confirm).toBeVisible();
+  };
+  await requestCancellation();
+  await confirm.getByRole('button', { name: 'Annuler', exact: true }).click();
+  expect(cancellations).toBe(0);
+  await requestCancellation();
+  await confirm.getByRole('button', { name: 'Confirmer l’annulation' }).click();
+  await expect(page.getByText('Annulation refusée pour le test')).toBeVisible();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Envoyée');
+  await requestCancellation();
+  await confirm.getByRole('button', { name: 'Confirmer l’annulation' }).click();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Annulée');
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  await expect(sentMenu.getByRole('menuitem', { name: 'Annuler la facture' })).toHaveCount(0);
+  await expect(sentMenu.getByRole('menuitem', { name: 'Enregistrer un paiement' })).toHaveCount(0);
+  await page.goto('/invoices');
+  await expect(overdueRow.getByText('Annulée', { exact: true })).toBeVisible();
+  await expect(overdueRow.getByRole('button', { name: 'Annuler la facture' })).toHaveCount(0);
+  expect(cancellations).toBe(2);
   expect(unexpectedRequests).toEqual([]);
 });

@@ -27,7 +27,7 @@ import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
-import { UpdateInvoiceStatusDto } from './dto/update-invoice-status.dto';
+import { RecordInvoicePaymentDto } from './dto/record-invoice-payment.dto';
 
 @ApiTags('Invoices')
 @Controller('invoices')
@@ -104,9 +104,14 @@ export class InvoicesController {
     return this.invoices.update(id, dto);
   }
 
-  @Patch(':id/status')
-  setStatus(@Param('id') id: string, @Body() dto: UpdateInvoiceStatusDto): Promise<Invoice> {
-    return this.invoices.updateStatus(id, dto.status, dto.paidAt, dto.paymentMethod);
+  @Patch(':id/payment')
+  recordPayment(@Param('id') id: string, @Body() dto: RecordInvoicePaymentDto): Promise<Invoice> {
+    return this.invoices.recordPayment(id, dto);
+  }
+
+  @Patch(':id/cancel')
+  cancel(@Param('id') id: string): Promise<Invoice> {
+    return this.invoices.cancel(id);
   }
 
   @Patch(':id/archive')

@@ -2,12 +2,13 @@ import 'reflect-metadata';
 import type { ConfigService } from '@nestjs/config';
 import { PrismaClient } from '@prisma/client';
 import * as nodemailer from 'nodemailer';
+import PDFDocument from 'pdfkit';
 import type { IssuerService } from '../issuer/issuer.service';
 import { INVOICE_EMAIL_ERROR, MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoiceNumberingService } from './invoice-numbering.service';
-import type { InvoicePdfService } from './invoice-pdf.service';
+import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoicesController } from './invoices.controller';
 import { InvoicesService } from './invoices.service';
 
@@ -15,9 +16,17 @@ import { InvoicesService } from './invoices.service';
 jest.mock('nodemailer');
 
 const firstEmail = { to: 'fiction@example.test', subject: 'Facture fictive A' };
-const nextEmail = { to: 'autre-fiction@example.test', subject: 'Facture fictive B' };
+const nextEmail = { to: 'autre-fiction@example.test', subject: 'Facture fictive B', resend: true };
 const simulatedSmtpError = 'mot de passe fictif du transport';
 const dueDate = new Date('2030-01-20T00:00:00.000Z');
+
+function smtpRejection() {
+  return Object.assign(new Error(simulatedSmtpError), {
+    code: 'EMESSAGE',
+    command: 'DATA',
+    responseCode: 550,
+  });
+}
 
 function gate() {
   let open!: () => void;
@@ -32,7 +41,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   const db = prisma.client;
   const numbering = new InvoiceNumberingService(prisma);
   const mailing = new InvoiceMailingService(prisma, numbering);
-  const invoices = new InvoicesService(prisma, numbering);
+  const invoices = new InvoicesService(prisma);
   const pdf = {
     generate: jest.fn().mockResolvedValue(Buffer.from('PDF fictif')),
   } as unknown as InvoicePdfService;
@@ -88,9 +97,9 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     mail = configuredMail(mode, box);
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     // En démo, même une réponse contradictoire du transport ne doit pas élargir la trace.
-    sendMail.mockResolvedValue({});
+    sendMail.mockResolvedValue({ accepted: [expected] });
     if (mode === 'demo') {
-      sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to, box] } });
+      sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to, box] });
     }
     await controller.send(invoiceId, firstEmail);
     const trace = (await controller.findOne(invoiceId)).emailTrace;
@@ -116,13 +125,13 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         pdf,
         configuredMail('demo', box),
       );
-      const finalize = jest.spyOn(numbering, 'finalizeToEnvoyee');
+      const reserveNumber = jest.spyOn(numbering, 'reserveNumber');
       try {
         await expect(controller.send(invoiceId, firstEmail)).rejects.toMatchObject({ status: 503 });
         await expect(controller.remind(invoiceId, firstEmail)).rejects.toMatchObject({
           status: 503,
         });
-        expect(finalize).not.toHaveBeenCalled();
+        expect(reserveNumber).not.toHaveBeenCalled();
         expect(sendMail).not.toHaveBeenCalled();
         expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
         expect(await controller.findOne(invoiceId)).toMatchObject({
@@ -131,14 +140,14 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
           emailTrace: null,
         });
       } finally {
-        finalize.mockRestore();
+        reserveNumber.mockRestore();
       }
     },
   );
 
   it('trace uniquement la boîte de démo après un refus du transport', async () => {
     const box = 'capture@example.test';
-    sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+    sendMail.mockRejectedValueOnce(smtpRejection());
     const controller = new InvoicesController(
       invoices,
       mailing,
@@ -159,7 +168,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   it('expose un résultat après l’acceptation SMTP, avec l’adresse du transport', async () => {
     expect((await invoices.findById(invoiceId)).emailTrace).toBeNull();
     const recipients = ['enveloppe@example.test'];
-    sendMail.mockResolvedValueOnce({ envelope: { to: recipients } });
+    sendMail.mockResolvedValueOnce({ accepted: recipients });
     const before = Date.now();
 
     await expect(mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).resolves.toEqual({
@@ -189,13 +198,13 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   it('trace le rejet SMTP d’un brouillon, rend son numéro et préserve son échéance', async () => {
     const year = new Date().getFullYear();
     const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
-    const revert = numbering.revertFinalization.bind(numbering);
-    jest.spyOn(numbering, 'revertFinalization').mockImplementationOnce(async (...args) => {
+    const release = numbering.releaseNumber.bind(numbering);
+    const spy = jest.spyOn(numbering, 'releaseNumber').mockImplementationOnce(async (number) => {
       expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
-      await revert(...args);
+      await release(number);
       expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
     });
-    sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+    sendMail.mockRejectedValueOnce(smtpRejection());
 
     await expect(
       mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
@@ -223,12 +232,436 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     const counterAfter = await db.invoiceSequence.findUnique({ where: { year } });
     expect(counterAfter?.lastNumber).toBe(counterBefore?.lastNumber ?? 0);
     expect(JSON.stringify(result.emailTrace)).not.toContain(simulatedSmtpError);
+    spy.mockRestore();
+  });
+
+  it.each(['trace', 'rang'])(
+    'rend le brouillon modifiable et supprimable après un refus SMTP confirmé et une panne de %s',
+    async (failure) => {
+      let failureInjected = false;
+      const interrupted = db.$extends({
+        query: {
+          async $executeRaw({ args, query }) {
+            const result = await query(args);
+            if (
+              failure === 'trace' &&
+              args.strings.join(' ').includes('INSERT INTO "invoice_email_traces"')
+            ) {
+              failureInjected = true;
+              throw new Error('Annulation de la transaction de trace');
+            }
+            return result;
+          },
+          async $queryRaw({ args, query }) {
+            if (
+              failure === 'rang' &&
+              args.strings.join(' ').includes("nextval('invoice_email_attempt_order_seq')")
+            ) {
+              failureInjected = true;
+              throw new Error('Rang indisponible');
+            }
+            return query(args);
+          },
+        },
+      });
+      const service = new InvoiceMailingService(
+        { client: interrupted } as PrismaService,
+        numbering,
+      );
+      sendMail.mockRejectedValueOnce(smtpRejection());
+
+      await expect(
+        service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+      ).rejects.toMatchObject({
+        message: INVOICE_EMAIL_ERROR,
+      });
+      expect(failureInjected).toBe(true);
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+      expect(await invoices.findById(invoiceId)).toMatchObject({
+        status: 'BROUILLON',
+        reference: null,
+        emailTrace: null,
+      });
+
+      await expect(
+        invoices.update(invoiceId, { notes: 'Note après refus' }),
+      ).resolves.toMatchObject({
+        status: 'BROUILLON',
+        notes: 'Note après refus',
+      });
+      const removedId = invoiceId;
+      await invoices.remove(removedId);
+      invoiceId = '';
+      expect(await db.invoice.findUnique({ where: { id: removedId } })).toBeNull();
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('garde le verrou d’un nouvel envoi demandé pendant la panne de trace du refus précédent', async () => {
+    const traceStarted = gate();
+    const resumeTrace = gate();
+    const retryStarted = gate();
+    const acceptRetry = gate();
+    const interrupted = db.$extends({
+      query: {
+        async $executeRaw({ args, query }) {
+          if (args.strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
+            traceStarted.open();
+            await resumeTrace.waiting;
+            await query(args);
+            throw new Error('Annulation de la transaction de trace');
+          }
+          return query(args);
+        },
+      },
+    });
+    const first = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    sendMail.mockRejectedValueOnce(smtpRejection()).mockImplementationOnce(async () => {
+      retryStarted.open();
+      await acceptRetry.waiting;
+      return { accepted: [nextEmail.to] };
+    });
+
+    const refused = first.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
+    const rejection = expect(refused).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
+    let retry: ReturnType<InvoiceMailingService['sendInvoice']> | undefined;
+    try {
+      await Promise.race([
+        traceStarted.waiting,
+        rejection.then(() => {
+          throw new Error('Trace du premier envoi non atteinte');
+        }),
+      ]);
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+
+      retry = mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail);
+      await Promise.race([
+        retryStarted.waiting,
+        retry.then(() => {
+          throw new Error('Transport du second envoi non atteint');
+        }),
+      ]);
+      const newReservation = await db.invoiceEmailReservation.findUniqueOrThrow({
+        where: { invoiceId },
+      });
+      resumeTrace.open();
+      await rejection;
+      expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(
+        newReservation,
+      );
+      await expect(
+        mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+      ).rejects.toMatchObject({
+        message: 'Envoi déjà en cours',
+      });
+
+      acceptRetry.open();
+      await expect(retry).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
+      expect(await invoices.findById(invoiceId)).toMatchObject({
+        status: 'ENVOYEE',
+        reference: newReservation.reference,
+        emailTrace: { subject: nextEmail.subject, outcome: 'SUCCEEDED' },
+      });
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    } finally {
+      resumeTrace.open();
+      acceptRetry.open();
+      await Promise.allSettled([refused, retry]);
+    }
+  });
+
+  it.each(['réponse sans acceptation', 'timeout'])(
+    'conserve le brouillon et son numéro réservé si le résultat SMTP est inconnu (%s)',
+    async (outcome) => {
+      const year = new Date().getFullYear();
+      const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
+      const before = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+      if (outcome === 'timeout') {
+        sendMail.mockRejectedValueOnce(
+          Object.assign(new Error('Délai SMTP expiré'), {
+            code: 'ETIMEDOUT',
+            command: 'DATA',
+          }),
+        );
+      } else {
+        sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+      }
+      await expect(
+        mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+      ).rejects.toMatchObject({
+        message: INVOICE_EMAIL_ERROR,
+      });
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } })).toEqual(before);
+      const counterAfter = await db.invoiceSequence.findUniqueOrThrow({ where: { year } });
+      expect(counterAfter.lastNumber).toBe((counterBefore?.lastNumber ?? 0) + 1);
+      expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toMatchObject({
+        reference: expect.any(String),
+        sequenceNo: counterAfter.lastNumber,
+        acceptedAttemptOrder: null,
+      });
+      expect((await invoices.findById(invoiceId)).emailTrace).toMatchObject({
+        lastSuccessAt: null,
+      });
+      await expect(
+        mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+      ).rejects.toMatchObject({
+        message: 'Envoi déjà en cours',
+      });
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('reprend avec la référence transmise après une panne, même en concurrence', async () => {
+    const interrupted = db.$extends({
+      query: {
+        invoice: {
+          async updateMany() {
+            throw new Error('Écriture du statut indisponible');
+          },
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    const generate = jest.mocked(pdf.generate);
+    generate.mockImplementationOnce(async (issued) => {
+      expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toMatchObject({
+        reference: issued.reference,
+        acceptedAttemptOrder: null,
+      });
+      return Buffer.from('PDF fictif');
+    });
+    sendMail.mockImplementationOnce(async ({ attachments }) => {
+      const reserved = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+      expect(reserved.reference).toMatch(/^FAC-\d{4}-\d+$/);
+      expect(reserved.acceptedAttemptOrder).toBeNull();
+      expect(generate.mock.lastCall?.[0].reference).toBe(reserved.reference);
+      expect(attachments[0].filename).toBe(`facture-${reserved.reference}.pdf`);
+      expect(await invoices.findById(invoiceId)).toMatchObject({
+        status: 'BROUILLON',
+        reference: null,
+      });
+      return { accepted: [firstEmail.to] };
+    });
+
+    await expect(
+      service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('mise à jour'),
+    });
+    const detail = await invoices.findById(invoiceId);
+    expect(detail).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: expect.any(String) },
+    });
+    const reserved = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+    const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+    expect(reserved).toMatchObject({
+      reference: generate.mock.lastCall?.[0].reference,
+      acceptedAttemptOrder: trace.lastSuccessOrder,
+    });
+    expect(reserved.acceptedAttemptOrder).not.toBeNull();
+
+    const firstPool = new PrismaClient();
+    const secondPool = new PrismaClient();
+    const firstUpdated = gate();
+    const secondUpdating = gate();
+    const finish = gate();
+    const paused = firstPool.$extends({
+      query: {
+        invoice: {
+          async updateMany({ args, query }) {
+            const result = await query(args);
+            firstUpdated.open();
+            await finish.waiting;
+            return result;
+          },
+        },
+      },
+    });
+    const concurrent = secondPool.$extends({
+      query: {
+        invoice: {
+          async updateMany({ args, query }) {
+            secondUpdating.open();
+            return query(args);
+          },
+        },
+      },
+    });
+    const retries: Promise<unknown>[] = [];
+    const mailDisabled = new MailService({ get: () => undefined } as unknown as ConfigService);
+    generate.mockClear();
+    try {
+      const firstRetry = new InvoiceMailingService({ client: paused } as PrismaService, numbering);
+      const first = firstRetry.sendInvoice(invoiceId, firstEmail, pdf, issuer, mailDisabled);
+      retries.push(first);
+      await Promise.race([firstUpdated.waiting, first]);
+      const secondRetry = new InvoiceMailingService(
+        { client: concurrent } as PrismaService,
+        numbering,
+      );
+      const second = secondRetry.sendInvoice(invoiceId, firstEmail, pdf, issuer, mailDisabled);
+      retries.push(second);
+      await Promise.race([secondUpdating.waiting, second]);
+      finish.open();
+      await expect(Promise.all(retries)).resolves.toEqual([
+        { sent: true, newStatus: 'ENVOYEE' },
+        { sent: true, newStatus: 'ENVOYEE' },
+      ]);
+    } finally {
+      finish.open();
+      await Promise.allSettled(retries);
+      await Promise.all([firstPool.$disconnect(), secondPool.$disconnect()]);
+    }
+
+    await expect(mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).resolves.toEqual({
+      sent: true,
+      newStatus: 'ENVOYEE',
+    });
+    const issued = await invoices.findById(invoiceId);
+    expect(issued).toMatchObject({
+      status: 'ENVOYEE',
+      reference: reserved.reference,
+      sequenceYear: reserved.sequenceYear,
+      sequenceNo: reserved.sequenceNo,
+      dueDate: detail.dueDate,
+      emailTrace: detail.emailTrace,
+    });
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(generate).not.toHaveBeenCalled();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('reprend la trace annulée depuis la preuve durable, avec le même rang et sans retransmission', async () => {
+    let traceWrittenBeforeRollback = false;
+    const interrupted = db.$extends({
+      query: {
+        async $executeRaw({ args, query }) {
+          const result = await query(args);
+          if (args.strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
+            traceWrittenBeforeRollback = true;
+            throw new Error('Validation de la trace indisponible');
+          }
+          return result;
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    const acceptedRecipient = 'enveloppe-reprise@example.test';
+    sendMail.mockResolvedValueOnce({ accepted: [acceptedRecipient] });
+
+    await expect(
+      service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('écriture de la trace'),
+    });
+    expect(traceWrittenBeforeRollback).toBe(true);
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: null,
+    });
+    const accepted = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+    expect(accepted).toMatchObject({
+      reference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
+      acceptedAt: expect.any(Date),
+      acceptedRecipients: [acceptedRecipient],
+      acceptedSubject: firstEmail.subject,
+    });
+    expect(typeof accepted.acceptedAttemptOrder).toBe('bigint');
+    expect(sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: expect.arrayContaining([
+          expect.objectContaining({ filename: `facture-${accepted.reference}.pdf` }),
+        ]),
+      }),
+    );
+
+    const pool = new PrismaClient();
+    const retry = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
+    const mailDisabled = new MailService({ get: () => undefined } as unknown as ConfigService);
+    jest.mocked(pdf.generate).mockClear();
+    try {
+      // Les options de cette demande ne peuvent pas remplacer le résultat réellement accepté.
+      await expect(
+        retry.sendInvoice(invoiceId, nextEmail, pdf, issuer, mailDisabled),
+      ).resolves.toEqual({
+        sent: true,
+        newStatus: 'ENVOYEE',
+      });
+    } finally {
+      await pool.$disconnect();
+    }
+
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'ENVOYEE',
+      reference: accepted.reference,
+      sequenceYear: accepted.sequenceYear,
+      sequenceNo: accepted.sequenceNo,
+    });
+    expect(await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } })).toMatchObject({
+      outcome: 'SUCCEEDED',
+      attemptOrder: accepted.acceptedAttemptOrder,
+      lastSuccessOrder: accepted.acceptedAttemptOrder,
+      attemptedAt: accepted.acceptedAt,
+      lastSuccessAt: accepted.acceptedAt,
+      recipients: [acceptedRecipient],
+      subject: firstEmail.subject,
+    });
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(jest.mocked(pdf.generate)).not.toHaveBeenCalled();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('ne déduit pas l’acceptation si aucune preuve n’a pu être enregistrée', async () => {
+    const interrupted = db.$extends({
+      query: {
+        async $queryRaw({ args, query }) {
+          if (args.strings.join(' ').includes('SET "acceptedAttemptOrder"')) {
+            throw new Error('Écriture de la preuve indisponible');
+          }
+          return query(args);
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
+    await expect(
+      service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: expect.stringContaining('enregistrement de cette acceptation'),
+    });
+    const accepted = await db.invoiceEmailReservation.findUnique({ where: { invoiceId } });
+    expect(accepted).toMatchObject({
+      reference: expect.any(String),
+      acceptedAttemptOrder: null,
+      acceptedAt: null,
+      acceptedRecipients: [],
+      acceptedSubject: null,
+    });
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: null,
+    });
+    await expect(
+      mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+    ).rejects.toMatchObject({
+      message: 'Envoi déjà en cours',
+    });
+    expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(accepted);
+    expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
   it('conserve la facture et le dernier succès après un nouvel échec', async () => {
     sendMail
-      .mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } })
-      .mockRejectedValueOnce(new Error(simulatedSmtpError));
+      .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+      .mockRejectedValueOnce(smtpRejection());
     await mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
     const invoiceBefore = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
     const successfulTrace = (await invoices.findById(invoiceId)).emailTrace!;
@@ -262,9 +695,9 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
     try {
       sendMail
-        .mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } })
-        .mockResolvedValueOnce({ envelope: { to: [nextEmail.to] } })
-        .mockRejectedValueOnce(new Error(simulatedSmtpError));
+        .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+        .mockResolvedValueOnce({ accepted: [nextEmail.to] })
+        .mockRejectedValueOnce(smtpRejection());
       await mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
       const invoiceBefore = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
 
@@ -276,7 +709,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
       jest.setSystemTime(failureAt);
       await expect(
-        mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail),
+        mailing.sendInvoice(invoiceId, { ...firstEmail, resend: true }, pdf, issuer, mail),
       ).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
 
       const invoice = await invoices.findById(invoiceId);
@@ -321,13 +754,35 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail).not.toHaveBeenCalled();
   });
 
-  it('laisse intact un brouillon déjà réservé et autorise une autre facture', async () => {
+  it('laisse intact un brouillon avec réservation historique malgré une ancienne trace de succès', async () => {
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     const reservation = await db.invoiceEmailReservation.create({
       data: { invoiceId, token: '00000000-0000-4000-8000-000000000013' },
     });
+    const lastSuccessAt = new Date('2026-12-01T14:00:00Z');
+    await db.invoiceEmailTrace.create({
+      data: {
+        invoiceId,
+        attemptedAt: lastSuccessAt,
+        recipients: [firstEmail.to],
+        subject: firstEmail.subject,
+        outcome: 'SUCCEEDED',
+        lastSuccessAt,
+        lastSuccessOrder: 1n,
+      },
+    });
     const before = await controller.findOne(invoiceId);
-    expect(before).toMatchObject({ status: 'BROUILLON', reference: null, emailTrace: null });
+    expect(before).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      emailTrace: { outcome: 'SUCCEEDED' },
+    });
+    expect(reservation).toMatchObject({
+      reference: null,
+      sequenceYear: null,
+      sequenceNo: null,
+      acceptedAttemptOrder: null,
+    });
     await expect(controller.send(invoiceId, nextEmail)).rejects.toMatchObject({
       status: 503,
       message: 'Envoi déjà en cours',
@@ -340,7 +795,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
     const other = await db.invoice.create({ data: { clientId } });
     try {
-      sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+      sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
       await expect(controller.send(other.id, firstEmail)).resolves.toEqual({
         sent: true,
         newStatus: 'ENVOYEE',
@@ -351,7 +806,44 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
-  it('conserve la réservation et le succès SMTP si la transaction de trace est annulée', async () => {
+  it('reprend un ancien marqueur accepté en conservant sa trace déjà enregistrée', async () => {
+    const reference = 'FAC-TEST-ACCEPTATION';
+    await db.invoiceEmailReservation.create({
+      data: {
+        invoiceId,
+        token: '00000000-0000-4000-8000-000000000014',
+        reference,
+        acceptedAttemptOrder: 42n,
+      },
+    });
+    const acceptedAt = new Date('2026-12-01T14:00:00Z');
+    const trace = await db.invoiceEmailTrace.create({
+      data: {
+        invoiceId,
+        attemptedAt: acceptedAt,
+        attemptOrder: 42n,
+        recipients: [firstEmail.to],
+        subject: firstEmail.subject,
+        outcome: 'SUCCEEDED',
+        lastSuccessAt: acceptedAt,
+        lastSuccessOrder: 42n,
+      },
+    });
+    await expect(mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail)).resolves.toEqual({
+      sent: true,
+      newStatus: 'ENVOYEE',
+    });
+    expect(await invoices.findById(invoiceId)).toMatchObject({ status: 'ENVOYEE', reference });
+    expect(await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } })).toEqual(trace);
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('conserve la réservation et le succès SMTP d’un renvoi si la transaction de trace est annulée', async () => {
+    await db.invoice.update({
+      where: { id: invoiceId },
+      data: { status: 'ENVOYEE', reference: 'FAC-TEST-RENVOI' },
+    });
     let reservationDeletedInTransaction = false;
     const interrupted = db.$extends({
       query: {
@@ -365,9 +857,11 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     });
     const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
-    sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
+    sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
 
-    await expect(service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail)).resolves.toEqual({
+    await expect(
+      service.sendInvoice(invoiceId, { ...firstEmail, resend: true }, pdf, issuer, mail),
+    ).resolves.toEqual({
       sent: true,
       newStatus: 'ENVOYEE',
     });
@@ -396,73 +890,106 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(await invoices.findById(invoiceId)).toEqual(detail);
   });
 
-  it('conserve la référence du brouillon et trace son acceptation tardive après déconnexion', async () => {
-    const pool = new PrismaClient();
-    const first = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
-    const enteredTransport = gate();
-    const accept = gate();
-    const recipients = ['enveloppe-tardive@example.test'];
-    sendMail.mockImplementationOnce(async () => {
-      enteredTransport.open();
-      await accept.waiting;
-      return { envelope: { to: recipients } };
-    });
-
-    const slowSend = first.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
-    let beforeAcceptance: number;
-    let reference: string | null | undefined;
-    try {
-      await Promise.race([
-        enteredTransport.waiting,
-        slowSend.then(() => {
-          throw new Error('Transport non atteint');
-        }),
-      ]);
-      await pool.$disconnect();
-      const pending = await invoices.findById(invoiceId);
-      reference = pending.reference;
-      expect(reference).toEqual(expect.any(String));
-      expect(pending).toMatchObject({ status: 'ENVOYEE', emailTrace: null });
-      expect(pdf.generate).toHaveBeenCalledWith(
-        expect.objectContaining({ id: invoiceId, reference }),
-        null,
-      );
-      await expect(
-        mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
-      ).rejects.toMatchObject({
-        status: 503,
-        message: 'Envoi déjà en cours',
+  it.each([true, false])(
+    'garde liste et fiche en brouillon jusqu’au résultat SMTP (accepté=%s)',
+    async (accepted) => {
+      const pool = new PrismaClient();
+      const first = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
+      const realPdf = new InvoicePdfService();
+      const generate = jest.spyOn(realPdf, 'generate');
+      const renderedText = jest.spyOn(PDFDocument.prototype, 'text');
+      const enteredTransport = gate();
+      const completeTransport = gate();
+      const recipients = ['enveloppe-tardive@example.test'];
+      sendMail.mockImplementationOnce(async () => {
+        enteredTransport.open();
+        await completeTransport.waiting;
+        if (!accepted) throw smtpRejection();
+        return { accepted: recipients };
       });
-      expect(await invoices.findById(invoiceId)).toEqual(pending);
-      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(1);
-      beforeAcceptance = Date.now();
-    } finally {
-      accept.open();
+
+      const slowSend = first.sendInvoice(invoiceId, firstEmail, realPdf, issuer, mail);
+      const completion = accepted
+        ? expect(slowSend).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' })
+        : expect(slowSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
+      const listed = async () => (await invoices.list({})).items.find(({ id }) => id === invoiceId);
+      let reference: string | null | undefined;
+      let beforeResult = 0;
       try {
-        await expect(slowSend).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-      } finally {
+        await Promise.race([
+          enteredTransport.waiting,
+          completion.then(() => {
+            throw new Error('Transport non atteint');
+          }),
+        ]);
         await pool.$disconnect();
+        const pending = await invoices.findById(invoiceId);
+        reference = generate.mock.lastCall?.[0].reference;
+        expect(reference).toMatch(/^FAC-\d{4}-\d+$/);
+        expect(renderedText).toHaveBeenCalledWith(`FACTURE ${reference}`);
+        expect(sendMail).toHaveBeenCalledWith(
+          expect.objectContaining({
+            attachments: expect.arrayContaining([
+              expect.objectContaining({
+                filename: `facture-${reference}.pdf`,
+                content: await generate.mock.results[0].value,
+              }),
+            ]),
+          }),
+        );
+        expect(pending).toMatchObject({ status: 'BROUILLON', reference: null, emailTrace: null });
+        expect(await listed()).toMatchObject({ status: 'BROUILLON', reference: null });
+        await expect(invoices.remove(invoiceId)).rejects.toMatchObject({ status: 409 });
+        await expect(
+          invoices.update(invoiceId, { notes: 'Modification concurrente' }),
+        ).rejects.toMatchObject({
+          status: 409,
+        });
+        await expect(
+          mailing.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail),
+        ).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
+        expect(await invoices.findById(invoiceId)).toEqual(pending);
+        expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toMatchObject(
+          {
+            reference,
+            acceptedAttemptOrder: null,
+          },
+        );
+        beforeResult = Date.now();
+      } finally {
+        completeTransport.open();
+        try {
+          await completion;
+        } finally {
+          renderedText.mockRestore();
+          await pool.$disconnect();
+        }
       }
-    }
-    expect(sendMail).toHaveBeenCalledTimes(1);
-    const detail = await invoices.findById(invoiceId);
-    expect(detail).toMatchObject({
-      status: 'ENVOYEE',
-      reference,
-      dueDate: dueDate.toISOString(),
-      emailTrace: {
-        attemptedAt: expect.any(String),
-        subject: firstEmail.subject,
-        recipients,
-        outcome: 'SUCCEEDED',
-        errorMessage: null,
-        lastSuccessAt: detail.emailTrace?.attemptedAt,
-      },
-    });
-    expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeGreaterThanOrEqual(beforeAcceptance);
-    expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeLessThanOrEqual(Date.now());
-    expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
-  });
+
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      const detail = await invoices.findById(invoiceId);
+      const expectedState = {
+        status: accepted ? 'ENVOYEE' : 'BROUILLON',
+        reference: accepted ? reference : null,
+      };
+      expect(await listed()).toMatchObject(expectedState);
+      expect(detail).toMatchObject({
+        ...expectedState,
+        dueDate: dueDate.toISOString(),
+        emailTrace: {
+          attemptedAt: expect.any(String),
+          subject: firstEmail.subject,
+          recipients: accepted ? recipients : [firstEmail.to],
+          outcome: accepted ? 'SUCCEEDED' : 'FAILED',
+          errorMessage: accepted ? null : INVOICE_EMAIL_ERROR,
+          lastSuccessAt: accepted ? detail.emailTrace?.attemptedAt : null,
+        },
+      });
+      expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeGreaterThanOrEqual(beforeResult);
+      expect(Date.parse(detail.emailTrace!.attemptedAt)).toBeLessThanOrEqual(Date.now());
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+    },
+  );
 
   it.each([
     { delayedSuccess: false, newerSuccess: true, newerTime: '2030-01-10T15:00:00.123Z' },
@@ -471,12 +998,15 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   ])(
     'garde la facture réservée pendant l’écriture de la trace (succès retardé=$delayedSuccess, succès suivant=$newerSuccess)',
     async ({ delayedSuccess, newerSuccess, newerTime }) => {
-      await numbering.finalizeToEnvoyee(invoiceId);
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: { status: 'ENVOYEE', reference: 'FAC-TEST-TRACE' },
+      });
       const recipients = ['enveloppe-b@example.test', 'copie-b@example.test'];
-      if (delayedSuccess) sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to] } });
-      else sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
-      if (newerSuccess) sendMail.mockResolvedValueOnce({ envelope: { to: recipients } });
-      else sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+      if (delayedSuccess) sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
+      else sendMail.mockRejectedValueOnce(smtpRejection());
+      if (newerSuccess) sendMail.mockResolvedValueOnce({ accepted: recipients });
+      else sendMail.mockRejectedValueOnce(smtpRejection());
 
       const firstWriteStarted = gate();
       const resumeFirstWrite = gate();
@@ -502,7 +1032,13 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         now: new Date(delayedTime),
         doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
       });
-      const delayedSend = delayedMailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail);
+      const delayedSend = delayedMailing.sendInvoice(
+        invoiceId,
+        { ...firstEmail, resend: true },
+        pdf,
+        issuer,
+        mail,
+      );
       const delayedResult = delayedSuccess
         ? expect(delayedSend).resolves.toMatchObject({ sent: true })
         : expect(delayedSend).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });

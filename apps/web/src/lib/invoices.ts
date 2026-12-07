@@ -5,7 +5,7 @@ import type {
   InvoiceStats,
   InvoiceStatus,
   Paginated,
-  PaymentMethod,
+  RecordInvoicePaymentRequest,
   SendInvoiceRequest,
   SendInvoiceResponse,
   UpdateInvoiceRequest,
@@ -67,24 +67,18 @@ export function updateInvoice(id: string, data: UpdateInvoiceRequest): Promise<I
   return apiFetch<Invoice>(`/invoices/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 }
 
-/**
- * Change le statut d'une facture. Pour PAYEE, fournir paidAt + paymentMethod
- * (la facture est marquée payée avec date + mode).
- */
-export function updateInvoiceStatus(
+export function recordInvoicePayment(
   id: string,
-  status: InvoiceStatus,
-  paidAt?: string,
-  paymentMethod?: PaymentMethod,
+  payment: RecordInvoicePaymentRequest,
 ): Promise<Invoice> {
-  return apiFetch<Invoice>(`/invoices/${id}/status`, {
+  return apiFetch<Invoice>(`/invoices/${id}/payment`, {
     method: 'PATCH',
-    body: JSON.stringify({
-      status,
-      ...(paidAt ? { paidAt } : {}),
-      ...(paymentMethod ? { paymentMethod } : {}),
-    }),
+    body: JSON.stringify(payment),
   });
+}
+
+export function cancelInvoice(id: string): Promise<Invoice> {
+  return apiFetch<Invoice>(`/invoices/${id}/cancel`, { method: 'PATCH' });
 }
 
 /** Envoie la facture par courriel (PDF joint). Finalise un brouillon (FAC-AAAA + ENVOYEE). */
