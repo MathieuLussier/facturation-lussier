@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIResponse, type Page } from '@playwright/test';
-import type { Client, Invoice, Paginated, Project } from '@facturation/core';
+import type { AuthTokens, Client, Invoice, Paginated, Project } from '@facturation/core';
 import { login } from './helpers';
 
 const internalDetail = 'Détail interne fictif de la facture';
@@ -28,8 +28,8 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
 async function setupProject(page: Page) {
   const loginResponse = page.waitForResponse('**/api/auth/login');
   await login(page);
-  const { accessToken } = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const tokens: AuthTokens = await (await loginResponse).json();
+  const headers = { Authorization: `Bearer ${tokens.accessToken}` };
   const post = <T>(path: string, data: object) =>
     read<T>(page.request.post(`/api/${path}`, { headers, data }));
 
@@ -40,7 +40,16 @@ async function setupProject(page: Page) {
     companyId: client.id,
     name: 'Projet fictif',
   });
-  return { headers, post, client, project };
+  return { tokens, headers, post, client, project };
+}
+
+function invoicesLink(page: Page) {
+  return page.getByRole('navigation').first().getByRole('link', { name: 'Factures', exact: true });
+}
+
+async function openInvoice(page: Page, companyName: string): Promise<void> {
+  await invoicesLink(page).click();
+  await page.getByRole('cell', { name: companyName, exact: true }).click();
 }
 
 function pngFile(name: string) {
@@ -57,7 +66,7 @@ function pngFile(name: string) {
 test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la reprise', async ({
   page,
 }) => {
-  const { headers, post, client, project } = await setupProject(page);
+  const { tokens, headers, post, client, project } = await setupProject(page);
   const draft = await post<Invoice>('invoices', {
     clientId: client.id,
     projectId: project.id,
@@ -74,7 +83,8 @@ test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la re
   );
   expect(stored).toHaveLength(1);
 
-  await page.goto(invoicePath);
+  await openInvoice(page, client.companyName);
+  await expect(page).toHaveURL(invoicePath);
   const readHeading = page.getByRole('heading', { name: 'Brouillon', exact: true });
   const editHeading = page.getByRole('heading', { name: /Facture en cours de modification/ });
   const attachment = page.getByText(attachmentName, { exact: true });
@@ -146,14 +156,21 @@ test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la re
   expect(saved.lines[0]?.description).toBe('Ligne fictive à conserver');
   expect(saved.attachments).toEqual(stored);
 
-  await page.goto(`${invoicePath}/edit`);
+  // Le lien direct recharge le document. Réutiliser le jeton valide obtenu au login
+  // pour isoler ce chargement de la limite de refresh partagée par le lot Chromium.
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: tokens }), { times: 1 });
+  const legacyEditPath = `${invoicePath}/edit`;
+  const authenticatedSession = page.waitForResponse('**/api/auth/me');
+  await page.goto(legacyEditPath);
+  expect((await authenticatedSession).status()).toBe(200);
+  await expect(page).toHaveURL(legacyEditPath);
   await expect(page.getByRole('heading', { name: 'Modifier la facture', exact: true })).toBeVisible();
   await expect(notes).toHaveValue(saved.notes ?? '');
 });
 
 test('crée un brouillon puis vérifie les actions d’une facture non modifiable', async ({ page }) => {
   const { client, project } = await setupProject(page);
-  await page.getByRole('navigation').first().getByRole('link', { name: 'Factures', exact: true }).click();
+  await invoicesLink(page).click();
   await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
   await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
   await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
@@ -172,8 +189,9 @@ test('crée un brouillon puis vérifie les actions d’une facture non modifiabl
   await expect(page.getByRole('cell', { name: 'Prestation fictive', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
 
-  await page.route(`**/api${invoicePath}`, (route) =>
-    route.fulfill({
+  await page.route(`**/api${invoicePath}`, (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({
       json: {
         ...draft,
         reference: 'FAC-FICTIVE-59',
@@ -183,10 +201,10 @@ test('crée un brouillon puis vérifie les actions d’une facture non modifiabl
         editable: false,
         deletable: false,
       },
-    }),
-  );
+    });
+  });
 
-  await page.goto(invoicePath);
+  await openInvoice(page, client.companyName);
   await expect(page.getByRole('heading', { name: 'FAC-FICTIVE-59', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Action', exact: true }).click();
@@ -200,11 +218,8 @@ test('invite à vérifier le brouillon et ses pièces après la perte d’une r�
   page,
 }) => {
   const { headers, client, project } = await setupProject(page);
-  const invoicesLink = page
-    .getByRole('navigation')
-    .first()
-    .getByRole('link', { name: 'Factures', exact: true });
-  await invoicesLink.click();
+  const invoices = invoicesLink(page);
+  await invoices.click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();
   await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
   await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
@@ -293,7 +308,7 @@ test('invite à vérifier le brouillon et ses pièces après la perte d’une r�
   await expect(newAttachment).toBeHidden();
   await expect(draftHeading).toBeVisible();
 
-  await invoicesLink.click();
+  await invoices.click();
   await persistedDraft.click();
   await expect(draftHeading).toBeVisible();
   await expect(existing).toHaveCount(1);
