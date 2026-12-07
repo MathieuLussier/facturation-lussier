@@ -72,25 +72,121 @@ describe('Actions de facture (PostgreSQL)', () => {
     });
   }
 
-  function cancelInvoice(id: string) {
+  function action(id: string, name: string) {
     return request(app.getHttpServer())
-      .patch(`/invoices/${id}/status`)
-      .set('Authorization', authorization)
-      .send({ status: 'ANNULEE' });
+      .patch(`/invoices/${id}/${name}`)
+      .set('Authorization', authorization);
   }
 
-  it('refuse l’annulation d’une facture payée et conserve ses données de paiement', async () => {
-    const paid = await createInvoice('PAYEE');
-    const response = await cancelInvoice(paid.id).expect(409);
-    expect(response.body.message).toContain('PAYEE → ANNULEE');
-    expect(await db.invoice.findUniqueOrThrow({ where: { id: paid.id } })).toEqual(paid);
+  const payment = { paidAt: '2026-02-03', paymentMethod: 'CHEQUE', amountCents: 11498 };
+
+  it('refuse l’ancienne route de statut et le statut dans la modification ordinaire', async () => {
+    const draft = await createInvoice('BROUILLON');
+    await action(draft.id, 'status').send({ status: 'ENVOYEE' }).expect(404);
+    await request(app.getHttpServer())
+      .patch(`/invoices/${draft.id}`)
+      .set('Authorization', authorization)
+      .send({ status: 'ENVOYEE' })
+      .expect(400);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: draft.id } })).toEqual(draft);
   });
 
-  it('autorise toujours l’annulation d’une facture envoyée', async () => {
+  it.each(['BROUILLON', 'PAYEE', 'ANNULEE'] as const)(
+    'refuse paiement et annulation sur une facture %s et préserve ses données',
+    async (status) => {
+      const invoice = await createInvoice(status);
+      await action(invoice.id, 'payment').send(payment).expect(409);
+      await action(invoice.id, 'cancel').expect(409);
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).toEqual(invoice);
+    },
+  );
+
+  it('exige une date, un mode et le total courant pour enregistrer le paiement', async () => {
     const sent = await createInvoice('ENVOYEE');
-    const response = await cancelInvoice(sent.id).expect(200);
-    expect(response.body).toMatchObject({ status: 'ANNULEE', reference: sent.reference });
+    await action(sent.id, 'payment')
+      .send({ ...payment, paidAt: '2026-02-30' })
+      .expect(400);
+    await action(sent.id, 'payment')
+      .send({ ...payment, paymentMethod: undefined })
+      .expect(400);
+    await action(sent.id, 'payment')
+      .send({ ...payment, amountCents: undefined })
+      .expect(400);
+    await action(sent.id, 'payment')
+      .send({ ...payment, amountCents: 11000 })
+      .expect(409);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
+
+    const response = await action(sent.id, 'payment').send(payment).expect(200);
+    expect(response.body).toMatchObject({
+      status: 'PAYEE',
+      reference: sent.reference,
+      totalCents: sent.totalCents,
+      paidAt: '2026-02-03T00:00:00.000Z',
+      paymentMethod: 'CHEQUE',
+    });
+    await action(sent.id, 'payment')
+      .send({ ...payment, paymentMethod: 'CARTE' })
+      .expect(409);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual({
+      ...sent,
+      status: 'PAYEE',
+      paidAt: new Date('2026-02-03'),
+      paymentMethod: 'CHEQUE',
+      updatedAt: expect.any(Date),
+    });
   });
+
+  it('annule une facture envoyée en préservant sa référence, ses dates et ses montants', async () => {
+    const sent = await createInvoice('ENVOYEE');
+    await request(app.getHttpServer()).patch(`/invoices/${sent.id}/cancel`).expect(401);
+    const response = await action(sent.id, 'cancel').expect(200);
+    expect(response.body).toMatchObject({ status: 'ANNULEE', reference: sent.reference });
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual({
+      ...sent,
+      status: 'ANNULEE',
+      updatedAt: expect.any(Date),
+    });
+  });
+
+  it('sérialise un paiement et une annulation concurrents', async () => {
+    const sent = await createInvoice('ENVOYEE');
+    const results = await Promise.all([
+      action(sent.id, 'payment').send(payment),
+      action(sent.id, 'cancel'),
+    ]);
+    expect(results.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toMatchObject({
+      status: results[0].status === 200 ? 'PAYEE' : 'ANNULEE',
+      paymentMethod: results[0].status === 200 ? 'CHEQUE' : null,
+      reference: sent.reference,
+    });
+  });
+
+  it('supprime le brouillon et refuse de supprimer une facture envoyée', async () => {
+    const draft = await createInvoice('BROUILLON');
+    const sent = await createInvoice('ENVOYEE');
+    const remove = (id: string) =>
+      request(app.getHttpServer()).delete(`/invoices/${id}`).set('Authorization', authorization);
+    await remove(draft.id).expect(204);
+    await remove(sent.id).expect(409);
+    expect(await db.invoice.findUnique({ where: { id: draft.id } })).toBeNull();
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
+  });
+
+  it.each(['PAYEE', 'ANNULEE'] as const)(
+    'refuse l’envoi d’une facture %s avant le transport',
+    async (status) => {
+      const invoice = await createInvoice(status);
+      await request(app.getHttpServer())
+        .post(`/invoices/${invoice.id}/send`)
+        .set('Authorization', authorization)
+        .send({ to: 'destinataire@example.test', subject: 'Facture fictive' })
+        .expect(409);
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).toEqual(invoice);
+    },
+  );
 
   it('refuse toujours le rappel d’un brouillon avant le transport', async () => {
     const draft = await createInvoice('BROUILLON');

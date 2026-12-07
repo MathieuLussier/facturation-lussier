@@ -5,30 +5,20 @@ import {
   Ban,
   BadgeCheck,
   Bell,
-  Check,
   Download,
-  FileEdit,
   Pencil,
   Send,
   Settings,
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import type { Invoice, InvoiceStatus } from '@facturation/core';
-import { invoiceStatusOptions, INVOICE_STATUS_LABEL } from '../../lib/invoice-status';
-
-const STATUS_ICON: Record<InvoiceStatus, LucideIcon> = {
-  BROUILLON: FileEdit,
-  ENVOYEE: Send,
-  PAYEE: BadgeCheck,
-  ANNULEE: Ban,
-};
+import type { Invoice } from '@facturation/core';
 
 interface InvoiceActionsMenuProps {
   invoice: Invoice;
   busy?: boolean;
-  onSetStatus: (status: InvoiceStatus) => void;
-  onRequestPayee: () => void;
+  onRecordPayment: () => void;
+  onCancelInvoice: () => void;
   onEdit: () => void;
   onSend: () => void;
   onRemind: () => void;
@@ -63,12 +53,12 @@ function MenuItem({
   );
 }
 
-/** Menu d'actions (engrenage) d'une facture : statut + actions. */
+/** Menu d'actions (engrenage) d'une facture. */
 export function InvoiceActionsMenu({
   invoice,
   busy,
-  onSetStatus,
-  onRequestPayee,
+  onRecordPayment,
+  onCancelInvoice,
   onEdit,
   onSend,
   onRemind,
@@ -100,13 +90,6 @@ export function InvoiceActionsMenu({
     fn();
   };
 
-  const onStatusClick = (status: InvoiceStatus) => (): void => {
-    setOpen(false);
-    if (status === invoice.status) return;
-    if (status === 'PAYEE') onRequestPayee();
-    else onSetStatus(status);
-  };
-
   const canSend = invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE';
 
   return (
@@ -131,31 +114,6 @@ export function InvoiceActionsMenu({
           role="menu"
           className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-border bg-surface p-1 shadow-lg"
         >
-          <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-muted">Statut</p>
-          {invoiceStatusOptions(invoice.status).map((s) => {
-            const StatusIcon = STATUS_ICON[s];
-            const isCurrent = s === invoice.status;
-            return (
-              <button
-                key={s}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isCurrent}
-                disabled={isCurrent}
-                onClick={onStatusClick(s)}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-surface-2 disabled:cursor-default ${
-                  isCurrent ? 'font-medium text-brand' : 'text-fg'
-                }`}
-              >
-                <StatusIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="flex-1 text-left">{INVOICE_STATUS_LABEL[s]}</span>
-                {isCurrent && <Check className="h-4 w-4" aria-hidden="true" />}
-              </button>
-            );
-          })}
-
-          <div className="my-1 h-px bg-border" />
-
           {invoice.editable && (
             <MenuItem onClick={run(onEdit)} icon={Pencil}>
               Modifier
@@ -167,9 +125,17 @@ export function InvoiceActionsMenu({
             </MenuItem>
           )}
           {invoice.status === 'ENVOYEE' && (
-            <MenuItem onClick={run(onRemind)} icon={Bell}>
-              Envoyer un rappel
-            </MenuItem>
+            <>
+              <MenuItem onClick={run(onRemind)} icon={Bell}>
+                Envoyer un rappel
+              </MenuItem>
+              <MenuItem onClick={run(onRecordPayment)} icon={BadgeCheck}>
+                Enregistrer un paiement
+              </MenuItem>
+              <MenuItem onClick={run(onCancelInvoice)} danger icon={Ban}>
+                Annuler la facture
+              </MenuItem>
+            </>
           )}
           <MenuItem onClick={run(onDownloadPdf)} icon={Download}>
             Télécharger le PDF

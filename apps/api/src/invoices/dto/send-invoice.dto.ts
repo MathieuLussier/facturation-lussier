@@ -1,7 +1,19 @@
-import { IsArray, IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 /** Envoi (ou rappel) d'une facture par courriel. Objet/message éditables côté UI. */
 export class SendInvoiceDto {
+  @IsOptional()
+  @IsBoolean()
+  resend?: boolean;
+
   @IsEmail({}, { message: "L'adresse courriel du destinataire est invalide" })
   @MaxLength(255)
   to!: string;

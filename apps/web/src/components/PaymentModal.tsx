@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Check } from 'lucide-react';
-import type { PaymentMethod } from '@facturation/core';
+import {
+  formatCents,
+  type PaymentMethod,
+  type RecordInvoicePaymentRequest,
+} from '@facturation/core';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 
 interface PaymentModalProps {
   open: boolean;
   onClose: () => void;
-  onConfirm: (paidAt: string, paymentMethod: PaymentMethod) => void;
+  totalCents: number;
+  onConfirm: (payment: RecordInvoicePaymentRequest) => void;
   busy?: boolean;
 }
 
@@ -20,7 +25,7 @@ function todayYmd(): string {
 }
 
 /** Modale de saisie du paiement (date + mode) lors du passage d'une facture à « Payée ». */
-export function PaymentModal({ open, onClose, onConfirm, busy }: PaymentModalProps) {
+export function PaymentModal({ open, onClose, totalCents, onConfirm, busy }: PaymentModalProps) {
   const [paidAt, setPaidAt] = useState(todayYmd());
   const [method, setMethod] = useState<PaymentMethod>('VIREMENT');
 
@@ -32,8 +37,17 @@ export function PaymentModal({ open, onClose, onConfirm, busy }: PaymentModalPro
   }, [open]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Marquer comme payée">
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      title="Enregistrer un paiement"
+    >
       <div className="space-y-4">
+        <p className="text-sm text-fg">
+          Montant à régler en totalité <strong>{formatCents(totalCents)}</strong>
+        </p>
         <div className="flex flex-col gap-1">
           <label htmlFor="pay-date" className="text-sm font-medium text-fg">
             Date du paiement
@@ -69,9 +83,13 @@ export function PaymentModal({ open, onClose, onConfirm, busy }: PaymentModalPro
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             Annuler
           </Button>
-          <Button variant="primary" onClick={() => onConfirm(paidAt, method)} disabled={busy || !paidAt}>
+          <Button
+            variant="primary"
+            onClick={() => onConfirm({ paidAt, paymentMethod: method, amountCents: totalCents })}
+            disabled={busy || !paidAt}
+          >
             <Check className="h-4 w-4" aria-hidden="true" />
-            Confirmer le paiement
+            Confirmer le paiement intégral
           </Button>
         </div>
       </div>

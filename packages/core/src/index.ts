@@ -63,7 +63,7 @@ export type {
   CreateInvoiceLineInput,
   CreateInvoiceRequest,
   UpdateInvoiceRequest,
-  UpdateInvoiceStatusRequest,
+  RecordInvoicePaymentRequest,
   SendInvoiceRequest,
   SendInvoiceResponse,
 } from './invoice';

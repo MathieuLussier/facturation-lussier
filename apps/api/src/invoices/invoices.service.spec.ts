@@ -97,13 +97,10 @@ function makePrisma() {
   const project = { findUnique: jest.fn() };
   const contact = { findUnique: jest.fn() };
   const executeRaw = jest.fn().mockResolvedValue(1);
-  // queryRaw sert 2 requêtes dans finalizeToEnvoyee : le verrou (SELECT ... FOR
-  // UPDATE) renvoie {status,reference}, l'incrément renvoie {lastNumber}. Défaut :
-  // facture BROUILLON non numérotée (chemin nominal). Réserve aussi le rang SMTP.
   const queryRaw = jest.fn((strings: unknown): Promise<Array<Record<string, unknown>>> => {
     const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
     if (text.includes('FOR UPDATE')) {
-      return Promise.resolve([{ status: 'BROUILLON', reference: null }]);
+      return Promise.resolve([{ status: 'BROUILLON', totalCents: 11498 }]);
     }
     if (text.includes('nextval')) {
       return Promise.resolve([{ attemptOrder: 1n }]);
@@ -117,6 +114,7 @@ function makePrisma() {
     invoiceAttachment,
     invoiceEmailReservation: {
       createMany: reserveEmail,
+      findUnique: jest.fn().mockResolvedValue(null),
       delete: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -159,7 +157,7 @@ describe('InvoicesService', () => {
       .mockResolvedValueOnce({ _sum: { totalCents: 16498 } });
     invoice.findMany.mockResolvedValue([makeInvoiceRow()]);
 
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).stats();
+    const res = await new InvoicesService(prisma).stats();
 
     expect(res.paidCents).toBe(11498);
     expect(res.outstandingCents).toBe(5000);
@@ -177,7 +175,7 @@ describe('InvoicesService', () => {
     client.findUnique.mockResolvedValue(makeClientRow());
     invoice.create.mockResolvedValue(makeInvoiceRow());
 
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).create(
+    const res = await new InvoicesService(prisma).create(
       { clientId: 'cl1', lines: [{ description: 'Service', quantity: 1, unitPriceCents: 10000 }] },
       'u1',
     );
@@ -197,7 +195,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice, client } = makePrisma();
     client.findUnique.mockResolvedValue(null);
     await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).create(
+      new InvoicesService(prisma).create(
         { clientId: 'x', lines: [{ description: 'a', quantity: 1, unitPriceCents: 1 }] },
         'u1',
       ),
@@ -208,17 +206,15 @@ describe('InvoicesService', () => {
   it('findById lève NotFound si absente', async () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(null);
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).findById('x'),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(new InvoicesService(prisma).findById('x')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('findById mappe la facture (dates ISO, lignes, client)', async () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow());
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).findById(
-      'inv1',
-    );
+    const res = await new InvoicesService(prisma).findById('inv1');
     expect(res.issueDate).toBe('2026-02-01T00:00:00.000Z');
     expect(res.lines[0].description).toBe('Service');
     expect(res.client?.companyName).toBe('Acme');
@@ -228,37 +224,25 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findMany.mockResolvedValue([makeInvoiceRow()]);
     invoice.count.mockResolvedValue(1);
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({});
+    const res = await new InvoicesService(prisma).list({});
     expect(res.total).toBe(1);
     expect(res.items[0].number).toBe(1);
-  });
-
-  it('updateStatus met à jour après vérification d’existence', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
-    invoice.update.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-      'inv1',
-      'ENVOYEE',
-    );
-    expect(invoice.update).toHaveBeenCalled();
-    expect(res.status).toBe('ENVOYEE');
   });
 
   it('remove supprime quand la facture est BROUILLON', async () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON' }));
     invoice.delete.mockResolvedValue(makeInvoiceRow());
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).remove('inv1');
+    await new InvoicesService(prisma).remove('inv1');
     expect(invoice.delete).toHaveBeenCalledWith({ where: { id: 'inv1' } });
   });
 
   it("remove lève ConflictException si la facture n'est pas BROUILLON", async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).remove('inv1'),
-    ).rejects.toBeInstanceOf(ConflictException);
+    const { prisma, invoice, queryRaw } = makePrisma();
+    queryRaw.mockResolvedValueOnce([{ status: 'ENVOYEE' }]);
+    await expect(new InvoicesService(prisma).remove('inv1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
     expect(invoice.delete).not.toHaveBeenCalled();
   });
 
@@ -267,9 +251,7 @@ describe('InvoicesService', () => {
     const archived = makeInvoiceRow({ archivedAt: new Date('2026-03-01T00:00:00.000Z') });
     invoice.findUnique.mockResolvedValue(makeInvoiceRow());
     invoice.update.mockResolvedValue(archived);
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).archive(
-      'inv1',
-    );
+    const res = await new InvoicesService(prisma).archive('inv1');
     const call = invoice.update.mock.calls[0][0];
     expect(call.data.archivedAt).toBeInstanceOf(Date);
     expect(res.archivedAt).toBe('2026-03-01T00:00:00.000Z');
@@ -279,9 +261,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ archivedAt: new Date() }));
     invoice.update.mockResolvedValue(makeInvoiceRow({ archivedAt: null }));
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).unarchive(
-      'inv1',
-    );
+    const res = await new InvoicesService(prisma).unarchive('inv1');
     const call = invoice.update.mock.calls[0][0];
     expect(call.data.archivedAt).toBeNull();
     expect(res.archivedAt).toBeNull();
@@ -291,7 +271,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findMany.mockResolvedValue([makeInvoiceRow()]);
     invoice.count.mockResolvedValue(1);
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({});
+    await new InvoicesService(prisma).list({});
     const [findManyCall, countCall] = invoice.findMany.mock.calls[0][0]
       ? [invoice.findMany.mock.calls[0][0], invoice.count.mock.calls[0][0]]
       : [null, null];
@@ -303,7 +283,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findMany.mockResolvedValue([makeInvoiceRow()]);
     invoice.count.mockResolvedValue(1);
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({
+    await new InvoicesService(prisma).list({
       archivedOnly: true,
     });
     const findManyArg = invoice.findMany.mock.calls[0][0];
@@ -314,7 +294,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findMany.mockResolvedValue([]);
     invoice.count.mockResolvedValue(0);
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({
+    await new InvoicesService(prisma).list({
       status: 'ENVOYEE',
     });
     expect(invoice.findMany.mock.calls[0][0]?.where).toMatchObject({ status: 'ENVOYEE' });
@@ -333,7 +313,7 @@ describe('InvoicesService', () => {
         const { prisma, invoice } = makePrisma();
         invoice.findMany.mockResolvedValue([]);
         invoice.count.mockResolvedValue(0);
-        await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).list({
+        await new InvoicesService(prisma).list({
           overdue: true,
         });
         const where = {
@@ -353,16 +333,11 @@ describe('InvoicesService', () => {
   it('toInvoice: deletable est vrai pour BROUILLON, faux sinon', async () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON' }));
-    const brouillon = await new InvoicesService(
-      prisma,
-      new InvoiceNumberingService(prisma),
-    ).findById('inv1');
+    const brouillon = await new InvoicesService(prisma).findById('inv1');
     expect(brouillon.deletable).toBe(true);
 
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    const envoyee = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).findById(
-      'inv1',
-    );
+    const envoyee = await new InvoicesService(prisma).findById('inv1');
     expect(envoyee.deletable).toBe(false);
   });
 
@@ -380,7 +355,7 @@ describe('InvoicesService', () => {
       .mockResolvedValueOnce({ _sum: { totalCents: 0 } });
     invoice.findMany.mockResolvedValue([]);
 
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).stats();
+    await new InvoicesService(prisma).stats();
 
     const recentArg = invoice.findMany.mock.calls[0][0];
     expect(recentArg.where).toEqual({ archivedAt: null });
@@ -398,7 +373,7 @@ describe('InvoicesService', () => {
       makeInvoiceRow({ status: 'PAYEE', reference: 'FAC-2026-0001' }),
     );
     await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+      new InvoicesService(prisma).update('inv1', {
         lines: [{ description: 'a', quantity: 1, unitPriceCents: 1 }],
       }),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -411,7 +386,7 @@ describe('InvoicesService', () => {
       makeInvoiceRow({ status: 'ANNULEE', reference: 'FAC-2026-0002' }),
     );
     await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+      new InvoicesService(prisma).update('inv1', {
         lines: [{ description: 'a', quantity: 1, unitPriceCents: 1 }],
       }),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -423,7 +398,7 @@ describe('InvoicesService', () => {
     client.findUnique.mockResolvedValue(makeClientRow());
     invoice.update.mockResolvedValue(makeInvoiceRow({ subtotalCents: 20000 }));
 
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+    await new InvoicesService(prisma).update('inv1', {
       lines: [{ description: 'Service', quantity: 2, unitPriceCents: 10000 }],
     });
 
@@ -444,10 +419,7 @@ describe('InvoicesService', () => {
     invoice.updateMany.mockResolvedValue({ count: 1 });
     invoice.findUniqueOrThrow.mockResolvedValue({ ...original, notes: 'Note mise à jour' });
 
-    const updated = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update(
-      'inv1',
-      { notes: 'Note mise à jour' },
-    );
+    const updated = await new InvoicesService(prisma).update('inv1', { notes: 'Note mise à jour' });
 
     expect(invoice.updateMany).toHaveBeenCalledWith({
       where: {
@@ -472,7 +444,7 @@ describe('InvoicesService', () => {
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ projectId: example.currentProject }));
 
     await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+      new InvoicesService(prisma).update('inv1', {
         projectId: example.requestedProject,
         notes: 'Note mise à jour',
       }),
@@ -488,7 +460,7 @@ describe('InvoicesService', () => {
     invoice.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update('inv1', {
+      new InvoicesService(prisma).update('inv1', {
         notes: 'Note mise à jour',
       }),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -497,7 +469,7 @@ describe('InvoicesService', () => {
   });
 
   it('update est autorisé pour une facture ENVOYEE', async () => {
-    const { prisma, invoice, client } = makePrisma();
+    const { prisma, invoice, client, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(
       makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0003' }),
     );
@@ -505,184 +477,14 @@ describe('InvoicesService', () => {
     invoice.update.mockResolvedValue(
       makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0003' }),
     );
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).update(
-      'inv1',
-      {
-        lines: [{ description: 'a', quantity: 1, unitPriceCents: 5000 }],
-      },
-    );
+    queryRaw.mockResolvedValueOnce([{ status: 'ENVOYEE', totalCents: 11498 }]);
+    const res = await new InvoicesService(prisma).update('inv1', {
+      lines: [{ description: 'a', quantity: 1, unitPriceCents: 5000 }],
+    });
     expect(res.status).toBe('ENVOYEE');
   });
 
   // --- Paiement (« marquer payée ») --------------------------------------
-
-  it('updateStatus PAYEE exige un mode de paiement', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-        'inv1',
-        'PAYEE',
-      ),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(invoice.update).not.toHaveBeenCalled();
-  });
-
-  it('updateStatus PAYEE enregistre paidAt + mode', async () => {
-    const { prisma, invoice, queryRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    queryRaw.mockResolvedValueOnce([{ status: 'ENVOYEE', reference: 'FAC-2026-0001' }]);
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'PAYEE',
-        reference: 'FAC-2026-0001',
-        paidAt: new Date('2026-03-01T00:00:00.000Z'),
-        paymentMethod: 'CHEQUE',
-      }),
-    );
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-      'inv1',
-      'PAYEE',
-      '2026-03-01',
-      'CHEQUE',
-    );
-    const arg = invoice.update.mock.calls[0][0];
-    expect(arg.data.paymentMethod).toBe('CHEQUE');
-    expect(arg.data.paidAt).toBeInstanceOf(Date);
-    expect(res.paymentMethod).toBe('CHEQUE');
-  });
-
-  it('updateStatus efface paidAt + mode quand on quitte PAYEE', async () => {
-    const { prisma, invoice, queryRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'PAYEE',
-        reference: 'FAC-2026-0001',
-        paidAt: new Date(),
-        paymentMethod: 'CHEQUE',
-      }),
-    );
-    queryRaw.mockResolvedValueOnce([{ status: 'PAYEE', reference: 'FAC-2026-0001' }]);
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-      'inv1',
-      'ENVOYEE',
-    );
-    const arg = invoice.update.mock.calls[0][0];
-    expect(arg.data.paidAt).toBeNull();
-    expect(arg.data.paymentMethod).toBeNull();
-  });
-
-  // --- Numérotation sans trou --------------------------------------------
-
-  it('updateStatus BROUILLON→ENVOYEE assigne une référence FAC-AAAA-NNNN', async () => {
-    const { prisma, invoice, queryRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON', reference: null }));
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'ENVOYEE',
-        reference: 'FAC-2026-0001',
-        sequenceYear: 2026,
-        sequenceNo: 1,
-      }),
-    );
-    const res = await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-      'inv1',
-      'ENVOYEE',
-    );
-    expect(queryRaw).toHaveBeenCalled();
-    const arg = invoice.update.mock.calls[0][0];
-    expect(arg.data.reference).toMatch(/^FAC-\d{4}-0001$/);
-    expect(arg.data.status).toBe('ENVOYEE');
-    expect(res.reference).toBe('FAC-2026-0001');
-  });
-
-  it('updateStatus ENVOYEE→PAYEE ne réassigne pas de référence', async () => {
-    const { prisma, invoice, queryRaw, executeRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    queryRaw.mockResolvedValueOnce([{ status: 'ENVOYEE', reference: 'FAC-2026-0001' }]);
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({ status: 'PAYEE', reference: 'FAC-2026-0001', paymentMethod: 'VIREMENT' }),
-    );
-    await new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-      'inv1',
-      'PAYEE',
-      undefined,
-      'VIREMENT',
-    );
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(executeRaw).not.toHaveBeenCalled();
-  });
-
-  it('updateStatus revalide la transition sous verrou si le statut a changé', async () => {
-    const { prisma, invoice, queryRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    queryRaw.mockResolvedValueOnce([{ status: 'ANNULEE', reference: 'FAC-2026-0001' }]);
-
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-        'inv1',
-        'PAYEE',
-        undefined,
-        'VIREMENT',
-      ),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(invoice.update).not.toHaveBeenCalled();
-  });
-
-  // --- Machine à états : transitions interdites --------------------------
-
-  it('updateStatus refuse BROUILLON→PAYEE (facture non numérotée)', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON', reference: null }));
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-        'inv1',
-        'PAYEE',
-        undefined,
-        'VIREMENT',
-      ),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(invoice.update).not.toHaveBeenCalled();
-  });
-
-  it('updateStatus refuse PAYEE→BROUILLON (réouverture d’une facture émise)', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'PAYEE', reference: 'FAC-2026-0001', paymentMethod: 'CHEQUE' }),
-    );
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-        'inv1',
-        'BROUILLON',
-      ),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(invoice.update).not.toHaveBeenCalled();
-  });
-
-  it('updateStatus refuse toute transition depuis ANNULEE (terminal)', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({ status: 'ANNULEE', reference: 'FAC-2026-0002' }),
-    );
-    await expect(
-      new InvoicesService(prisma, new InvoiceNumberingService(prisma)).updateStatus(
-        'inv1',
-        'ENVOYEE',
-      ),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(invoice.update).not.toHaveBeenCalled();
-  });
 
   // --- Envoi par courriel ------------------------------------------------
 
@@ -713,7 +515,7 @@ describe('InvoicesService', () => {
     const { prisma, invoice } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow());
     const numbering = new InvoiceNumberingService(prisma);
-    const finalize = jest.spyOn(numbering, 'finalizeToEnvoyee');
+    const reserveNumber = jest.spyOn(numbering, 'reserveNumber');
     const sendMail = jest.fn();
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const mail = new MailService(new ConfigService({ ...routing, SMTP_HOST: 'smtp.example.test' }));
@@ -726,7 +528,7 @@ describe('InvoicesService', () => {
         mail,
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
-    expect(finalize).not.toHaveBeenCalled();
+    expect(reserveNumber).not.toHaveBeenCalled();
     expect(invoice.findUnique).not.toHaveBeenCalled();
     expect(sendMail).not.toHaveBeenCalled();
   });
@@ -739,7 +541,7 @@ describe('InvoicesService', () => {
         makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
       );
       const testRecipient = 'capture@example.test';
-      const sendMail = jest.fn().mockResolvedValue({});
+      const sendMail = jest.fn().mockResolvedValue({ accepted: [testRecipient] });
       (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
       const mail = new MailService(
         new ConfigService({
@@ -753,7 +555,7 @@ describe('InvoicesService', () => {
       const mailing = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
       await mailing[method](
         'inv1',
-        { to: 'client@example.test', subject: 'Document' },
+        { to: 'client@example.test', subject: 'Document', resend: true },
         fakePdf(),
         fakeIssuer(),
         mail,
@@ -768,57 +570,6 @@ describe('InvoicesService', () => {
     },
   );
 
-  it('sendInvoice finalise un brouillon puis envoie le courriel', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON', reference: null }));
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-    );
-    const mail = fakeMail();
-    const res = await new InvoiceMailingService(
-      prisma,
-      new InvoiceNumberingService(prisma),
-    ).sendInvoice('inv1', { to: 'a@b.com', subject: 'Facture' }, fakePdf(), fakeIssuer(), mail);
-    expect(res).toEqual({ sent: true, newStatus: 'ENVOYEE' });
-    expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it('sendInvoice garde le succès SMTP et le numéro si la trace ne peut pas être écrite', async () => {
-    const { prisma, invoice, executeRaw } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'ENVOYEE',
-        reference: 'FAC-2026-0001',
-        sequenceYear: 2026,
-        sequenceNo: 1,
-      }),
-    );
-    executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
-      if (strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
-        throw new Error('erreur DB fictive');
-      }
-      return 1;
-    });
-    const mail = fakeMail();
-    const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
-
-    await expect(
-      service.sendInvoice(
-        'inv1',
-        { to: 'client@example.test', subject: 'Facture fictive' },
-        fakePdf(),
-        fakeIssuer(),
-        mail,
-      ),
-    ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
-    expect(mail.sendInvoiceEmail).toHaveBeenCalledTimes(1);
-    expect(invoice.update).toHaveBeenCalledTimes(1);
-    expect(prisma.client.invoiceEmailReservation.delete).not.toHaveBeenCalled();
-    expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
-    expect(executeRaw).toHaveBeenCalledTimes(2);
-  });
-
   it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
     const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
@@ -828,7 +579,7 @@ describe('InvoicesService', () => {
     await expect(
       service.sendInvoice(
         'inv1',
-        { to: 'client@example.test', subject: 'Facture fictive' },
+        { to: 'client@example.test', subject: 'Facture fictive', resend: true },
         fakePdf(),
         fakeIssuer(),
         fakeMail(),
@@ -894,76 +645,6 @@ describe('InvoicesService', () => {
         fakeMail(false),
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
-  });
-
-  it('finalizeToEnvoyee est idempotent si déjà numérotée (aucun 2e numéro)', async () => {
-    const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
-    // Le verrou (FOR UPDATE) voit une facture déjà numérotée.
-    queryRaw.mockImplementation((strings: unknown) => {
-      const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
-      if (text.includes('FOR UPDATE')) {
-        return Promise.resolve([{ status: 'ENVOYEE', reference: 'FAC-2026-0001' }]);
-      }
-      return Promise.resolve([{ lastNumber: 1 }]);
-    });
-    invoice.findUnique.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'ENVOYEE',
-        reference: 'FAC-2026-0001',
-        sequenceYear: 2026,
-        sequenceNo: 1,
-      }),
-    );
-    const res = await new InvoiceNumberingService(prisma).finalizeToEnvoyee('inv1');
-    expect(executeRaw).not.toHaveBeenCalled(); // pas d'insertion/incrément du compteur
-    expect(res.reference).toBe('FAC-2026-0001');
-  });
-
-  it('finalizeToEnvoyee refuse une facture dont le statut a changé (ex. ANNULEE concurrente)', async () => {
-    const { prisma, executeRaw, queryRaw } = makePrisma();
-    // Le verrou (FOR UPDATE) voit une facture ANNULEE, non numérotée.
-    queryRaw.mockImplementation((strings: unknown) => {
-      const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
-      if (text.includes('FOR UPDATE')) {
-        return Promise.resolve([{ status: 'ANNULEE', reference: null }]);
-      }
-      return Promise.resolve([{ lastNumber: 1 }]);
-    });
-    await expect(
-      new InvoiceNumberingService(prisma).finalizeToEnvoyee('inv1'),
-    ).rejects.toBeInstanceOf(ConflictException);
-    expect(executeRaw).not.toHaveBeenCalled(); // aucun numéro consommé
-  });
-
-  it('sendInvoice ré-ouvre le brouillon (compensation) si l’envoi échoue', async () => {
-    const { prisma, invoice } = makePrisma();
-    invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'BROUILLON', reference: null }));
-    invoice.update.mockResolvedValue(
-      makeInvoiceRow({
-        status: 'ENVOYEE',
-        reference: 'FAC-2026-0001',
-        sequenceYear: 2026,
-        sequenceNo: 1,
-      }),
-    );
-    const mail = {
-      resolveRecipient: (to: string) => to,
-      sendInvoiceEmail: jest.fn().mockRejectedValue(new ServiceUnavailableException('smtp down')),
-    } as unknown as MailService;
-
-    await expect(
-      new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma)).sendInvoice(
-        'inv1',
-        { to: 'a@b.com', subject: 'S' },
-        fakePdf(),
-        fakeIssuer(),
-        mail,
-      ),
-    ).rejects.toBeInstanceOf(ServiceUnavailableException);
-
-    // Le dernier update ré-ouvre la facture en BROUILLON (numéro effacé).
-    const calls = invoice.update.mock.calls;
-    expect(calls[calls.length - 1][0].data).toMatchObject({ status: 'BROUILLON', reference: null });
   });
 
   it('sendReminder rejette une facture non ENVOYEE', async () => {

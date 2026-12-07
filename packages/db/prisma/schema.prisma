@@ -189,10 +189,17 @@ enum InvoiceEmailOutcome {
 }
 
 model InvoiceEmailReservation {
-  invoiceId String   @id
-  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  token     String   @db.Uuid
-  createdAt DateTime @default(now())
+  invoiceId            String   @id
+  invoice              Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  token                String   @db.Uuid
+  createdAt            DateTime @default(now())
+  reference            String?
+  sequenceYear         Int?
+  sequenceNo           Int?
+  acceptedAttemptOrder BigInt?
+  acceptedAt           DateTime?
+  acceptedRecipients   String[] @default([])
+  acceptedSubject      String?
 
   @@map("invoice_email_reservations")
 }

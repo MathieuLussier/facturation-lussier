@@ -16,13 +16,13 @@ import {
   type InvoiceStats,
   type InvoiceStatus,
   type Paginated,
-  type PaymentMethod,
+  type RecordInvoicePaymentRequest,
   type UpdateInvoiceRequest,
 } from '@facturation/core';
+import type { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
-import { InvoiceNumberingService } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
@@ -68,29 +68,12 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 }
 
 /**
- * Transitions de statut autorisées (machine à états). Une facture ne peut jamais
- * revenir à BROUILLON une fois numérotée : cela rouvrirait l'édition des montants
- * sous une référence officielle déjà émise. ANNULEE est terminal. PAYEE→ENVOYEE
- * reste permis pour corriger un encaissement marqué par erreur.
+ * Le premier envoi relève d’InvoiceMailingService. L’encaissement et
+ * l’annulation agissent sur une facture dont l’envoi est déjà confirmé.
  */
-const ALLOWED_STATUS_TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
-  BROUILLON: ['ENVOYEE', 'ANNULEE'],
-  ENVOYEE: ['PAYEE', 'ANNULEE'],
-  PAYEE: ['ENVOYEE'],
-  ANNULEE: [],
-};
-
-/** Vrai si passer de `from` à `to` est permis (l'idempotence from===to est tolérée). */
-function isAllowedStatusTransition(from: InvoiceStatus, to: InvoiceStatus): boolean {
-  return from === to || ALLOWED_STATUS_TRANSITIONS[from].includes(to);
-}
-
 @Injectable()
 export class InvoicesService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly numbering: InvoiceNumberingService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   private listWhere(params: ListParams) {
     const where = {
@@ -288,74 +271,57 @@ export class InvoicesService {
     return toInvoice(row);
   }
 
-  /**
-   * Met à jour le statut d'une facture. Deux responsabilités :
-   *  - Numérotation : la 1re transition BROUILLON→ENVOYEE assigne la référence
-   *    officielle (déléguée à {@link InvoiceNumberingService}).
-   *  - Paiement : passer à PAYEE enregistre paidAt + mode (requis) ; quitter
-   *    PAYEE efface ces champs.
-   */
-  async updateStatus(
-    id: string,
-    status: InvoiceStatus,
-    paidAt?: string,
-    paymentMethod?: PaymentMethod,
-  ): Promise<Invoice> {
-    const current = await this.findById(id);
-
-    // Machine à états : rejeter toute transition illégale AVANT d'agir
-    // (empêche p. ex. de rouvrir en BROUILLON une facture numérotée, ou de
-    // marquer PAYEE un brouillon sans référence officielle).
-    if (!isAllowedStatusTransition(current.status, status)) {
-      throw new ConflictException(
-        `Transition de statut interdite : ${current.status} → ${status}.`,
-      );
+  private async lockForMutation(tx: Prisma.TransactionClient, id: string) {
+    const [current] = await tx.$queryRaw<Array<{ status: InvoiceStatus; totalCents: number }>>`
+      SELECT "status", "totalCents" FROM "invoices" WHERE "id" = ${id} FOR UPDATE
+    `;
+    if (!current) throw new NotFoundException('Facture introuvable');
+    // La clé étrangère de la réservation sérialise son insertion avec ce verrou.
+    if (
+      current.status === 'BROUILLON' &&
+      (await tx.invoiceEmailReservation.findUnique({ where: { invoiceId: id } }))
+    ) {
+      throw new ConflictException('Un envoi est déjà en cours pour cette facture.');
     }
+    return current;
+  }
 
-    // Champs de paiement selon la cible.
-    let paymentData: { paidAt: Date | null; paymentMethod: PaymentMethod | null };
-    if (status === 'PAYEE') {
-      if (!paymentMethod) {
-        throw new BadRequestException(
-          'La méthode de paiement est requise pour marquer une facture payée.',
-        );
-      }
-      paymentData = { paidAt: paidAt ? new Date(paidAt) : new Date(), paymentMethod };
-    } else {
-      paymentData = { paidAt: null, paymentMethod: null };
-    }
-
-    // Finalisation (assignation de la référence) à la 1re mise en « Envoyée ».
-    const needsNumber =
-      status === 'ENVOYEE' && current.status === 'BROUILLON' && current.reference === null;
-    if (needsNumber) {
-      return this.numbering.finalizeToEnvoyee(id);
-    }
+  async recordPayment(id: string, payment: RecordInvoicePaymentRequest): Promise<Invoice> {
+    const paidAt = new Date(payment.paidAt);
+    if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
 
     const row = await this.prisma.client.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<Array<{ status: InvoiceStatus; reference: string | null }>>`
-        SELECT "status", "reference" FROM "invoices" WHERE "id" = ${id} FOR UPDATE
-      `;
-      if (locked.length === 0) {
-        throw new NotFoundException('Facture introuvable');
+      const current = await this.lockForMutation(tx, id);
+      if (current.status !== 'ENVOYEE') {
+        throw new ConflictException('Seules les factures envoyées peuvent être encaissées.');
       }
-
-      const actual = locked[0];
-      if (!isAllowedStatusTransition(actual.status, status)) {
+      if (payment.amountCents !== current.totalCents) {
         throw new ConflictException(
-          `Transition de statut interdite : ${actual.status} → ${status}.`,
+          'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
         );
       }
-
-      if (status === 'ENVOYEE' && actual.status === 'BROUILLON' && actual.reference === null) {
-        throw new ConflictException(
-          'La finalisation doit attribuer une référence officielle avant de passer en envoyée.',
-        );
-      }
-
       return tx.invoice.update({
         where: { id },
-        data: { status, ...paymentData },
+        data: {
+          status: 'PAYEE',
+          paidAt,
+          paymentMethod: payment.paymentMethod,
+        },
+        include: INCLUDE_FULL,
+      });
+    });
+    return toInvoice(row);
+  }
+
+  async cancel(id: string): Promise<Invoice> {
+    const row = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockForMutation(tx, id);
+      if (current.status !== 'ENVOYEE') {
+        throw new ConflictException('Seules les factures envoyées peuvent être annulées.');
+      }
+      return tx.invoice.update({
+        where: { id },
+        data: { status: 'ANNULEE' },
         include: INCLUDE_FULL,
       });
     });
@@ -409,6 +375,10 @@ export class InvoicesService {
     const dueDate = data.dueDate ? new Date(data.dueDate) : null;
     if (lines === undefined) {
       const row = await db.$transaction(async (tx) => {
+        const locked = await this.lockForMutation(tx, id);
+        if (locked.status !== current.status) {
+          throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
+        }
         const { count } = await tx.invoice.updateMany({
           where: {
             id,
@@ -439,6 +409,10 @@ export class InvoicesService {
     const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
 
     const row = await db.$transaction(async (tx) => {
+      const locked = await this.lockForMutation(tx, id);
+      if (locked.status !== current.status) {
+        throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
+      }
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
         where: { id },
@@ -483,22 +457,21 @@ export class InvoicesService {
   }
 
   async remove(id: string): Promise<void> {
-    const invoice = await this.findById(id);
-    if (invoice.status !== 'BROUILLON') {
-      throw new ConflictException(
-        'Seules les factures en brouillon peuvent être supprimées. Archivez plutôt cette facture.',
-      );
-    }
-
-    // Récupérer les fichiers des pièces jointes AVANT la cascade DB : la
-    // suppression de la facture cascade les lignes invoice_attachments, mais pas
-    // les fichiers sur disque → il faut les effacer nous-mêmes (sinon fuite).
-    const attachments = await this.prisma.client.invoiceAttachment.findMany({
-      where: { invoiceId: id },
-      select: { storedName: true },
+    const attachments = await this.prisma.client.$transaction(async (tx) => {
+      const invoice = await this.lockForMutation(tx, id);
+      if (invoice.status !== 'BROUILLON') {
+        throw new ConflictException(
+          'Seules les factures en brouillon peuvent être supprimées. Archivez plutôt cette facture.',
+        );
+      }
+      // La cascade supprime les lignes, puis les fichiers sont retirés du disque.
+      const files = await tx.invoiceAttachment.findMany({
+        where: { invoiceId: id },
+        select: { storedName: true },
+      });
+      await tx.invoice.delete({ where: { id } });
+      return files;
     });
-
-    await this.prisma.client.invoice.delete({ where: { id } });
 
     for (const a of attachments) {
       try {

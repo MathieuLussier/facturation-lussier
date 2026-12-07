@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button } from '@facturation/ui';
-import { Archive, ArchiveRestore, Bell } from 'lucide-react';
-import { formatCents, quebecCivilDay, type Invoice, type InvoiceStatus } from '@facturation/core';
-import { StatusSelect } from '../../components/StatusSelect';
+import { Archive, ArchiveRestore, BadgeCheck, Ban, Bell } from 'lucide-react';
+import { formatCents, quebecCivilDay, type Invoice } from '@facturation/core';
+import { INVOICE_STATUS_LABEL, INVOICE_STATUS_TONE } from '../../lib/invoice-status';
 import {
   formatInvoiceRef,
   groupInvoices,
@@ -14,8 +14,8 @@ import {
 interface InvoiceTableProps {
   items: Invoice[];
   groupBy: InvoiceGroupBy;
-  onStatusChange: (id: string, status: InvoiceStatus) => void;
-  onPayeeRequest: (id: string) => void;
+  onRecordPayment: (inv: Invoice) => void;
+  onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
 }
@@ -23,8 +23,8 @@ interface InvoiceTableProps {
 export function InvoiceTable({
   items,
   groupBy,
-  onStatusChange,
-  onPayeeRequest,
+  onRecordPayment,
+  onCancelInvoice,
   onSendReminder,
   onToggleArchive,
 }: InvoiceTableProps) {
@@ -79,8 +79,8 @@ export function InvoiceTable({
                 onToggleCollapse={() => toggleCollapse(group.key)}
                 civilDay={civilDay}
                 browserDay={browserDay}
-                onStatusChange={onStatusChange}
-                onPayeeRequest={onPayeeRequest}
+                onRecordPayment={onRecordPayment}
+                onCancelInvoice={onCancelInvoice}
                 onSendReminder={onSendReminder}
                 onToggleArchive={onToggleArchive}
                 onRowClick={(id) => navigate(`/invoices/${id}`)}
@@ -114,8 +114,8 @@ interface GroupRowsProps {
   onToggleCollapse: () => void;
   civilDay: Date;
   browserDay: number;
-  onStatusChange: (id: string, status: InvoiceStatus) => void;
-  onPayeeRequest: (id: string) => void;
+  onRecordPayment: (inv: Invoice) => void;
+  onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
@@ -128,8 +128,8 @@ function GroupRows({
   onToggleCollapse,
   civilDay,
   browserDay,
-  onStatusChange,
-  onPayeeRequest,
+  onRecordPayment,
+  onCancelInvoice,
   onSendReminder,
   onToggleArchive,
   onRowClick,
@@ -163,8 +163,8 @@ function GroupRows({
             inv={inv}
             civilDay={civilDay}
             browserDay={browserDay}
-            onStatusChange={onStatusChange}
-            onPayeeRequest={onPayeeRequest}
+            onRecordPayment={onRecordPayment}
+            onCancelInvoice={onCancelInvoice}
             onSendReminder={onSendReminder}
             onToggleArchive={onToggleArchive}
             onRowClick={onRowClick}
@@ -182,8 +182,8 @@ interface InvoiceRowProps {
   inv: Invoice;
   civilDay: Date;
   browserDay: number;
-  onStatusChange: (id: string, status: InvoiceStatus) => void;
-  onPayeeRequest: (id: string) => void;
+  onRecordPayment: (inv: Invoice) => void;
+  onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
   onToggleArchive: (inv: Invoice) => void;
   onRowClick: (id: string) => void;
@@ -193,8 +193,8 @@ function InvoiceRow({
   inv,
   civilDay,
   browserDay,
-  onStatusChange,
-  onPayeeRequest,
+  onRecordPayment,
+  onCancelInvoice,
   onSendReminder,
   onToggleArchive,
   onRowClick,
@@ -243,11 +243,7 @@ function InvoiceRow({
 
       <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
         <div className="flex flex-col items-start gap-1">
-          <StatusSelect
-            value={inv.status}
-            onChange={(s) => onStatusChange(inv.id, s)}
-            onPayeeRequest={() => onPayeeRequest(inv.id)}
-          />
+          <Badge tone={INVOICE_STATUS_TONE[inv.status]}>{INVOICE_STATUS_LABEL[inv.status]}</Badge>
           {dueLabel.overdue && <Badge tone="danger">En retard</Badge>}
         </div>
       </td>
@@ -262,6 +258,18 @@ function InvoiceRow({
             )}
             {inv.archivedAt ? 'Désarchiver' : 'Archiver'}
           </Button>
+          {inv.status === 'ENVOYEE' && (
+            <>
+              <Button variant="secondary" size="sm" onClick={() => onRecordPayment(inv)}>
+                <BadgeCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Enregistrer un paiement
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => onCancelInvoice(inv)}>
+                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                Annuler la facture
+              </Button>
+            </>
+          )}
           {showReminder && (
             <Button variant="secondary" size="sm" onClick={() => onSendReminder(inv)}>
               <Bell className="h-3.5 w-3.5" aria-hidden="true" />

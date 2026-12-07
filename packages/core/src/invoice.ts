@@ -141,15 +141,17 @@ export interface UpdateInvoiceRequest {
   lines?: CreateInvoiceLineInput[];
 }
 
-export interface UpdateInvoiceStatusRequest {
-  status: InvoiceStatus;
-  /** Requis (avec paymentMethod) lorsque status === 'PAYEE'. */
-  paidAt?: string;
-  paymentMethod?: PaymentMethod;
+export interface RecordInvoicePaymentRequest {
+  paidAt: string;
+  paymentMethod: PaymentMethod;
+  /** Montant intégral confirmé par l’utilisateur, en cents. */
+  amountCents: number;
 }
 
 /** Envoi (ou rappel) d'une facture par courriel. */
 export interface SendInvoiceRequest {
+  /** Demande explicite de renvoi d’une facture déjà envoyée. */
+  resend?: boolean;
   to: string;
   subject: string;
   body?: string;

@@ -2,17 +2,19 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, buttonClasses } from '@facturation/ui';
 import { Layers, Plus } from 'lucide-react';
-import type { Invoice, InvoiceStatus, PaymentMethod } from '@facturation/core';
+import type { Invoice, InvoiceStatus, RecordInvoicePaymentRequest } from '@facturation/core';
 import {
   archiveInvoice,
   buildInvoicesQuery,
+  cancelInvoice,
   listInvoices,
   unarchiveInvoice,
-  updateInvoiceStatus,
+  recordInvoicePayment,
 } from '../lib/invoices';
 import { CsvExportButton } from '../components/CsvExportButton';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/Confirm';
 import { InvoiceTable } from './invoices/InvoiceTable';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
@@ -31,10 +33,12 @@ const FILTER_CHIPS: Array<{ id: FilterChip; label: string }> = [
 
 export function InvoicesPage() {
   const { notify } = useToast();
+  const confirm = useConfirm();
   const [showArchived, setShowArchived] = useState(false);
   const [activeFilter, setActiveFilter] = useState<FilterChip>('all');
   const [groupBy, setGroupBy] = useState<InvoiceGroupBy>('none');
-  const [pendingPayeeId, setPendingPayeeId] = useState<string | null>(null);
+  const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
+  const [paying, setPaying] = useState(false);
   const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
 
   const filters = {
@@ -54,25 +58,45 @@ export function InvoicesPage() {
     setActiveFilter(chip);
   };
 
-  const changeStatus = async (
-    id: string,
-    status: InvoiceStatus,
-    paidAt?: string,
-    paymentMethod?: PaymentMethod,
-  ): Promise<void> => {
+  const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
+    if (!paymentInvoice) return;
+    setPaying(true);
     try {
-      await updateInvoiceStatus(id, status, paidAt, paymentMethod);
-      reload();
-      notify('Statut mis à jour', 'success');
+      await recordInvoicePayment(paymentInvoice.id, payment);
+      notify('Paiement enregistré', 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Erreur lors de la mise à jour.', 'error');
+      notify(
+        err instanceof Error ? err.message : 'Erreur lors de l’enregistrement du paiement.',
+        'error',
+      );
+    } finally {
+      setPaymentInvoice(null);
+      setPaying(false);
+      reload();
     }
   };
 
-  const handlePaymentConfirm = (paidAt: string, paymentMethod: PaymentMethod): void => {
-    const id = pendingPayeeId;
-    setPendingPayeeId(null);
-    if (id) void changeStatus(id, 'PAYEE', paidAt, paymentMethod);
+  const handleCancel = async (invoice: Invoice): Promise<void> => {
+    if (
+      !(await confirm({
+        title: 'Annuler la facture',
+        message: 'Confirmez-vous l’annulation de cette facture ?',
+        confirmLabel: 'Confirmer l’annulation',
+        tone: 'danger',
+      }))
+    )
+      return;
+    try {
+      await cancelInvoice(invoice.id);
+      notify('Facture annulée', 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Erreur lors de l’annulation de la facture.',
+        'error',
+      );
+    } finally {
+      reload();
+    }
   };
 
   const toggleArchive = async (inv: Invoice): Promise<void> => {
@@ -222,19 +246,23 @@ export function InvoicesPage() {
           <InvoiceTable
             items={items}
             groupBy={groupBy}
-            onStatusChange={(id, status) => void changeStatus(id, status)}
-            onPayeeRequest={(id) => setPendingPayeeId(id)}
+            onRecordPayment={setPaymentInvoice}
+            onCancelInvoice={(invoice) => void handleCancel(invoice)}
             onSendReminder={(inv) => setReminderInvoice(inv)}
             onToggleArchive={(inv) => void toggleArchive(inv)}
           />
         )}
       </Card>
 
-      <PaymentModal
-        open={pendingPayeeId !== null}
-        onClose={() => setPendingPayeeId(null)}
-        onConfirm={handlePaymentConfirm}
-      />
+      {paymentInvoice && (
+        <PaymentModal
+          open
+          onClose={() => setPaymentInvoice(null)}
+          totalCents={paymentInvoice.totalCents}
+          onConfirm={(payment) => void handlePaymentConfirm(payment)}
+          busy={paying}
+        />
+      )}
       {reminderInvoice && (
         <SendInvoiceModal
           open
