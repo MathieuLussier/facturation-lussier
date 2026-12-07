@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
-import type { Client, Invoice, Project } from '@facturation/core';
+import type { Client, Invoice, Product, Project } from '@facturation/core';
 import { login } from './helpers';
 
 test.use({ channel: 'chromium' });
@@ -201,6 +201,76 @@ async function checkMixedDraft(page: Page, headers: Record<string, string>) {
   await expect(subtotal(page)).toHaveText('1 179,41 $');
 }
 
+async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
+  const postProduct = (name: string, unit: string, unitPriceCents: number) =>
+    read<Product>(
+      page.request.post('/api/products', { headers, data: { name, unit, unitPriceCents } }),
+    );
+  const nonHourlyProduct = await postProduct('Transport fictif à la tonne', 'tonne', 780);
+  const hourlyProduct = await postProduct('Transport fictif horaire', 'heure', 8800);
+  const clientName = await newDraft(page, headers);
+  await page.locator('#line-desc-0').fill(manualLine.description);
+  await page.locator('#line-qty-0').fill('12,5');
+  await page.locator('#line-price-0').fill('7,80');
+  const historical = page.getByRole('group', { name: 'Ligne 1', exact: true });
+  const hourly = await addHourlyLine(page, 1, '15:40', '30');
+  const created = await save(page);
+  expect(created.lines[0]).not.toHaveProperty('workPeriod');
+  const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
+  expect(created.lines[1]).toMatchObject({ workPeriod, amountCents: 108413 });
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+
+  const hourlyCatalog = hourly.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
+  const expectHourlyPeriod = async () => {
+    await expect(hourly.getByLabel('Début', { exact: true })).toHaveValue('07:00');
+    await expect(hourly.getByLabel('Fin', { exact: true })).toHaveValue('15:40');
+    await expect(hourly.getByLabel('Lunch (minutes)', { exact: true })).toHaveValue('30');
+    await expect(hourly.getByLabel('Durée facturable', { exact: true })).toHaveValue('8 h 10');
+    await expect(page.locator('#line-price-1')).toHaveValue('132.75');
+    await expect(hourly.getByText('1 084,13 $', { exact: true })).toBeVisible();
+  };
+  await expectHourlyPeriod();
+  await hourlyCatalog.selectOption(nonHourlyProduct.id);
+  await expect(hourly.getByLabel('Début', { exact: true })).toHaveCount(0);
+  await expect(page.locator('#line-qty-1')).toBeEditable();
+  await hourlyCatalog.selectOption(hourlyProduct.id);
+  await expectHourlyPeriod();
+
+  await historical
+    .getByRole('combobox', { name: 'Choisir un produit du catalogue' })
+    .selectOption(hourlyProduct.id);
+  await expect(historical.getByLabel('Début', { exact: true })).toHaveCount(0);
+  await expect(page.locator('#line-qty-0')).toHaveValue('12.5');
+  await expect(historical.getByText('97,50 $', { exact: true })).toBeVisible();
+
+  const restored = await save(page, created.id);
+  expect(restored.lines[0]).not.toHaveProperty('workPeriod');
+  expect(restored.lines[0]).toMatchObject({ quantity: 12.5, amountCents: 9750 });
+  expect(restored.lines[1]).toMatchObject({
+    workPeriod,
+    amountCents: 108413,
+    unitPriceCents: 13275,
+  });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(restored);
+  await expect(page.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expectHourlyPeriod();
+  await expect(historical.getByLabel('Début', { exact: true })).toHaveCount(0);
+
+  await hourlyCatalog.selectOption(nonHourlyProduct.id);
+  await page.locator('#line-qty-1').fill('3');
+  await expect(hourly.getByText('23,40 $', { exact: true })).toBeVisible();
+  const patch = page.waitForRequest(
+    (request) =>
+      request.url().endsWith(`/api/invoices/${created.id}`) && request.method() === 'PATCH',
+  );
+  const converted = await save(page, created.id);
+  expect((await patch).postDataJSON().lines[1]).not.toHaveProperty('workPeriod');
+  expect(converted.lines[1]).not.toHaveProperty('workPeriod');
+  expect(converted.lines[1]).toMatchObject({ quantity: 3, unitPriceCents: 780, amountCents: 2340 });
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(converted);
+}
+
 test('vérifie les montants horaires à la création, à la modification et à la réouverture', async ({
   page,
 }) => {
@@ -212,4 +282,6 @@ test('vérifie les montants horaires à la création, à la modification et à l
     checkSingleHourlyDraft(page, headers));
   await test.step('enregistrer un brouillon mixte et modifier uniquement le lunch', () =>
     checkMixedDraft(page, headers));
+  await test.step('retrouver la plage enregistrée après un aller-retour dans le catalogue', () =>
+    checkCatalogSwitch(page, headers));
 });

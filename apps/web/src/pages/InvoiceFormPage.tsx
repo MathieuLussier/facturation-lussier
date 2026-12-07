@@ -29,6 +29,7 @@ interface LineDraft {
   quantity: string;
   isHourly: boolean;
   isPersisted: boolean;
+  /** Plage conservée en mémoire pendant un changement de produit. */
   workPeriod: WorkPeriodDraft | null;
   unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
 }
@@ -217,7 +218,9 @@ function InvoiceForm({ id }: { id?: string }) {
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
   const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
-  const displayedLines = headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines;
+  const displayedLines = (headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines).map((line) =>
+    !line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line,
+  );
   const selectionLoading = !invoiceReady || (clientId && !clients) || (projectId && !projects);
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
@@ -305,9 +308,8 @@ function InvoiceForm({ id }: { id?: string }) {
           ? {
               ...line,
               isHourly,
-              workPeriod: isHourly
-                ? (line.workPeriod ?? (line.isPersisted ? null : EMPTY_WORK_PERIOD))
-                : null,
+              workPeriod:
+                line.workPeriod ?? (isHourly && !line.isPersisted ? EMPTY_WORK_PERIOD : null),
               description: product.description ? `${product.name} — ${product.description}` : product.name,
               unitPrice:
                 isHourly && (line.unitPrice?.source === 'manual' || line.unitPrice?.source === 'saved')
