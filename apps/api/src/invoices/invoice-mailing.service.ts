@@ -18,7 +18,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { IssuerService } from '../issuer/issuer.service';
 import {
   INVOICE_EMAIL_ERROR,
-  InvoiceEmailUnconfirmedException,
+  InvoiceEmailRejectedException,
   MailService,
 } from '../mail/mail.service';
 import { InvoicePdfService } from './invoice-pdf.service';
@@ -169,20 +169,31 @@ export class InvoiceMailingService {
       if (result.outcome === 'FAILED') throw result.error;
       return SENT;
     } catch (err) {
-      if (prepared?.allocated && result?.outcome !== 'SUCCEEDED') {
-        if (err instanceof InvoiceEmailUnconfirmedException) {
-          // Comme pour toute réponse résolue du transport, la référence peut avoir été transmise.
-          this.logger.warn(
-            `Acceptation SMTP non confirmée pour ${id} (${prepared.allocated.reference}).`,
-          );
-        } else {
-          keepReservation = true;
-          await this.numbering.releaseNumber(prepared.allocated);
-          keepReservation = false;
-        }
+      if (
+        prepared &&
+        result?.outcome === 'FAILED' &&
+        !(result.error instanceof InvoiceEmailRejectedException)
+      ) {
+        keepReservation = true;
+        this.logger.warn(
+          `Acceptation SMTP non confirmée pour ${id} (${prepared.reference.reference}).`,
+        );
+      } else if (prepared?.allocated && result?.outcome !== 'SUCCEEDED') {
+        keepReservation = true;
+        await this.numbering.releaseNumber(prepared.allocated);
+        keepReservation = false;
       }
       throw err;
     } finally {
+      const rejectedDraft =
+        prepared !== undefined &&
+        result?.outcome === 'FAILED' &&
+        result.error instanceof InvoiceEmailRejectedException;
+
+      // Après un refus prouvé, une panne de trace ou de rang ne doit pas
+      // retenir le brouillon. La suppression est bornée au jeton de cet envoi.
+      if (!keepReservation && (!result || rejectedDraft)) await this.releaseSend(id, token);
+
       if (result && attempt) {
         const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [to];
         await this.recordEmailTrace(
@@ -191,10 +202,8 @@ export class InvoiceMailingService {
           recipients,
           dto.subject,
           result.outcome,
-          keepReservation ? undefined : token,
+          keepReservation || rejectedDraft ? undefined : token,
         );
-      } else if (!result && !keepReservation) {
-        await this.releaseSend(id, token);
       }
     }
   }
