@@ -24,6 +24,8 @@ import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
+type LinePrice = { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' };
+
 interface LineDraft {
   description: string;
   quantity: string;
@@ -31,7 +33,9 @@ interface LineDraft {
   isPersisted: boolean;
   /** Plage conservée en mémoire pendant un changement de produit. */
   workPeriod: WorkPeriodDraft | null;
-  unitPrice: { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' } | null;
+  unitPrice: LinePrice | null;
+  /** Tarif horaire manuel ou enregistré conservé pendant le passage à un produit non horaire. */
+  hourlyPriceOverride?: LinePrice;
 }
 
 type WorkPeriodDraft = Omit<InvoiceWorkPeriod, 'lunchMinutes'> & { lunchMinutes: string };
@@ -303,21 +307,27 @@ function InvoiceForm({ id }: { id?: string }) {
         ? { value: hourlyUnitPrice, source: 'project' }
         : { value: centsToInput(product.unitPriceCents), source: 'catalog' };
     setLines((prev) =>
-      prev.map((line, i) =>
-        i === index
-          ? {
-              ...line,
-              isHourly,
-              workPeriod:
-                line.workPeriod ?? (isHourly && !line.isPersisted ? EMPTY_WORK_PERIOD : null),
-              description: product.description ? `${product.name} — ${product.description}` : product.name,
-              unitPrice:
-                isHourly && (line.unitPrice?.source === 'manual' || line.unitPrice?.source === 'saved')
-                  ? line.unitPrice
-                  : prefilledPrice,
-            }
-          : line,
-      ),
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const price = line.unitPrice;
+        const manualOrSavedPrice =
+          price?.source === 'manual' || price?.source === 'saved' ? price : undefined;
+        const hourlyPriceOverride =
+          line.isHourly && line.workPeriod ? manualOrSavedPrice : line.hourlyPriceOverride;
+        return {
+          ...line,
+          isHourly,
+          workPeriod:
+            line.workPeriod ?? (isHourly && !line.isPersisted ? EMPTY_WORK_PERIOD : null),
+          description: product.description
+            ? `${product.name} — ${product.description}`
+            : product.name,
+          unitPrice: isHourly
+            ? (hourlyPriceOverride ?? manualOrSavedPrice ?? prefilledPrice)
+            : prefilledPrice,
+          hourlyPriceOverride: isHourly ? undefined : hourlyPriceOverride,
+        };
+      }),
     );
   };
 

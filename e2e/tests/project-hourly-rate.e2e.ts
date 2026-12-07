@@ -336,20 +336,20 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
     await page.getByRole('button', { name: 'Modifier', exact: true }).click();
     await expect(project).toHaveValue(chantierA.id);
-    await expect(price(2)).toHaveValue('145.25');
+    await expect(price(0)).toHaveValue('105.25');
 
-    await catalog.nth(2).selectOption(forfait.id);
-    await expect(price(2)).toHaveValue('55.00');
-    await catalog.nth(2).selectOption(service.id);
-    await expect(price(2)).toHaveValue('156.50');
+    await catalog.nth(0).selectOption(forfait.id);
+    await expect(price(0)).toHaveValue('55.00');
+    await catalog.nth(0).selectOption(service.id);
+    await expect(price(0)).toHaveValue('156.50');
     await catalog.nth(1).selectOption(service.id);
     await catalog.nth(4).selectOption(forfait.id);
     await price(5).fill('0');
     await catalog.nth(5).selectOption(service.id);
 
     await project.selectOption(chantierB.id);
-    await expect(price(2)).toHaveValue('132.75');
-    await expect(price(0)).toHaveValue('105.25');
+    await expect(price(0)).toHaveValue('132.75');
+    await expect(price(2)).toHaveValue('145.25');
     await expect(price(1)).toHaveValue('98.50');
     await expect(price(3)).toHaveValue('145.25');
     await expect(price(4)).toHaveValue('55.00');
@@ -360,14 +360,15 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
     const historical = await get<Invoice>(invoicePath);
     const expectedPrices = [...savedPrices];
-    expectedPrices[2] = 13275;
+    expectedPrices[0] = 13275;
     expect(historical.projectId).toBe(chantierB.id);
     expect(historical.lines.map((line) => line.unitPriceCents)).toEqual(expectedPrices);
+    expect(historical.lines[0]).not.toHaveProperty('workPeriod');
     expect(historical.attachments).toEqual(before.attachments);
 
     await page.getByRole('button', { name: 'Modifier', exact: true }).click();
     await expect(project).toHaveValue(chantierB.id);
-    await expect(price(2)).toHaveValue('132.75');
+    await expect(price(0)).toHaveValue('132.75');
     await expect(price(1)).toHaveValue('98.50');
     await expect(price(4)).toHaveValue('55.00');
     await expect(price(5)).toHaveValue('0.00');
