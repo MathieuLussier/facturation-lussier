@@ -42,34 +42,23 @@ Chaque affectation doit pouvoir évoluer indépendamment : acceptée, en cours, 
 
 ## SC-004 — Regrouper deux camions sur une facture hebdomadaire
 
-Deux camions ont des bons signés et numérisés pour un même client et chantier pendant une même semaine. Une seule facture est proposée pour ce chantier, avec les dates et les heures par camion et les bons correspondants.
+Dans ce scénario cible V1, deux camions fictifs travaillent le lundi sur le même chantier; seul le camion A travaille le mardi. La responsable choisit manuellement le client puis le chantier, crée le brouillon, joint les bons signés un à un et saisit les interventions. Sur chaque ligne, elle saisit le numéro du bon et choisit le scan correspondant.
+
+Une seule facture regroupe les trois interventions de la semaine locale du lundi au dimanche, avec les heures et le bon de chaque camion et journée travaillée. Aucune intervention n'est créée pour le camion B le mardi. Vérifier que la date de remise ou de numérisation ne déplace pas une intervention dans une autre semaine et qu'une seconde préparation du même groupe ne crée aucun doublon. Voir [#26](https://github.com/MathieuLussier/facturation-lussier/issues/26) et [#39](https://github.com/MathieuLussier/facturation-lussier/issues/39).
 
 ## SC-005 — Séparer deux chantiers d'un même client
 
 Si un des camions travaille aussi sur un second chantier pendant la même semaine, le second chantier a sa propre facture. Aucun bon signé ne passe d'une facture à l'autre.
 
-## SC-006 — Appliquer une surcharge carburant hebdomadaire
+## SC-006 — Appliquer une surcharge carburant par chantier et journée
 
-**Étant donné** un tarif de base de 140,00 $/h, une surcharge de 6 % et 9,50 heures,
+Dans l'[exemple fictif du guide carburant](30-facturation/surcharge-carburant.md#calcul-par-camion-et-journée), la responsable saisit volontairement 18 % depuis le camion A. Le PDF cible montre le taux de 18 % sur chaque sous-ligne de cette journée, avec un montant de 202,50 $ pour A (1 125,00 $ × 18 %) et de 157,50 $ pour B (875,00 $ × 18 %), chacune sous le bon camion. La ligne de voyage en double de 75,00 $ du camion A reste distincte. Les 3 h en double sont comprises dans ses 9 h de service au taux normal, et la majoration de 75,00 $ est exclue de la base du carburant.
 
-**quand** la responsable saisit la surcharge sur la facture,
-
-**alors** :
-
-```text
-tarif effectif = 140,00 × 1,06 = 148,40 $/h
-montant avant taxes = 148,40 × 9,50 = 1 409,80 $
-```
-
-Le PDF doit rendre visibles le tarif de base, le pourcentage et le tarif effectif. Les taxes s'appliquent au montant de 1 409,80 $.
+En passant à 20 % depuis B, les deux sous-lignes existantes sont actualisées à 225,00 $ et 175,00 $, sans doublon. Vérifier qu'une autre journée, un autre chantier, une facture close et un camion absent ne sont pas touchés.
 
 ## SC-007 — Facturer sans surcharge
 
-**Étant donné** qu'aucune surcharge ne s'applique pour la semaine,
-
-**quand** la valeur est absente ou égale à zéro,
-
-**alors** le tarif effectif est égal au tarif de base et aucune mention de surcharge n'est affichée sur la facture.
+Pour un chantier et une journée donnés, vérifier le brouillon avant toute saisie, puis avec le champ laissé vide et avec 0 %. Dans les trois cas, la ligne de service reste au taux horaire normal effectif et le PDF cible n'affiche aucune sous-ligne carburant.
 
 ## SC-008 — Utiliser un profil de facturation propre au projet
 
@@ -106,15 +95,15 @@ Sélectionner une langue (français ou anglais) : le premier modèle disponible 
 
 **alors** l'application crée un brouillon que la responsable peut modifier, envoyer, reporter, ignorer ou remplacer par une note d'appel téléphonique.
 
-## SC-012 — Numériser un bon papier
+## SC-012 — Numériser des bons papier dans le brouillon
 
-**Étant donné** un bon papier rapporté au bureau,
+**Étant donné** un brouillon déjà créé pour un client et un chantier fictifs et deux bons papier signés,
 
-**quand** la responsable le numérise depuis l'application de bureau,
+**quand** la responsable numérise les bons un à un depuis ce brouillon dans l'application Windows,
 
-**alors** le fichier est rattaché au bon de travail et l'application peut proposer des valeurs extraites.
+**alors** elle obtient deux pièces jointes distinctes sur la facture. Elle saisit les interventions, indique le numéro de chaque bon et sélectionne elle-même le scan qui correspond au camion et à la journée de la ligne. Vérifier que les scans ne déclenchent ni reconnaissance automatique ni création de lignes.
 
-Les valeurs incertaines doivent être validées avant de marquer le bon comme vérifié.
+Pour l'essai navigateur, joindre séparément les deux fichiers fictifs déjà numérisés via le sélecteur de fichiers. Vérifier le même rattachement manuel. La numérisation directe se valide séparément sous Windows ([#26](https://github.com/MathieuLussier/facturation-lussier/issues/26)).
 
 ## SC-013 — Facturer au voyage ou à la tonne
 
