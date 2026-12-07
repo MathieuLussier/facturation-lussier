@@ -57,7 +57,7 @@ export function InvoiceTable({
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">
             <th className="px-4 py-2.5 whitespace-nowrap">N°</th>
-            <th className="px-4 py-2.5">Client</th>
+            <th className="px-4 py-2.5 xl:w-1/3">Client</th>
             <th className="px-4 py-2.5 whitespace-nowrap">Date de facturation</th>
             <th className="px-4 py-2.5 whitespace-nowrap">Échéance</th>
             <th className="px-4 py-2.5 text-right whitespace-nowrap">Taxes exclues</th>
