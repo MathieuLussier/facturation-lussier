@@ -4,7 +4,9 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { startOfTodayUtc } from './invoice-dates';
 import {
+  formatBillableMinutes,
   formatCents,
+  validateInvoiceWorkPeriod,
   type Invoice,
   type InvoiceStatus,
   type IssuerProfile,
@@ -153,9 +155,14 @@ export class InvoicePdfService {
 
     let y = headerY + 20;
     invoice.lines.forEach((l) => {
+      const period = l.workPeriod && validateInvoiceWorkPeriod(l.workPeriod);
+      const quantity =
+        period && 'billableMinutes' in period
+          ? formatBillableMinutes(period.billableMinutes)
+          : String(l.quantity);
       doc.fontSize(9);
       doc.text(l.description, 50, y, { width: 270 });
-      doc.text(String(l.quantity), 330, y, { width: 50, align: 'right' });
+      doc.text(quantity, 330, y, { width: 50, align: 'right' });
       doc.text(formatCents(l.unitPriceCents), 390, y, { width: 70, align: 'right' });
       doc.text(formatCents(l.amountCents), 470, y, { width: 80, align: 'right' });
       y = doc.y + 6;

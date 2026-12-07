@@ -70,6 +70,9 @@ function toLine(l: DbLine): InvoiceLine {
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
+    ...(l.startTime != null && l.endTime != null && l.lunchMinutes != null
+      ? { workPeriod: { startTime: l.startTime, endTime: l.endTime, lunchMinutes: l.lunchMinutes } }
+      : {}),
   };
 }
 

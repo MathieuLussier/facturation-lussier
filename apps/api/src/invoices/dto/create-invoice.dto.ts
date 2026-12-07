@@ -1,17 +1,32 @@
 import { Type } from 'class-transformer';
 import {
+  Allow,
   ArrayMinSize,
   IsArray,
   IsInt,
   IsISO8601,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
+
+/** La validation de la plage est partagée avec le formulaire. */
+class InvoiceWorkPeriodInput {
+  @Allow()
+  startTime!: string;
+
+  @Allow()
+  endTime!: string;
+
+  @Allow()
+  lunchMinutes!: number;
+}
 
 export class InvoiceLineInput {
   @IsString()
@@ -26,6 +41,12 @@ export class InvoiceLineInput {
   @IsInt()
   @Min(0)
   unitPriceCents!: number;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsObject({ message: 'La plage horaire doit contenir le début, la fin et le lunch.' })
+  @ValidateNested()
+  @Type(() => InvoiceWorkPeriodInput)
+  workPeriod?: InvoiceWorkPeriodInput;
 }
 
 export class CreateInvoiceDto {
