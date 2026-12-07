@@ -46,7 +46,7 @@ describe('MailService', () => {
 
   it('conserve le destinataire et la pièce jointe PDF en mode production', async () => {
     const recipients = ['transport@example.test'];
-    const sendMail = jest.fn().mockResolvedValue({ envelope: { to: recipients } });
+    const sendMail = jest.fn().mockResolvedValue({ accepted: recipients });
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     const svc = new MailService(
       makeConfig({
@@ -114,7 +114,7 @@ describe('MailService', () => {
   it('limite les en-têtes et l’enveloppe capturés à une destination de test', async () => {
     const actualNodemailer = jest.requireActual<typeof nodemailer>('nodemailer');
     const capture = jest.fn();
-    const transport = actualNodemailer.createTransport<void>({
+    const transport = actualNodemailer.createTransport<{ accepted: string[] }>({
       name: 'capture',
       version: '1.0.0',
       send(mail, callback) {
@@ -123,9 +123,9 @@ describe('MailService', () => {
         void mail.message.build().then(
           (message) => {
             capture(envelope, addresses, message.toString());
-            callback(null, undefined);
+            callback(null, { accepted: envelope.to });
           },
-          (error: Error) => callback(error, undefined),
+          (error: Error) => callback(error, { accepted: [] }),
         );
       },
     });

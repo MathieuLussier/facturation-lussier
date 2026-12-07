@@ -144,8 +144,7 @@ test('demande l’impression du PDF seul et conserve le statut après fermeture'
   await expect(viewer.locator('iframe')).toHaveAttribute('data-printed-type', 'application/pdf');
   await viewer.close();
 
-  await page.getByRole('button', { name: 'Action' }).click();
-  await expect(page.getByRole('menuitemradio', { name: 'Brouillon' })).toBeChecked();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
   await expect(page.getByText('bon-fictif.pdf')).toBeVisible();
   expect(calls).toEqual(reads);
 });

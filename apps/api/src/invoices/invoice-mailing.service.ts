@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -15,9 +16,13 @@ import {
 } from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
 import { IssuerService } from '../issuer/issuer.service';
-import { INVOICE_EMAIL_ERROR, MailService } from '../mail/mail.service';
+import {
+  INVOICE_EMAIL_ERROR,
+  InvoiceEmailUnconfirmedException,
+  MailService,
+} from '../mail/mail.service';
 import { InvoicePdfService } from './invoice-pdf.service';
-import { InvoiceNumberingService } from './invoice-numbering.service';
+import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -58,10 +63,7 @@ function defaultReminderBody(invoice: Invoice): string {
   );
 }
 
-/**
- * Envoi de factures / rappels par courriel (PDF en pièce jointe). Dépend de la
- * numérotation (finalise un brouillon avant l'envoi) et compense en cas d'échec.
- */
+/** Envoi de factures et de rappels avec le PDF en pièce jointe. */
 @Injectable()
 export class InvoiceMailingService {
   private readonly logger = new Logger(InvoiceMailingService.name);
@@ -82,12 +84,8 @@ export class InvoiceMailingService {
     return toInvoice(row);
   }
 
-  /**
-   * Envoie la facture par courriel. Un brouillon est d'abord finalisé (référence
-   * officielle + ENVOYEE) pour que le PDF porte le bon numéro. Si le PDF/SMTP
-   * échoue juste après une finalisation fraîche, on compense (réouverture +
-   * numéro rendu) : pas de facture « envoyée » que le client n'a jamais reçue.
-   */
+  /** La référence est préparée pour le PDF avant le transport. Elle est publiée
+   * avec le statut seulement après l’acceptation SMTP. */
   async sendInvoice(
     id: string,
     dto: SendInvoiceRequest,
@@ -97,39 +95,66 @@ export class InvoiceMailingService {
   ): Promise<SendInvoiceResponse> {
     const to = mail.resolveRecipient(dto.to);
     const token = await this.reserveSend(id);
-    let finalizedDraft: Invoice | undefined;
+    let number: InvoiceNumber | undefined;
     let result: RankedResult | undefined;
-    let compensationPending = false;
+    let keepReservation = false;
     try {
-      let invoice = await this.findInvoice(id);
-      if (invoice.status === 'BROUILLON') {
-        invoice = await this.numbering.finalizeToEnvoyee(id);
-        finalizedDraft = invoice;
+      const invoice = await this.findInvoice(id);
+      if (invoice.status !== 'BROUILLON' && invoice.status !== 'ENVOYEE') {
+        throw new ConflictException(
+          'Seules les factures en brouillon ou envoyées peuvent être expédiées.',
+        );
       }
+      const firstSend = invoice.status === 'BROUILLON';
+      if (firstSend && !invoice.reference) number = await this.numbering.reserveNumber();
+      // Le PDF conserve les champs d’une facture émise, même si le brouillon
+      // reste visible comme tel jusqu’à la confirmation du transport.
+      const issuedInvoice: Invoice = firstSend
+        ? { ...invoice, ...number, status: 'ENVOYEE' }
+        : invoice;
       const issuer = await issuerService.get();
-      const buffer = await pdf.generate(invoice, issuer);
-      const extraAttachments = await this.loadEmailAttachments(invoice.id, dto.attachmentIds);
+      const buffer = await pdf.generate(issuedInvoice, issuer);
+      const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
       result = await this.sendAndRank(id, token, () =>
         mail.sendInvoiceEmail({
           to,
           subject: dto.subject,
-          body: dto.body && dto.body.trim() ? dto.body : defaultSendBody(invoice),
+          body: dto.body && dto.body.trim() ? dto.body : defaultSendBody(issuedInvoice),
           pdfBuffer: buffer,
-          attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+          attachmentName: `facture-${issuedInvoice.reference ?? issuedInvoice.number}.pdf`,
           extraAttachments,
         }),
       );
       if (result.outcome === 'FAILED') throw result.error;
-      return { sent: true, newStatus: invoice.status };
+
+      if (firstSend) {
+        keepReservation = true;
+        try {
+          await this.prisma.client.invoice.update({
+            where: { id, status: 'BROUILLON' },
+            data: { ...number, status: 'ENVOYEE' },
+          });
+          keepReservation = false;
+        } catch {
+          this.logger.warn(
+            `Finalisation non confirmée après acceptation SMTP pour ${id} (${issuedInvoice.reference}).`,
+          );
+          throw new ServiceUnavailableException(
+            'Le transport a accepté le courriel, mais la mise à jour de la facture n’a pas été confirmée.',
+          );
+        }
+      }
+      return { sent: true, newStatus: 'ENVOYEE' };
     } catch (err) {
-      if (finalizedDraft) {
-        compensationPending = true;
-        await this.numbering.revertFinalization(
-          id,
-          finalizedDraft.sequenceYear,
-          finalizedDraft.sequenceNo,
-        );
-        compensationPending = false;
+      if (number && result?.outcome !== 'SUCCEEDED') {
+        if (err instanceof InvoiceEmailUnconfirmedException) {
+          // Comme pour toute réponse résolue du transport, la référence peut avoir été transmise.
+          this.logger.warn(`Acceptation SMTP non confirmée pour ${id} (${number.reference}).`);
+        } else {
+          keepReservation = true;
+          await this.numbering.releaseNumber(number);
+          keepReservation = false;
+        }
       }
       throw err;
     } finally {
@@ -141,9 +166,9 @@ export class InvoiceMailingService {
           recipients,
           dto.subject,
           result.outcome,
-          compensationPending ? undefined : token,
+          keepReservation ? undefined : token,
         );
-      } else if (!result && !compensationPending) {
+      } else if (!result && !keepReservation) {
         // Aucun passage au transport : seule la réservation reste à libérer.
         await this.releaseSend(id, token);
       }

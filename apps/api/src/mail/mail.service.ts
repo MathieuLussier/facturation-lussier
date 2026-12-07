@@ -8,6 +8,13 @@ import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 export const INVOICE_EMAIL_ERROR =
   "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
 
+/** Le transport a répondu sans confirmer l’acceptation du destinataire. */
+export class InvoiceEmailUnconfirmedException extends ServiceUnavailableException {
+  constructor() {
+    super(INVOICE_EMAIL_ERROR);
+  }
+}
+
 export interface SendMailOptions {
   to: string;
   subject: string;
@@ -75,8 +82,9 @@ export class MailService {
     const { transport, testRecipient } = this.getRouting();
     const to = testRecipient ?? opts.to;
 
+    let info: SMTPTransport.SentMessageInfo;
     try {
-      const info = await transport.sendMail({
+      info = await transport.sendMail({
         from: this.from,
         to,
         ...(testRecipient ? { envelope: { from: this.from, to: [to] } } : {}),
@@ -91,11 +99,20 @@ export class MailService {
           ...(opts.extraAttachments ?? []),
         ],
       });
-      return testRecipient ? [testRecipient] : (info?.envelope?.to ?? [to]);
     } catch {
       this.logger.error("Échec d'envoi du courriel.");
       throw new ServiceUnavailableException(INVOICE_EMAIL_ERROR);
     }
+
+    const accepted = Array.isArray(info?.accepted)
+      ? info.accepted
+          .map((recipient) => (typeof recipient === 'string' ? recipient : recipient?.address))
+          .filter((address) => Boolean(address))
+      : [];
+    if (accepted.length === 0 || (testRecipient && !accepted.includes(testRecipient))) {
+      throw new InvoiceEmailUnconfirmedException();
+    }
+    return testRecipient ? [testRecipient] : accepted;
   }
 
   private getTestRecipient(): string {
