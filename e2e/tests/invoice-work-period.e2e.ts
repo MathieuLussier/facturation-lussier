@@ -14,11 +14,11 @@ async function read<T>(response: Promise<APIResponse>): Promise<T> {
   return result.json();
 }
 
-async function newDraft(page: Page) {
-  const loginResponse = page.waitForResponse('**/api/auth/login');
-  await login(page);
-  const { accessToken } = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${accessToken}` };
+function invoicesLink(page: Page): Locator {
+  return page.getByRole('navigation').first().getByRole('link', { name: 'Factures', exact: true });
+}
+
+async function newDraft(page: Page, headers: Record<string, string>): Promise<string> {
   const client = await read<Client>(
     page.request.post('/api/clients', {
       headers,
@@ -31,14 +31,11 @@ async function newDraft(page: Page) {
       data: { name: 'Chantier fictif à 132,75 $/h', companyId: client.id, hourlyRateCents: 13275 },
     }),
   );
-  await page
-    .getByRole('navigation')
-    .first()
-    .getByRole('link', { name: 'Factures', exact: true })
-    .click();
+  await invoicesLink(page).click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();
   await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
   await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
+  return client.companyName;
 }
 
 function subtotal(page: Page): Locator {
@@ -72,22 +69,20 @@ async function save(page: Page, invoiceId?: string): Promise<Invoice> {
   return invoice;
 }
 
-async function reloadDraft(page: Page, id: string): Promise<Invoice> {
-  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
+async function reopenDraft(page: Page, id: string, clientName: string): Promise<Invoice> {
+  await invoicesLink(page).click();
   const pending = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/api/invoices/${id}`) && response.request().method() === 'GET',
   );
-  await page.reload();
+  await page.getByRole('cell', { name: clientName, exact: true }).click();
   const response = await pending;
   expect(response.status()).toBe(200);
   return response.json();
 }
 
-test('saisit 449 minutes dans un nouveau brouillon et retrouve le montant à la réouverture', async ({
-  page,
-}) => {
-  await newDraft(page);
+async function checkSingleHourlyDraft(page: Page, headers: Record<string, string>) {
+  const clientName = await newDraft(page, headers);
   const line = await addHourlyLine(page, 0, '15:00', '30');
   const duration = line.getByLabel('Durée facturable');
   const lunch = line.getByLabel('Lunch (minutes)', { exact: true });
@@ -132,7 +127,7 @@ test('saisit 449 minutes dans un nouveau brouillon et retrouve le montant à la 
     subtotalCents: 99341,
     lines: [{ amountCents: 99341, quantity: 449 / 60 }],
   });
-  expect(await reloadDraft(page, created.id)).toEqual(created);
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
   const row = page.getByRole('row').filter({ hasText: hourlyDescription });
   await expect(row.getByRole('cell', { name: '7 h 29', exact: true })).toBeVisible();
   await expect(row.getByRole('cell', { name: '993,41 $', exact: true })).toBeVisible();
@@ -154,12 +149,10 @@ test('saisit 449 minutes dans un nouveau brouillon et retrouve le montant à la 
   await expect(endTime).toHaveValue('15:00');
   await expect(lunch).toHaveValue('31');
   await expect(subtotal(page)).toHaveText('993,41 $');
-});
+}
 
-test('conserve la ligne manuelle et recalcule la ligne horaire quand seul le lunch change', async ({
-  page,
-}) => {
-  await newDraft(page);
+async function checkMixedDraft(page: Page, headers: Record<string, string>) {
+  const clientName = await newDraft(page, headers);
   await page.locator('#line-desc-0').fill(manualLine.description);
   await page.locator('#line-qty-0').fill('12,5');
   await page.locator('#line-price-0').fill('7,80');
@@ -177,7 +170,7 @@ test('conserve la ligne manuelle et recalcule la ligne horaire quand seul le lun
     subtotalCents: 118163,
     lines: [expectedManual, { amountCents: 108413, quantity: 490 / 60 }],
   });
-  expect(await reloadDraft(page, created.id)).toEqual(created);
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(created);
   const hourlyRow = page.getByRole('row').filter({ hasText: hourlyDescription });
   const manualRow = page.getByRole('row').filter({ hasText: manualLine.description });
   await expect(hourlyRow.getByRole('cell', { name: '1 084,13 $', exact: true })).toBeVisible();
@@ -202,8 +195,21 @@ test('conserve la ligne manuelle et recalcule la ligne horaire quand seul le lun
       { amountCents: 108191, quantity: 489 / 60, workPeriod: { lunchMinutes: 31 } },
     ],
   });
-  expect(await reloadDraft(page, created.id)).toEqual(updated);
+  expect(await reopenDraft(page, created.id, clientName)).toEqual(updated);
   await expect(hourlyRow.getByRole('cell', { name: '1 081,91 $', exact: true })).toBeVisible();
   await expect(manualRow.getByRole('cell', { name: '97,50 $', exact: true })).toBeVisible();
   await expect(subtotal(page)).toHaveText('1 179,41 $');
+}
+
+test('vérifie les montants horaires à la création, à la modification et à la réouverture', async ({
+  page,
+}) => {
+  const loginResponse = page.waitForResponse('**/api/auth/login');
+  await login(page);
+  const { accessToken } = await (await loginResponse).json();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  await test.step('saisir 449 minutes dans un brouillon vide et vérifier l’aperçu PDF', () =>
+    checkSingleHourlyDraft(page, headers));
+  await test.step('enregistrer un brouillon mixte et modifier uniquement le lunch', () =>
+    checkMixedDraft(page, headers));
 });
