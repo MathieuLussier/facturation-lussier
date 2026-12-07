@@ -95,11 +95,7 @@ export class InvoiceMailingService {
     issuerService: IssuerService,
     mail: MailService,
   ): Promise<SendInvoiceResponse> {
-    if (!mail.isConfigured) {
-      throw new ServiceUnavailableException(
-        "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
-      );
-    }
+    const to = mail.resolveRecipient(dto.to);
     const token = await this.reserveSend(id);
     let finalizedDraft: Invoice | undefined;
     let result: RankedResult | undefined;
@@ -115,7 +111,7 @@ export class InvoiceMailingService {
       const extraAttachments = await this.loadEmailAttachments(invoice.id, dto.attachmentIds);
       result = await this.sendAndRank(id, token, () =>
         mail.sendInvoiceEmail({
-          to: dto.to,
+          to,
           subject: dto.subject,
           body: dto.body && dto.body.trim() ? dto.body : defaultSendBody(invoice),
           pdfBuffer: buffer,
@@ -138,7 +134,7 @@ export class InvoiceMailingService {
       throw err;
     } finally {
       if (result?.attempt) {
-        const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [dto.to];
+        const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [to];
         await this.recordEmailTrace(
           id,
           result.attempt,
@@ -262,11 +258,7 @@ export class InvoiceMailingService {
     issuerService: IssuerService,
     mail: MailService,
   ): Promise<{ sent: boolean }> {
-    if (!mail.isConfigured) {
-      throw new ServiceUnavailableException(
-        "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
-      );
-    }
+    const to = mail.resolveRecipient(dto.to);
     const invoice = await this.findInvoice(id);
     if (invoice.status !== 'ENVOYEE') {
       throw new BadRequestException(
@@ -276,7 +268,7 @@ export class InvoiceMailingService {
     const issuer = await issuerService.get();
     const buffer = await pdf.generate(invoice, issuer);
     await mail.sendInvoiceEmail({
-      to: dto.to,
+      to,
       subject: dto.subject,
       body: dto.body && dto.body.trim() ? dto.body : defaultReminderBody(invoice),
       pdfBuffer: buffer,

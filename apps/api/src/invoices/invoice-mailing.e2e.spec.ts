@@ -42,13 +42,20 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   let clientId: string;
   let invoiceId: string;
 
+  function configuredMail(mode: string, box?: string) {
+    const settings: Record<string, string | undefined> = {
+      NODE_ENV: 'production',
+      SMTP_HOST: 'smtp.example.test',
+      SMTP_DEPLOYMENT_MODE: mode,
+      SMTP_TEST_RECIPIENT: box,
+    };
+    return new MailService({ get: (key: string) => settings[key] } as ConfigService);
+  }
+
   beforeEach(async () => {
     sendMail.mockReset();
     jest.mocked(nodemailer.createTransport).mockReturnValue({ sendMail } as never);
-    const config = {
-      get: (key: string) => (key === 'SMTP_HOST' ? 'smtp.example.test' : undefined),
-    };
-    mail = new MailService(config as ConfigService);
+    mail = configuredMail('production');
     const client = await db.client.create({
       data: { companyName: 'Client fictif', email: 'fiche-client@example.test' },
     });
@@ -74,6 +81,80 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   });
 
   afterAll(() => db.$disconnect());
+
+  it.each(['demo', 'production'])('route la facture et le rappel en mode %s', async (mode) => {
+    const box = 'capture@example.test';
+    const expected = mode === 'demo' ? box : firstEmail.to;
+    mail = configuredMail(mode, box);
+    const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
+    // En démo, même une réponse contradictoire du transport ne doit pas élargir la trace.
+    sendMail.mockResolvedValue({});
+    if (mode === 'demo') {
+      sendMail.mockResolvedValueOnce({ envelope: { to: [firstEmail.to, box] } });
+    }
+    await controller.send(invoiceId, firstEmail);
+    const trace = (await controller.findOne(invoiceId)).emailTrace;
+    expect(trace).toMatchObject({ recipients: [expected], outcome: 'SUCCEEDED' });
+    await controller.remind(invoiceId, firstEmail);
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    for (const [message] of sendMail.mock.calls) {
+      expect(message.to).toBe(expected);
+      if (mode === 'demo') expect(message.envelope.to).toEqual([box]);
+      expect(message).not.toHaveProperty('cc');
+      expect(message).not.toHaveProperty('bcc');
+    }
+    expect((await controller.findOne(invoiceId)).emailTrace).toEqual(trace);
+  });
+
+  it.each([undefined, 'invalide'])(
+    'refuse la démo avant réservation et numérotation',
+    async (box) => {
+      const controller = new InvoicesController(
+        invoices,
+        mailing,
+        issuer,
+        pdf,
+        configuredMail('demo', box),
+      );
+      const finalize = jest.spyOn(numbering, 'finalizeToEnvoyee');
+      try {
+        await expect(controller.send(invoiceId, firstEmail)).rejects.toMatchObject({ status: 503 });
+        await expect(controller.remind(invoiceId, firstEmail)).rejects.toMatchObject({
+          status: 503,
+        });
+        expect(finalize).not.toHaveBeenCalled();
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+        expect(await controller.findOne(invoiceId)).toMatchObject({
+          reference: null,
+          status: 'BROUILLON',
+          emailTrace: null,
+        });
+      } finally {
+        finalize.mockRestore();
+      }
+    },
+  );
+
+  it('trace uniquement la boîte de démo après un refus du transport', async () => {
+    const box = 'capture@example.test';
+    sendMail.mockRejectedValueOnce(new Error(simulatedSmtpError));
+    const controller = new InvoicesController(
+      invoices,
+      mailing,
+      issuer,
+      pdf,
+      configuredMail('demo', box),
+    );
+    await expect(controller.send(invoiceId, firstEmail)).rejects.toMatchObject({
+      message: INVOICE_EMAIL_ERROR,
+    });
+    expect(await controller.findOne(invoiceId)).toMatchObject({
+      reference: null,
+      status: 'BROUILLON',
+      emailTrace: { recipients: [box], outcome: 'FAILED', errorMessage: INVOICE_EMAIL_ERROR },
+    });
+  });
 
   it('expose un résultat après l’acceptation SMTP, avec l’adresse du transport', async () => {
     expect((await invoices.findById(invoiceId)).emailTrace).toBeNull();

@@ -1,9 +1,12 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isEmail } from 'class-validator';
 import * as nodemailer from 'nodemailer';
+
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 
-export const INVOICE_EMAIL_ERROR = "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
+export const INVOICE_EMAIL_ERROR =
+  "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
 
 export interface SendMailOptions {
   to: string;
@@ -16,9 +19,8 @@ export interface SendMailOptions {
 }
 
 /**
- * Envoi de courriels via SMTP (Nodemailer). La configuration est lue dans les
- * variables d'environnement SMTP_* ; en leur absence, l'envoi est désactivé et
- * lève une erreur claire (503) plutôt que de planter au démarrage.
+ * Envoi de courriels via SMTP (Nodemailer). La configuration SMTP_* contrôle
+ * le transport et le routage. Une configuration incomplète bloque l'envoi (503).
  */
 @Injectable()
 export class MailService {
@@ -46,33 +48,68 @@ export class MailService {
     });
   }
 
-  /** Indique si un transport SMTP est configuré (utilisé pour valider avant d'agir). */
-  get isConfigured(): boolean {
-    return this.transporter !== null;
+  resolveRecipient(requested: string): string {
+    return this.getRouting().testRecipient ?? requested;
   }
 
-  /** Envoie un courriel avec la facture en pièce jointe (PDF). */
-  async sendInvoiceEmail(opts: SendMailOptions): Promise<string[]> {
+  private getRouting() {
     if (!this.transporter) {
       throw new ServiceUnavailableException(
         "L'envoi de courriels n'est pas configuré (SMTP). Renseignez les variables SMTP_* dans .env.",
       );
     }
+
+    const mode = this.config.get<string>('SMTP_DEPLOYMENT_MODE');
+    if (mode !== 'demo' && mode !== 'production') {
+      throw new ServiceUnavailableException(
+        "Renseignez SMTP_DEPLOYMENT_MODE avec 'demo' ou 'production' pour autoriser l'envoi.",
+      );
+    }
+    return {
+      transport: this.transporter,
+      testRecipient: mode === 'demo' ? this.getTestRecipient() : null,
+    };
+  }
+
+  async sendInvoiceEmail(opts: SendMailOptions): Promise<string[]> {
+    const { transport, testRecipient } = this.getRouting();
+    const to = testRecipient ?? opts.to;
+
     try {
-      const info = await this.transporter.sendMail({
+      const info = await transport.sendMail({
         from: this.from,
-        to: opts.to,
+        to,
+        ...(testRecipient ? { envelope: { from: this.from, to: [to] } } : {}),
         subject: opts.subject,
         text: opts.body,
         attachments: [
-          { filename: opts.attachmentName, content: opts.pdfBuffer, contentType: 'application/pdf' },
+          {
+            filename: opts.attachmentName,
+            content: opts.pdfBuffer,
+            contentType: 'application/pdf',
+          },
           ...(opts.extraAttachments ?? []),
         ],
       });
-      return info.envelope?.to ?? [opts.to];
+      return testRecipient ? [testRecipient] : (info?.envelope?.to ?? [to]);
     } catch {
       this.logger.error("Échec d'envoi du courriel.");
       throw new ServiceUnavailableException(INVOICE_EMAIL_ERROR);
     }
+  }
+
+  private getTestRecipient(): string {
+    const recipient = this.config.get<string>('SMTP_TEST_RECIPIENT');
+    // Garde une adresse simple sans syntaxe de liste, de groupe ou de nom affiché.
+    if (
+      typeof recipient !== 'string' ||
+      /[^a-z0-9.!#$%&'*+/=?^_`{|}~@-]/i.test(recipient) ||
+      !isEmail(recipient)
+    ) {
+      throw new ServiceUnavailableException(
+        'En mode démo, SMTP_TEST_RECIPIENT doit contenir une seule adresse courriel valide.',
+      );
+    }
+    return recipient;
   }
 }

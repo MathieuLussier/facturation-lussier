@@ -104,3 +104,22 @@ e2e contre un PostgreSQL de service.
 - Web : `npm run -w @facturation/web build` → servir `apps/web/dist` derrière un reverse
   proxy qui route `/api` vers l'API.
 - Desktop : `npm --prefix desktop run build:win` (voir `desktop/README`).
+
+### Courriels de facture et rappels
+
+- Sur le serveur de développement déployé, garder `NODE_ENV=production` et injecter
+  `SMTP_DEPLOYMENT_MODE=demo` ainsi que `SMTP_TEST_RECIPIENT` dans l'environnement
+  privé du processus API. `SMTP_TEST_RECIPIENT` doit contenir une seule adresse
+  simple, sans nom affiché, espaces ni liste. La boîte de test reçoit seule le
+  message et figure seule dans le champ `To`.
+- En production, définir explicitement `SMTP_DEPLOYMENT_MODE=production` pour
+  envoyer aux destinataires saisis. Ajouter cette variable aux déploiements SMTP
+  existants avant d'adopter ce changement.
+- Si le mode est absent ou inconnu, ou si l'adresse de test est absente ou invalide
+  en mode démo, l'API renvoie une erreur 503 avant toute livraison SMTP. Pour
+  désactiver SMTP, laisser `SMTP_HOST` vide.
+
+Pour Docker, suivre la [configuration SMTP et la surcharge de démonstration](docker/README.md). Le formulaire affiche le destinataire
+prévu. Après un envoi de test, l’interface affiche une confirmation générique. La trace de
+l’envoi de facture indique la boîte de test, y compris en cas de refus du transport.
+Un rappel utilise le même routage et préserve la trace du dernier envoi de facture.
