@@ -322,3 +322,22 @@ model Product {
   @@index([name])
   @@map("products")
 }
+
+model Purchase {
+  id                     String   @id @default(cuid())
+  date                   DateTime @db.Date
+  supplier               String
+  description            String
+  subtotalCents          Int
+  gstCents               Int
+  qstCents               Int
+  totalCents             Int
+  declaredGstCreditCents Int?
+  declaredQstCreditCents Int?
+  receiptRef             String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([date, id])
+  @@map("purchases")
+}
