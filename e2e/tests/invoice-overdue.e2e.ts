@@ -34,18 +34,23 @@ function invoice(number: number, overrides: Partial<Invoice> = {}): Invoice {
 
 test.use({ channel: 'chromium', timezoneId: 'Europe/Paris' });
 
-test('ouvre le rappel existant et conserve le filtre et le badge québécois', async ({ page }) => {
+test('vérifie les actions de statut et de rappel dans la liste et le détail', async ({ page }) => {
   // À cet instant, nous sommes le 4 décembre dans le navigateur et le 3 au Québec.
   await page.clock.setFixedTime(new Date('2026-12-04T04:30:00.000Z'));
   const overdue = invoice(1);
   const dueToday = invoice(2, { dueDate: todayInQuebec });
   const draft = invoice(3, {
     status: 'BROUILLON',
+    deletable: true,
     reference: null,
     sequenceYear: null,
     sequenceNo: null,
   });
-  const paid = invoice(4, { status: 'PAYEE' });
+  const paid = invoice(4, {
+    status: 'PAYEE',
+    paidAt: todayInQuebec,
+    paymentMethod: 'CHEQUE',
+  });
   const all = [overdue, dueToday, draft, paid];
   const invoiceQueries: string[] = [];
   const unexpectedRequests: string[] = [];
@@ -72,6 +77,10 @@ test('ouvre le rappel existant et conserve le filtre et le badge québécois', a
       const items = filter === 'true' ? [overdue] : all;
       return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 500 } });
     }
+    if (request.method() === 'GET') {
+      const detail = all.find(({ id }) => url.pathname === `/api/invoices/${id}`);
+      if (detail) return route.fulfill({ json: detail });
+    }
     unexpectedRequests.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -87,8 +96,17 @@ test('ouvre le rappel existant et conserve le filtre et le badge québécois', a
   await expect(dueTodayRow.getByText("aujourd'hui", { exact: true })).toBeVisible();
   await expect(table.getByText('En retard', { exact: true })).toHaveCount(1);
   await expect(dueTodayRow.getByRole('button', { name: 'Rappel', exact: true })).toBeVisible();
-  await expect(draftRow.getByRole('button', { name: 'Rappel', exact: true })).toBeVisible();
+  await expect(draftRow.getByRole('button', { name: 'Rappel', exact: true })).toHaveCount(0);
   await expect(paidRow.getByRole('button', { name: 'Rappel', exact: true })).toHaveCount(0);
+
+  await paidRow.getByRole('button', { name: 'Payée', exact: true }).click();
+  const statusList = page.getByRole('listbox');
+  await expect(statusList.getByRole('option', { name: 'Annulée', exact: true })).toHaveCount(0);
+  await expect(statusList.getByRole('option', { name: 'Envoyée', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await overdueRow.getByRole('button', { name: 'Envoyée', exact: true }).click();
+  await expect(statusList.getByRole('option', { name: 'Annulée', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
 
   const filter = page.getByRole('button', { name: 'En retard', exact: true });
   await filter.click();
@@ -107,5 +125,27 @@ test('ouvre le rappel existant et conserve le filtre et le badge québécois', a
   await expect(page).toHaveURL('/invoices');
   await expect(filter).toHaveAttribute('aria-pressed', 'true');
   await expect(overdueRow.getByText('En retard', { exact: true })).toBeVisible();
+  const openActions = async (id: string) => {
+    await page.goto(`/invoices/${id}`);
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    return menu;
+  };
+
+  const paidMenu = await openActions(paid.id);
+  await expect(paidMenu.getByRole('menuitemradio', { name: 'Annulée', exact: true })).toHaveCount(
+    0,
+  );
+  await expect(paidMenu.getByRole('menuitemradio', { name: 'Payée', exact: true })).toBeChecked();
+  await expect(paidMenu.getByRole('menuitemradio', { name: 'Envoyée', exact: true })).toBeEnabled();
+
+  const draftMenu = await openActions(draft.id);
+  await expect(draftMenu.getByRole('menuitem', { name: 'Envoyer un rappel' })).toHaveCount(0);
+  await expect(draftMenu.getByRole('menuitem', { name: 'Supprimer', exact: true })).toBeEnabled();
+
+  const sentMenu = await openActions(overdue.id);
+  await expect(sentMenu.getByRole('menuitemradio', { name: 'Annulée', exact: true })).toBeEnabled();
+  await expect(sentMenu.getByRole('menuitem', { name: 'Envoyer un rappel' })).toBeEnabled();
   expect(unexpectedRequests).toEqual([]);
 });

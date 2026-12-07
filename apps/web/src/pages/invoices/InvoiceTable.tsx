@@ -202,9 +202,8 @@ function InvoiceRow({
   const dueLabel = relativeDueLabel(inv, civilDay);
   // L'action Rappel conserve ses critères d'affichage et le jour local du navigateur.
   const showReminder =
+    inv.status === 'ENVOYEE' &&
     inv.dueDate !== null &&
-    inv.status !== 'PAYEE' &&
-    inv.status !== 'ANNULEE' &&
     Date.parse(inv.dueDate.slice(0, 10)) < browserDay;
 
   return (

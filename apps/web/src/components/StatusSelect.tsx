@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge } from '@facturation/ui';
 import type { InvoiceStatus } from '@facturation/core';
-import { INVOICE_STATUS_LABEL, INVOICE_STATUS_TONE } from '../lib/invoice-status';
-
-const STATUSES: InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];
+import { invoiceStatusOptions, INVOICE_STATUS_LABEL, INVOICE_STATUS_TONE } from '../lib/invoice-status';
 
 interface StatusSelectProps {
   value: InvoiceStatus;
@@ -62,7 +60,7 @@ export function StatusSelect({ value, onChange, onPayeeRequest, disabled }: Stat
           role="listbox"
           className="absolute right-0 z-20 mt-1 min-w-40 rounded-lg border border-border bg-surface p-1 shadow-lg"
         >
-          {STATUSES.map((s) => (
+          {invoiceStatusOptions(value).map((s) => (
             <button
               key={s}
               type="button"

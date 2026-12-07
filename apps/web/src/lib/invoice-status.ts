@@ -16,3 +16,9 @@ export const INVOICE_STATUS_TONE: Record<InvoiceStatus, BadgeTone> = {
   PAYEE: 'success',
   ANNULEE: 'danger',
 };
+
+const STATUSES: InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];
+
+export function invoiceStatusOptions(current: InvoiceStatus): readonly InvoiceStatus[] {
+  return current === 'PAYEE' ? STATUSES.filter((status) => status !== 'ANNULEE') : STATUSES;
+}

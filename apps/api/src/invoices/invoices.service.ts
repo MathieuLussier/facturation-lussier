@@ -46,7 +46,7 @@ const DEFAULT_PAGE_SIZE = 20;
 const ALLOWED_STATUS_TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
   BROUILLON: ['ENVOYEE', 'ANNULEE'],
   ENVOYEE: ['PAYEE', 'ANNULEE'],
-  PAYEE: ['ENVOYEE', 'ANNULEE'],
+  PAYEE: ['ENVOYEE'],
   ANNULEE: [],
 };
 
