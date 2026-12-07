@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface InvoiceNumber {
@@ -12,9 +13,9 @@ export interface InvoiceNumber {
 export class InvoiceNumberingService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async reserveNumber(): Promise<InvoiceNumber> {
+  async reserveNumber(tx: Prisma.TransactionClient): Promise<InvoiceNumber> {
     const year = new Date().getFullYear();
-    const [result] = await this.prisma.client.$queryRaw<Array<{ lastNumber: number }>>`
+    const [result] = await tx.$queryRaw<Array<{ lastNumber: number }>>`
       INSERT INTO invoice_sequences ("year", "lastNumber")
       VALUES (${year}, 1)
       ON CONFLICT ("year") DO UPDATE SET "lastNumber" = invoice_sequences."lastNumber" + 1

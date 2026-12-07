@@ -140,6 +140,8 @@ export interface RecordInvoicePaymentRequest {
 
 /** Envoi (ou rappel) d'une facture par courriel. */
 export interface SendInvoiceRequest {
+  /** Demande explicite de renvoi d’une facture déjà envoyée. */
+  resend?: boolean;
   to: string;
   subject: string;
   body?: string;

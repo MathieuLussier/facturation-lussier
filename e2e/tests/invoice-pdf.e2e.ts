@@ -161,6 +161,7 @@ test('permet l’envoi explicite simulé sans ouvrir d’aperçu', async ({ page
       subject: 'Objet corrigé',
       body: 'Message corrigé',
       attachmentIds: [],
+      resend: false,
     },
   ]);
 });

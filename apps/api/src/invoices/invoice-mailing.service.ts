@@ -37,6 +37,12 @@ type TransportResult =
 
 type RankedResult = TransportResult & { attempt?: EmailAttempt };
 
+type PreparedReference = Pick<Invoice, 'sequenceYear' | 'sequenceNo'> & { reference: string };
+type AcceptedReservation = PreparedReference & { token: string; acceptedAttemptOrder: bigint };
+type TraceReservation = { action: 'accept' | 'release'; token: string };
+
+const SENT = { sent: true, newStatus: 'ENVOYEE' } satisfies SendInvoiceResponse;
+
 /** Référence lisible d'une facture pour les courriels (réf. officielle ou n° interne). */
 function invoiceRefLabel(invoice: Invoice): string {
   return invoice.reference ?? `#${invoice.number}`;
@@ -93,9 +99,21 @@ export class InvoiceMailingService {
     issuerService: IssuerService,
     mail: MailService,
   ): Promise<SendInvoiceResponse> {
+    const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
+      where: { invoiceId: id },
+    });
+    if (pending) {
+      const { reference, acceptedAttemptOrder } = pending;
+      if (reference === null || acceptedAttemptOrder === null) {
+        throw new ServiceUnavailableException('Envoi déjà en cours');
+      }
+      await this.finalizeAcceptedSend(id, { ...pending, reference, acceptedAttemptOrder });
+      return SENT;
+    }
+
     const to = mail.resolveRecipient(dto.to);
     const token = await this.reserveSend(id);
-    let number: InvoiceNumber | undefined;
+    let prepared: { reference: PreparedReference; allocated?: InvoiceNumber } | undefined;
     let result: RankedResult | undefined;
     let keepReservation = false;
     try {
@@ -105,12 +123,16 @@ export class InvoiceMailingService {
           'Seules les factures en brouillon ou envoyées peuvent être expédiées.',
         );
       }
-      const firstSend = invoice.status === 'BROUILLON';
-      if (firstSend && !invoice.reference) number = await this.numbering.reserveNumber();
-      // Le PDF conserve les champs d’une facture émise, même si le brouillon
-      // reste visible comme tel jusqu’à la confirmation du transport.
-      const issuedInvoice: Invoice = firstSend
-        ? { ...invoice, ...number, status: 'ENVOYEE' }
+      if (invoice.status === 'ENVOYEE' && !dto.resend) {
+        if (invoice.emailTrace?.lastSuccessAt) return SENT;
+        throw new ConflictException('La facture a déjà été émise. Rechargez-la avant tout renvoi.');
+      }
+
+      if (invoice.status === 'BROUILLON') prepared = await this.prepareFirstSend(invoice, token);
+      // Le PDF conserve les champs d’une facture émise. La référence réservée
+      // ne paraît sur la fiche et la liste qu’après confirmation de l’envoi.
+      const issuedInvoice: Invoice = prepared
+        ? { ...invoice, ...prepared.reference, status: 'ENVOYEE' }
         : invoice;
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(issuedInvoice, issuer);
@@ -127,38 +149,42 @@ export class InvoiceMailingService {
       );
       if (result.outcome === 'FAILED') throw result.error;
 
-      if (firstSend) {
-        keepReservation = true;
-        try {
-          await this.prisma.client.invoice.update({
-            where: { id, status: 'BROUILLON' },
-            data: { ...number, status: 'ENVOYEE' },
-          });
-          keepReservation = false;
-        } catch {
-          this.logger.warn(
-            `Finalisation non confirmée après acceptation SMTP pour ${id} (${issuedInvoice.reference}).`,
-          );
+      if (prepared) {
+        const attempt = result.attempt;
+        if (
+          !attempt ||
+          !(await this.recordEmailTrace(id, attempt, result.recipients, dto.subject, 'SUCCEEDED', {
+            action: 'accept',
+            token,
+          }))
+        ) {
           throw new ServiceUnavailableException(
-            'Le transport a accepté le courriel, mais la mise à jour de la facture n’a pas été confirmée.',
+            'Le transport a accepté le courriel, mais l’enregistrement de cette acceptation n’a pas été confirmé.',
           );
         }
+        await this.finalizeAcceptedSend(id, {
+          ...prepared.reference,
+          token,
+          acceptedAttemptOrder: attempt.attemptOrder,
+        });
       }
-      return { sent: true, newStatus: 'ENVOYEE' };
+      return SENT;
     } catch (err) {
-      if (number && result?.outcome !== 'SUCCEEDED') {
+      if (prepared?.allocated && result?.outcome !== 'SUCCEEDED') {
         if (err instanceof InvoiceEmailUnconfirmedException) {
           // Comme pour toute réponse résolue du transport, la référence peut avoir été transmise.
-          this.logger.warn(`Acceptation SMTP non confirmée pour ${id} (${number.reference}).`);
+          this.logger.warn(
+            `Acceptation SMTP non confirmée pour ${id} (${prepared.allocated.reference}).`,
+          );
         } else {
           keepReservation = true;
-          await this.numbering.releaseNumber(number);
+          await this.numbering.releaseNumber(prepared.allocated);
           keepReservation = false;
         }
       }
       throw err;
     } finally {
-      if (result?.attempt) {
+      if (result?.attempt && (!prepared || result.outcome === 'FAILED')) {
         const recipients = result.outcome === 'SUCCEEDED' ? result.recipients : [to];
         await this.recordEmailTrace(
           id,
@@ -166,12 +192,69 @@ export class InvoiceMailingService {
           recipients,
           dto.subject,
           result.outcome,
-          keepReservation ? undefined : token,
+          keepReservation ? undefined : { action: 'release', token },
         );
       } else if (!result && !keepReservation) {
-        // Aucun passage au transport : seule la réservation reste à libérer.
         await this.releaseSend(id, token);
       }
+    }
+  }
+
+  private async prepareFirstSend(invoice: Invoice, token: string) {
+    return this.prisma.client.$transaction(async (tx) => {
+      let allocated: InvoiceNumber | undefined;
+      let reference: PreparedReference;
+      if (invoice.reference === null) {
+        allocated = await this.numbering.reserveNumber(tx);
+        reference = allocated;
+      } else {
+        reference = {
+          reference: invoice.reference,
+          sequenceYear: invoice.sequenceYear,
+          sequenceNo: invoice.sequenceNo,
+        };
+      }
+      await tx.invoiceEmailReservation.update({
+        where: { invoiceId: invoice.id, token },
+        data: reference,
+      });
+      return { reference, allocated };
+    });
+  }
+
+  private async finalizeAcceptedSend(
+    id: string,
+    { token, acceptedAttemptOrder, reference, sequenceYear, sequenceNo }: AcceptedReservation,
+  ): Promise<void> {
+    try {
+      await this.prisma.client.$transaction(async (tx) => {
+        // L’UPDATE verrouille le brouillon. La réservation disparaît dans la
+        // même transaction, seulement si la référence a été enregistrée.
+        const { count } = await tx.invoice.updateMany({
+          where: {
+            id,
+            status: 'BROUILLON',
+            emailReservation: { token, acceptedAttemptOrder, reference },
+          },
+          data: { status: 'ENVOYEE', reference, sequenceYear, sequenceNo },
+        });
+        if (count === 0) {
+          const current = await tx.invoice.findUnique({
+            where: { id },
+            select: { status: true, reference: true },
+          });
+          if (current && current.status !== 'BROUILLON' && current.reference === reference) return;
+          throw new ConflictException('La réservation ne correspond plus au brouillon.');
+        }
+        await tx.invoiceEmailReservation.delete({ where: { invoiceId: id, token } });
+      });
+    } catch {
+      this.logger.warn(
+        `Finalisation non confirmée après acceptation SMTP pour ${id} (${reference}).`,
+      );
+      throw new ServiceUnavailableException(
+        'Le transport a accepté le courriel, mais la mise à jour de la facture n’a pas été confirmée. Réessayez pour finaliser sans renvoyer le courriel.',
+      );
     }
   }
 
@@ -234,8 +317,8 @@ export class InvoiceMailingService {
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
-    tokenToRelease: string | undefined,
-  ): Promise<void> {
+    reservation: TraceReservation | undefined,
+  ): Promise<boolean> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
     const lastSuccessOrder = outcome === 'SUCCEEDED' ? attemptOrder : null;
@@ -262,16 +345,28 @@ export class InvoiceMailingService {
             "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
             "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
         `;
-        if (tokenToRelease !== undefined) {
+        if (reservation?.action === 'accept') {
+          await tx.invoiceEmailReservation.update({
+            where: {
+              invoiceId: id,
+              token: reservation.token,
+              reference: { not: null },
+              acceptedAttemptOrder: null,
+            },
+            data: { acceptedAttemptOrder: attemptOrder },
+          });
+        } else if (reservation?.action === 'release') {
           await tx.invoiceEmailReservation.delete({
-            where: { invoiceId: id, token: tokenToRelease },
+            where: { invoiceId: id, token: reservation.token },
           });
         }
       });
+      return true;
     } catch {
       this.logger.warn(
         `Persistance du résultat SMTP ${outcome} non confirmée pour la facture ${id}.`,
       );
+      return false;
     }
   }
 

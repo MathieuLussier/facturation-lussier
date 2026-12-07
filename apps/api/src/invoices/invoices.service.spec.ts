@@ -555,7 +555,7 @@ describe('InvoicesService', () => {
       const mailing = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
       await mailing[method](
         'inv1',
-        { to: 'client@example.test', subject: 'Document' },
+        { to: 'client@example.test', subject: 'Document', resend: true },
         fakePdf(),
         fakeIssuer(),
         mail,
@@ -579,7 +579,7 @@ describe('InvoicesService', () => {
     await expect(
       service.sendInvoice(
         'inv1',
-        { to: 'client@example.test', subject: 'Facture fictive' },
+        { to: 'client@example.test', subject: 'Facture fictive', resend: true },
         fakePdf(),
         fakeIssuer(),
         fakeMail(),
