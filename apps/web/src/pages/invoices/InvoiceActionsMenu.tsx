@@ -15,9 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Invoice, InvoiceStatus } from '@facturation/core';
-import { INVOICE_STATUS_LABEL } from '../../lib/invoice-status';
-
-const STATUSES: InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];
+import { invoiceStatusOptions, INVOICE_STATUS_LABEL } from '../../lib/invoice-status';
 
 const STATUS_ICON: Record<InvoiceStatus, LucideIcon> = {
   BROUILLON: FileEdit,
@@ -134,7 +132,7 @@ export function InvoiceActionsMenu({
           className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-border bg-surface p-1 shadow-lg"
         >
           <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-muted">Statut</p>
-          {STATUSES.map((s) => {
+          {invoiceStatusOptions(invoice.status).map((s) => {
             const StatusIcon = STATUS_ICON[s];
             const isCurrent = s === invoice.status;
             return (
