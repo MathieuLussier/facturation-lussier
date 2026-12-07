@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import {
@@ -86,9 +86,23 @@ export function InvoiceFormPage() {
   return <InvoiceForm key={id ?? 'new'} id={id} />;
 }
 
-function InvoiceForm({ id }: { id?: string }) {
+type InvoiceFormProps =
+  | { id?: string; embedded?: never }
+  | {
+      id?: never;
+      embedded: {
+        invoice: Invoice;
+        onSaved: (invoice: Invoice) => void;
+        onCancel: () => void;
+      };
+    };
+
+export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const navigate = useNavigate();
+  const initialInvoice = embedded?.invoice;
+  const id = initialInvoice?.id ?? routeId;
   const isEdit = Boolean(id);
+  const editHeading = useRef<HTMLHeadingElement>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [clients, setClients] = useState<Client[] | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -135,10 +149,11 @@ function InvoiceForm({ id }: { id?: string }) {
   // Mode édition : précharge la facture existante dans le formulaire.
   useEffect(() => {
     if (!isEdit || !id) return;
+    if (initialInvoice) editHeading.current?.focus();
     let active = true;
     void (async () => {
       try {
-        const inv = await getInvoice(id);
+        const inv = initialInvoice ?? (await getInvoice(id));
         if (!active) return;
         setInvoice(inv);
         setProjectId(inv.projectId ?? '');
@@ -158,7 +173,7 @@ function InvoiceForm({ id }: { id?: string }) {
     return () => {
       active = false;
     };
-  }, [isEdit, id]);
+  }, [isEdit, id, initialInvoice]);
 
   // La facture peut référencer un client hors de la première page ou un chantier archivé.
   const savedClient = invoice?.client;
@@ -277,6 +292,11 @@ function InvoiceForm({ id }: { id?: string }) {
     setHourlyRateProject(null);
   };
 
+  const finishSave = (saved: Invoice): void => {
+    if (embedded) embedded.onSaved(saved);
+    else navigate(`/invoices/${saved.id}`);
+  };
+
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     if (!canSubmit || !selectedClient) return;
@@ -322,7 +342,7 @@ function InvoiceForm({ id }: { id?: string }) {
                 ? new Date(dueDate).toISOString()
                 : null,
         });
-        navigate(`/invoices/${inv.id}`);
+        finishSave(inv);
         return;
       }
       const payload: CreateInvoiceRequest = {
@@ -335,7 +355,7 @@ function InvoiceForm({ id }: { id?: string }) {
         lines: invoiceLines,
       };
       const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
-      navigate(`/invoices/${inv.id}`);
+      finishSave(inv);
     } catch (err) {
       setError(invoiceSaveError(err, isEdit));
     } finally {
@@ -345,17 +365,28 @@ function InvoiceForm({ id }: { id?: string }) {
 
   return (
     <div className="space-y-6" inert={hourlyRateProject !== null}>
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-bold tracking-tight">
-          {isEdit ? 'Modifier la facture' : 'Nouvelle facture'}
-        </h1>
-        <Link
-          to="/invoices"
-          className="text-sm text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-        >
-          ← Factures
-        </Link>
-      </div>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
+          <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
+            Facture en cours de modification · {embedded.invoice.reference ?? 'Brouillon'}
+          </h1>
+          <Button type="button" variant="secondary" disabled={submitting} onClick={embedded.onCancel}>
+            Annuler les modifications
+          </Button>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-4">
+          <h1 className="text-2xl font-bold tracking-tight">
+            {isEdit ? 'Modifier la facture' : 'Nouvelle facture'}
+          </h1>
+          <Link
+            to="/invoices"
+            className="text-sm text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            ← Factures
+          </Link>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">

@@ -32,6 +32,7 @@ import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
 import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
+import { InvoiceForm } from './InvoiceFormPage';
 
 /** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
 function isOverdue(invoice: Invoice): boolean {
@@ -53,6 +54,7 @@ export function InvoiceDetailPage() {
   const { notify } = useToast();
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [sendModal, setSendModal] = useState<{ open: boolean; mode: 'send' | 'remind' }>({
@@ -188,6 +190,23 @@ export function InvoiceDetailPage() {
     setInvoice((prev) => (prev ? { ...prev, attachments: list } : prev));
   };
 
+  useEffect(() => setEditingInvoice(null), [id]);
+
+  const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
+  const startEditing = (): void => {
+    if (invoice?.editable && invoice.id === id && !invoiceToEdit) setEditingInvoice(invoice);
+  };
+  const finishEditing = (saved: Invoice): void => {
+    setInvoice((current) => {
+      if (current?.id !== saved.id) return current;
+      // Une pièce jointe peut avoir été modifiée pendant la saisie ou l’enregistrement.
+      return current.attachments === invoiceToEdit?.attachments
+        ? saved
+        : { ...saved, attachments: current.attachments };
+    });
+    setEditingInvoice((current) => (current?.id === saved.id ? null : current));
+  };
+
   const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
   const ribbon = invoice ? ribbonFor(invoice) : null;
   const client = invoice?.client;
@@ -207,8 +226,8 @@ export function InvoiceDetailPage() {
           Factures
         </Link>
         <div className="flex flex-wrap items-center gap-2">
-          {invoice?.editable && (
-            <Button variant="secondary" disabled={busy} onClick={() => navigate(`/invoices/${invoice.id}/edit`)}>
+          {invoice?.editable && !invoiceToEdit && (
+            <Button variant="secondary" disabled={busy} onClick={startEditing}>
               <Pencil className="h-4 w-4" aria-hidden="true" />
               Modifier
             </Button>
@@ -249,7 +268,7 @@ export function InvoiceDetailPage() {
                 busy={busy}
                 onSetStatus={(s) => void changeStatus(s)}
                 onRequestPayee={() => setPaymentModalOpen(true)}
-                onEdit={() => navigate(`/invoices/${invoice.id}/edit`)}
+                onEdit={startEditing}
                 onSend={() => setSendModal({ open: true, mode: 'send' })}
                 onRemind={() => setSendModal({ open: true, mode: 'remind' })}
                 onDownloadPdf={() => void downloadPdf()}
@@ -282,8 +301,18 @@ export function InvoiceDetailPage() {
 
       {invoice && (
         <>
+          {invoiceToEdit && (
+            <InvoiceForm
+              key={invoiceToEdit.id}
+              embedded={{
+                invoice: invoiceToEdit,
+                onSaved: finishEditing,
+                onCancel: () => setEditingInvoice(null),
+              }}
+            />
+          )}
           {/* Carte document façon Odoo */}
-          <div className="relative overflow-hidden rounded-xl border border-border bg-surface p-6 shadow-sm sm:p-8">
+          {!invoiceToEdit && <div className="relative overflow-hidden rounded-xl border border-border bg-surface p-6 shadow-sm sm:p-8">
             {ribbon && (
               <span
                 className={`pointer-events-none absolute -right-12 top-6 w-44 rotate-45 py-1 text-center text-xs font-bold uppercase tracking-wider text-white shadow-md ${ribbon.cls}`}
@@ -353,10 +382,10 @@ export function InvoiceDetailPage() {
                 )}
               </dl>
             </div>
-          </div>
+          </div>}
 
           {/* Lignes + totaux */}
-          <Card>
+          {!invoiceToEdit && <Card>
             <div className="overflow-x-auto rounded-t-lg">
               <table className="w-full text-sm">
                 <thead className="bg-surface-2 text-left text-muted">
@@ -397,9 +426,9 @@ export function InvoiceDetailPage() {
                 <dd className="text-fg">{formatCents(invoice.totalCents)}</dd>
               </div>
             </dl>
-          </Card>
+          </Card>}
 
-          {invoice.notes && (
+          {!invoiceToEdit && invoice.notes && (
             <Card padded>
               <p className="text-sm text-muted">{invoice.notes}</p>
             </Card>
