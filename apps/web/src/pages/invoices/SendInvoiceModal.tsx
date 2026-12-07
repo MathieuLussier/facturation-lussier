@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { formatCents, type Invoice } from '@facturation/core';
+import { invoiceSendError } from '../../lib/invoice-errors';
 import { sendInvoice, sendInvoiceReminder } from '../../lib/invoices';
 import { showInvoicePdf } from '../../lib/invoice-pdf';
 
@@ -112,7 +113,7 @@ export function SendInvoiceModal({
       onSent();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erreur lors de l'envoi du courriel.");
+      setError(invoiceSendError(err));
       if (mode === 'send') onSendFailed?.();
     } finally {
       setSubmitting(false);

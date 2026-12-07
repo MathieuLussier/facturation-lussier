@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from 'react';
 import { Button, Input, Modal } from '@facturation/ui';
 import type { Project } from '@facturation/core';
+import { hourlyRateSaveError } from '../../lib/invoice-errors';
 import { HOURLY_RATE_ERROR, parseHourlyRate, updateProject } from '../../lib/projects';
 
 interface ProjectHourlyRateDialogProps {
@@ -32,7 +33,7 @@ export function ProjectHourlyRateDialog({ project, onCancel, onSaved }: ProjectH
     try {
       onSaved(await updateProject(project.id, { hourlyRateCents }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erreur lors de l'enregistrement.");
+      setError(hourlyRateSaveError(err));
     } finally {
       setSaving(false);
     }

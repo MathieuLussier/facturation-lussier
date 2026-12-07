@@ -10,7 +10,7 @@ import type {
   SendInvoiceResponse,
   UpdateInvoiceRequest,
 } from '@facturation/core';
-import { apiFetch, apiFetchBlob } from './api';
+import { ApiError, ApiNetworkError, apiFetch, apiFetchBlob } from './api';
 
 export interface ListInvoicesParams {
   page?: number;
@@ -137,13 +137,36 @@ export async function downloadInvoicePdf(id: string, refOrNumber: string | numbe
 // Pièces jointes (les endpoints retournent la liste à jour)
 // ---------------------------------------------------------------------------
 
-export function uploadInvoiceAttachment(invoiceId: string, file: File): Promise<InvoiceAttachment[]> {
+function attachmentUploadErrorMessage(error: unknown): string {
+  const checkAttachments = 'Rechargez la facture et vérifiez ses pièces jointes avant de réessayer.';
+  if (error instanceof ApiNetworkError) {
+    return `Connexion réseau interrompue. ${checkAttachments}`;
+  }
+  if (error instanceof ApiError) {
+    if (error.status === 400) {
+      return 'Fichier invalide ou non pris en charge. Choisissez un fichier PDF, PNG ou JPEG lisible.';
+    }
+    if (error.status === 413) {
+      return 'Le fichier dépasse la limite de 15 Mo. Choisissez un fichier plus petit.';
+    }
+    if (error.status >= 500) {
+      return `Le serveur ne confirme pas le téléversement. ${checkAttachments}`;
+    }
+  }
+  return `Téléversement non confirmé. ${checkAttachments}`;
+}
+
+export async function uploadInvoiceAttachment(invoiceId: string, file: File): Promise<InvoiceAttachment[]> {
   const formData = new FormData();
   formData.append('file', file);
-  return apiFetch<InvoiceAttachment[]>(`/invoices/${invoiceId}/attachments`, {
-    method: 'POST',
-    body: formData,
-  });
+  try {
+    return await apiFetch<InvoiceAttachment[]>(`/invoices/${invoiceId}/attachments`, {
+      method: 'POST',
+      body: formData,
+    });
+  } catch (error) {
+    throw new Error(attachmentUploadErrorMessage(error));
+  }
 }
 
 export function renameInvoiceAttachment(

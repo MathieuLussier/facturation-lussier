@@ -4,7 +4,8 @@ import type { Invoice } from '@facturation/core';
 const invoicePath = '/invoices/fiction';
 const successTime = '2026-12-04T14:00:00.000Z';
 const failureTime = '2026-12-04T14:15:00.000Z';
-const emailError = "Impossible d'envoyer le courriel. Vérifiez la configuration SMTP.";
+const internalDetail = 'Détail interne fictif de l’envoi';
+const serverMessage = 'Le serveur ne confirme pas l’envoi. Vérifiez son état avant de réessayer.';
 
 const draft: Invoice = {
   id: 'fiction',
@@ -70,13 +71,13 @@ async function mockInvoiceApi(page: Page, outcomes: Array<'SUCCEEDED' | 'FAILED'
           recipients: [to],
           subject,
           outcome,
-          errorMessage: succeeded ? null : emailError,
+          errorMessage: succeeded ? null : internalDetail,
           lastSuccessAt: succeeded ? successTime : (invoice.emailTrace?.lastSuccessAt ?? null),
         },
       };
       return succeeded
         ? route.fulfill({ status: 201, json: { sent: true, newStatus: 'ENVOYEE' } })
-        : route.fulfill({ status: 503, json: { message: emailError } });
+        : route.fulfill({ status: 503, json: { message: internalDetail } });
     }
     return route.fulfill({ status: 404 });
   });
@@ -116,9 +117,11 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   } finally {
     finishRequest();
   }
-  await expect(dialog.getByRole('alert')).toHaveText(emailError);
+  await expect(dialog.getByRole('alert')).toHaveText(serverMessage);
   await expect(dialog.getByRole('button', { name: 'Envoyer', exact: true })).toBeEnabled();
-  await expect(trace).toContainText('Échec');
+  await expect(
+    trace.getByText('Envoi non confirmé. Vérifiez avant de renvoyer.', { exact: true }),
+  ).toBeVisible();
   await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('rejet@example.test');
   await expect(dialog.getByLabel('Objet')).toHaveValue('Sujet fictif rejeté');
   await expect(dialog.locator('#send-body')).toHaveValue('Message fictif à conserver');
@@ -128,7 +131,7 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(page.getByRole('heading', { name: 'Brouillon' })).toBeVisible();
   await expect(trace).toContainText('rejet@example.test');
   await expect(trace).toContainText('Sujet fictif rejeté');
-  await expect(trace).toContainText(emailError);
+  await expect(page.getByText(internalDetail)).toBeHidden();
   await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
   await expect(trace).not.toContainText('Dernier envoi réussi');
 });
@@ -148,12 +151,14 @@ test('affiche le succès puis distingue sa date de celle du nouvel échec', asyn
 
   const second = await compose(page, 'nouveau@example.test', 'Sujet fictif en échec');
   await second.getByRole('button', { name: 'Envoyer', exact: true }).click();
-  await expect(second.getByRole('alert')).toHaveText(emailError);
+  await expect(second.getByRole('alert')).toHaveText(serverMessage);
   await second.getByRole('button', { name: 'Annuler' }).click();
 
   await expect(page.getByRole('heading', { name: 'FAC-2026-0001' })).toBeVisible();
   await expect(page.getByText('2030-01-20', { exact: true })).toBeVisible();
-  await expect(trace).toContainText('Échec');
+  await expect(
+    trace.getByText('Envoi non confirmé. Vérifiez avant de renvoyer.', { exact: true }),
+  ).toBeVisible();
   await expect(trace).toContainText('nouveau@example.test');
   await expect(trace).toContainText('Sujet fictif en échec');
   await expect(trace.getByText('Date et heure').locator('..').locator('time')).toHaveAttribute(
@@ -164,3 +169,41 @@ test('affiche le succès puis distingue sa date de celle du nouvel échec', asyn
     trace.getByText('Dernier envoi réussi').locator('..').locator('time'),
   ).toHaveAttribute('datetime', successTime);
 });
+
+for (const { name, status, message } of [
+  {
+    name: 'validation',
+    status: 400,
+    message: 'Vérifiez le destinataire, l’objet, le message et les pièces jointes.',
+  },
+  {
+    name: 'réseau',
+    status: null,
+    message:
+      'Connexion réseau indisponible. Rétablissez-la et vérifiez l’état de l’envoi avant de réessayer.',
+  },
+]) {
+  test(`explique l’erreur d’envoi (${name}) sans perdre le brouillon`, async ({ page }) => {
+    await mockInvoiceApi(page, []);
+    await page.route(`**/api${invoicePath}/send`, (route) =>
+      status === null
+        ? route.abort('internetdisconnected')
+        : route.fulfill({ status, json: { message: [internalDetail] } }),
+    );
+    const dialog = await compose(page, 'brouillon@example.test', 'Objet fictif');
+    await dialog.locator('#send-body').fill('Message fictif');
+    const attachment = dialog.getByRole('checkbox', { name: /note-fictive.pdf/ });
+    await attachment.uncheck();
+    await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+
+    await expect(dialog.getByRole('alert')).toHaveText(message);
+    await expect(page.getByText(internalDetail)).toBeHidden();
+    await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('brouillon@example.test');
+    await expect(dialog.getByLabel('Objet')).toHaveValue('Objet fictif');
+    await expect(dialog.locator('#send-body')).toHaveValue('Message fictif');
+    await expect(attachment).not.toBeChecked();
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon' })).toBeVisible();
+    await expect(page.getByText('note-fictive.pdf', { exact: true })).toBeVisible();
+  });
+}
