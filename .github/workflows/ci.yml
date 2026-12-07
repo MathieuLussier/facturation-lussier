@@ -144,17 +144,33 @@ jobs:
           E2E_EMAIL: ${{ env.ADMIN_EMAIL }}
           E2E_PASSWORD: ${{ env.ADMIN_PASSWORD }}
         run: |
-          # Démarre l'API (dist) et le web (vite) en arrière-plan.
-          ( cd apps/api && API_PORT=4001 node dist/main.js ) &
           npm run -w @facturation/web dev &
-          # Attend que les deux répondent (max ~60 s).
-          for i in $(seq 1 30); do
-            api=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4001/health || true)
-            web=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000 || true)
-            [ "$api" = "200" ] && [ "$web" = "200" ] && break
-            sleep 2
+          api_pid=
+          stop_api() {
+            if [ -n "$api_pid" ]; then
+              kill "$api_pid" 2>/dev/null || true
+              wait "$api_pid" 2>/dev/null || true
+              api_pid=
+            fi
+          }
+          trap stop_api EXIT
+          # Une instance par lot évite de cumuler les connexions des suites
+          # dans la même fenêtre de limitation. Les migrations et le seed sont partagés.
+          for shard in 1/2 2/2; do
+            (cd apps/api && API_PORT=4001 exec node dist/main.js) &
+            api_pid=$!
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost:4001/health >/dev/null 2>&1 &&
+                 curl -fsS http://localhost:4000 >/dev/null 2>&1; then
+                break
+              fi
+              sleep 2
+            done
+            curl -fsS http://localhost:4001/health >/dev/null
+            curl -fsS http://localhost:4000 >/dev/null
+            npm run test:e2e -- --shard="$shard"
+            stop_api
           done
-          npm run test:e2e
 
       - name: Upload Playwright report on failure
         if: failure()

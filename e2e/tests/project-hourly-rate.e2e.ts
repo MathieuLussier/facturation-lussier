@@ -429,9 +429,8 @@ for (const hourlyRateCents of [13275, null]) {
       releaseList = resolve;
     });
     await page.route(delayedList, async (route) => {
-      const response = await route.fetch();
       await listPending;
-      await route.fulfill({ response });
+      await route.continue();
     });
 
     const catalog = page.getByRole('combobox', { name: 'Choisir un produit du catalogue' });
@@ -469,6 +468,7 @@ for (const hourlyRateCents of [13275, null]) {
     await expect(clientSelect).toHaveValue(client.id);
     await expect(projectSelect).toHaveValue(project.id);
     await expect(addLine).toBeEnabled();
+    await page.unroute(delayedList);
     await expect(price(0)).toHaveValue('105.25');
     await addLine.click();
     await catalog.nth(1).selectOption(service.id);

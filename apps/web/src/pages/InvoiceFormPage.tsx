@@ -12,7 +12,7 @@ import {
   type Product,
   type Project,
 } from '@facturation/core';
-import { ApiError } from '../lib/api';
+import { invoiceLoadError, invoiceSaveError } from '../lib/invoice-errors';
 import { listClients } from '../lib/clients';
 import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
@@ -110,7 +110,7 @@ function InvoiceForm({ id }: { id?: string }) {
   useEffect(() => {
     let active = true;
     const showError = (err: unknown) => {
-      if (active) setError(err instanceof Error ? err.message : 'Erreur de chargement.');
+      if (active) setError(invoiceLoadError(err));
     };
     void listClients({ pageSize: 100 }).then(({ items }) => {
       if (active) setClients(items);
@@ -152,7 +152,7 @@ function InvoiceForm({ id }: { id?: string }) {
         setNotes(inv.notes ?? '');
         setLines(inv.lines.length > 0 ? inv.lines.map(savedLineDraft) : [{ ...EMPTY_LINE }]);
       } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'Erreur de chargement.');
+        if (active) setError(invoiceLoadError(err));
       }
     })();
     return () => {
@@ -337,7 +337,7 @@ function InvoiceForm({ id }: { id?: string }) {
       const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
       navigate(`/invoices/${inv.id}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Erreur lors de l'enregistrement.");
+      setError(invoiceSaveError(err));
     } finally {
       setSubmitting(false);
     }

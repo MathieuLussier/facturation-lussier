@@ -18,6 +18,7 @@ import {
   uploadInvoiceAttachment,
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
+import { invoiceLoadError } from '../lib/invoice-errors';
 import { showInvoicePdf, type InvoicePdfAction } from '../lib/invoice-pdf';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
@@ -68,7 +69,14 @@ export function InvoiceDetailPage() {
     error,
     reload: load,
   } = useApiResource(
-    () => (id ? getInvoice(id) : Promise.reject(new Error('Facture introuvable'))),
+    async () => {
+      if (!id) throw new Error('Facture introuvable. Revenez à la liste des factures.');
+      try {
+        return await getInvoice(id);
+      } catch (err) {
+        throw new Error(invoiceLoadError(err));
+      }
+    },
     [id],
   );
 

@@ -23,7 +23,7 @@ export function InvoiceEmailTraceCard({ trace }: { trace: InvoiceEmailTrace | nu
             <dt className="text-muted">Résultat</dt>
             <dd className={failed ? 'font-medium text-danger' : 'font-medium text-success'}>
               {failed ? 'Échec' : 'Réussi'}
-              {trace.errorMessage && <p className="font-normal">{trace.errorMessage}</p>}
+              {failed && <p className="font-normal">Le courriel n’a pas été envoyé.</p>}
             </dd>
           </div>
           <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
