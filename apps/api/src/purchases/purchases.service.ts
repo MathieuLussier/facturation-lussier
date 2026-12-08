@@ -89,19 +89,12 @@ export class PurchasesService {
     const path = receiptPath(receiptId);
     await link(file.tempPath, path);
 
-    const { count } = await purchases
-      .updateMany({
-        where: { id, receiptId: previousId },
-        data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
-      })
-      .catch(async (error: unknown) => {
-        // Après une perte de connexion, la mise à jour peut déjà avoir été validée.
-        const current = await purchases
-          .findUnique({ where: { id }, select: { receiptId: true } })
-          .catch(() => undefined);
-        if (current !== undefined && current?.receiptId !== receiptId) await discardUpload(path);
-        throw error;
-      });
+    // Si la réponse se perd, l'écriture peut encore aboutir après une relecture.
+    // Laisser les deux fichiers en place tant que l'issue de l'écriture est inconnue.
+    const { count } = await purchases.updateMany({
+      where: { id, receiptId: previousId },
+      data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
+    });
 
     if (count === 0) {
       await discardUpload(path);
