@@ -276,12 +276,22 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     (c) => c.companyId === clientId && c.isBillingContact && !c.archivedAt,
   );
   const isNewInvoiceWithProject = !isEdit && Boolean(selectedProject);
-  const billingContactOptions =
+  const availableBillingContacts =
     isEdit && selectedProject
       ? linkedBillingContacts
       : selectedClientBillingContacts.filter(
           (contact) => !linkedBillingContacts.some(({ id }) => id === contact.id),
         );
+  // Conserve le contact enregistré quand l’édition porte sur le même client et chantier.
+  const savedContact = invoice?.billingContact;
+  const billingContactOptions =
+    invoice?.projectId === projectId &&
+    invoice.clientId === clientId &&
+    savedContact?.companyId === clientId &&
+    savedContact.id === invoice.billingContactId &&
+    !availableBillingContacts.some(({ id }) => id === savedContact.id)
+      ? [...availableBillingContacts, savedContact]
+      : availableBillingContacts;
   const contactOptions = (contacts: Contact[]) =>
     contacts.map((contact) => (
       <option key={contact.id} value={contact.id}>

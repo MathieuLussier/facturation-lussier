@@ -15,7 +15,7 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
   return response.json();
 }
 
-test('sélectionne les contacts du chantier et laisse le choix du client sur une nouvelle facture', async ({
+test('sélectionne les contacts du chantier et conserve le contact du client à la réouverture de la facture', async ({
   page,
 }) => {
   const loginResponse = page.waitForResponse('**/api/auth/login');
@@ -37,20 +37,20 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
     post<Contact>('contacts', { companyId, name, title, isBillingContact: true });
   const contacts: Contact[] = [];
   for (const [index, name] of [
-    '01 Alpha',
+    '01 Camille',
     '02 Bravo',
     '03 Charlie',
     '04 Delta',
     '05 Écho',
     '05 Écho',
     '07 Golf',
-    '08 Terminus',
+    '08 Sophie',
   ].entries()) {
     contacts.push(await addContact(client.id, name, `Équipe ${index + 1}`));
   }
   const clientContact = contacts[0]!;
   const selectedContact = contacts[7]!;
-  const otherContact = await addContact(otherClient.id, '00 Terminus externe');
+  const otherContact = await addContact(otherClient.id, '00 Sophie externe');
   const archived = await addContact(client.id, '00 Contact archivé');
   await read<Contact>(patch(`contacts/${archived.id}/archive`, {}));
   const historicalContact = await addContact(client.id, '00 Contact historique');
@@ -82,7 +82,7 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
   expect(foundIds).toHaveLength(contacts.length);
   expect(new Set(foundIds)).toEqual(new Set(contacts.map(({ id }) => id)));
   expect(
-    (await get<BillingContactOptionsPage>(`${optionsPath}&search=terminus`)).items.map(
+    (await get<BillingContactOptionsPage>(`${optionsPath}&search=sophie`)).items.map(
       ({ id }) => id,
     ),
   ).toEqual([selectedContact.id]);
@@ -149,23 +149,63 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
   }
   await expect(results.getByRole('checkbox')).toHaveCount(5);
   await page.unroute(firstOptions);
-  await expect(results.getByRole('checkbox', { name: /08 Terminus/ })).toHaveCount(0);
+  await expect(results.getByRole('checkbox', { name: /08 Sophie/ })).toHaveCount(0);
+  await page.route(
+    `**/api/${optionsPath}&cursor=${first.nextCursor}`,
+    async (route) => {
+      const response = await route.fetch();
+      const nextPage: BillingContactOptionsPage = await response.json();
+      await route.fulfill({
+        response,
+        json: { ...nextPage, items: [first.items[0], ...nextPage.items] },
+      });
+    },
+    { times: 1 },
+  );
   await results.hover();
   await page.mouse.wheel(0, 250);
   await expect(results.getByRole('checkbox')).toHaveCount(8);
+  await expect(results.getByRole('checkbox', { name: /01 Camille/ })).toHaveCount(1);
   await expect(results.getByRole('checkbox', { name: /05 Écho/ })).toHaveCount(2);
-  await results.getByRole('checkbox', { name: /08 Terminus/ }).check();
+  await results.getByRole('checkbox', { name: /08 Sophie/ }).check();
 
   await search.fill('introuvable');
   await expect(dialog.getByRole('status')).toHaveText('Aucun contact de facturation trouvé.');
   await expect(selected.getByText(selectedContact.name)).toBeVisible();
-  const failingSearch = `**/api/${optionsPath}&search=terminus`;
+  const failingSearch = `**/api/${optionsPath}&search=sophie`;
   await page.route(failingSearch, (route) => route.fulfill({ status: 503 }), { times: 1 });
-  await search.fill('terminus');
+  await search.fill('sophie');
   await expect(dialog.getByRole('alert')).toHaveText('Impossible de charger les contacts.');
   await dialog.getByRole('button', { name: 'Réessayer' }).click();
   await expect(results.getByRole('checkbox')).toHaveCount(1);
-  await expect(results.getByRole('checkbox', { name: /08 Terminus/ })).toBeChecked();
+  await expect(results.getByRole('checkbox', { name: /08 Sophie/ })).toBeChecked();
+
+  const obsoleteSearch = `**/api/${optionsPath}&search=camille`;
+  const releaseObsolete = Promise.withResolvers<void>();
+  await page.route(
+    obsoleteSearch,
+    async (route) => {
+      await releaseObsolete.promise;
+      await route.fulfill({ json: { items: [clientContact], nextCursor: null } });
+    },
+    { times: 1 },
+  );
+  try {
+    const obsoleteRequestStarted = page.waitForRequest(obsoleteSearch);
+    await search.fill('camille');
+    const obsoleteRequest = await obsoleteRequestStarted;
+    const canceled = page.waitForEvent('requestfailed', {
+      predicate: (request) => request === obsoleteRequest,
+      timeout: 5000,
+    });
+    await search.fill('sophie');
+    await canceled;
+    await expect(results.getByRole('checkbox', { name: /08 Sophie/ })).toBeChecked();
+  } finally {
+    releaseObsolete.resolve();
+  }
+  await expect(results.getByRole('checkbox')).toHaveCount(1);
+  await expect(results.getByRole('checkbox', { name: /01 Camille/ })).toHaveCount(0);
   await saveProject();
   expect(
     new Set((await get<Project>(`projects/${projectA.id}`)).billingContacts.map(({ id }) => id)),
@@ -176,13 +216,13 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
   await expect(selected.getByText(selectedContact.name)).toBeVisible();
   await openContacts();
   await expect(results.getByRole('checkbox')).toHaveCount(5);
-  await expect(results.getByRole('checkbox', { name: /08 Terminus/ })).toHaveCount(0);
+  await expect(results.getByRole('checkbox', { name: /08 Sophie/ })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
   await openProject(projectB);
   await openContacts();
-  await search.fill('terminus');
+  await search.fill('sophie');
   await expect(results.getByRole('checkbox')).toHaveCount(1);
-  await results.getByRole('checkbox', { name: /08 Terminus/ }).check();
+  await results.getByRole('checkbox', { name: /08 Sophie/ }).check();
   await saveProject();
   expect(
     (await get<Project>(`projects/${projectB.id}`)).billingContacts.map(({ id }) => id),
@@ -236,6 +276,34 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
     projectId: projectB.id,
     billingContactId: clientContact.id,
   });
+
+  await expect(page.getByText(clientContact.name, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expect(contactSelect).toHaveValue(clientContact.id);
+  await expect(contactSelect.locator('option:checked')).toContainText(clientContact.name);
+  await expect(contactSelect.locator(`option[value="${clientContact.id}"]`)).toHaveCount(1);
+  await expect(contactSelect.locator(`option[value="${selectedContact.id}"]`)).toHaveCount(1);
+  await expect(contactSelect.locator(`option[value="${contacts[1]!.id}"]`)).toHaveCount(0);
+
+  const notes = 'Notes fictives modifiées en conservant Camille';
+  await page.getByLabel('Notes', { exact: true }).fill(notes);
+  const updateResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/invoices/${created.id}`) &&
+      response.request().method() === 'PATCH',
+  );
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  expect((await updateResponse).status()).toBe(200);
+  await expect(contactSelect).toBeHidden();
+  await expect(page.getByText(clientContact.name, { exact: true })).toBeVisible();
+  expect(await get<Invoice>(`invoices/${created.id}`)).toMatchObject({
+    projectId: projectB.id,
+    billingContactId: clientContact.id,
+    notes,
+  });
+  expect(
+    (await get<Project>(`projects/${projectB.id}`)).billingContacts.map(({ id }) => id),
+  ).toEqual([selectedContact.id]);
 
   const withoutProject = await post<Invoice>('invoices', {
     clientId: client.id,
