@@ -132,11 +132,9 @@ export async function apiFetch<T>(
 
   if (response.status === 401 && !retried && _refreshFn) {
     const newToken = await _refreshFn();
-    if (newToken) {
-      setAccessToken(newToken);
+    if (newToken && newToken === getAccessToken()) {
       return apiFetch<T>(path, options, true);
     }
-    setAccessToken(null);
     throw new ApiError(401, httpErrorMessage(401));
   }
 
@@ -178,11 +176,9 @@ export async function apiFetchBlob(path: string, retried = false): Promise<Blob>
 
   if (response.status === 401 && !retried && _refreshFn) {
     const newToken = await _refreshFn();
-    if (newToken) {
-      setAccessToken(newToken);
+    if (newToken && newToken === getAccessToken()) {
       return apiFetchBlob(path, true);
     }
-    setAccessToken(null);
     throw new ApiError(401, httpErrorMessage(401));
   }
 
@@ -198,10 +194,11 @@ export async function apiFetchBlob(path: string, retried = false): Promise<Blob>
 
 /** POST /api/auth/login */
 export async function login(credentials: LoginRequest): Promise<AuthTokens> {
-  return apiFetch<AuthTokens>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
-  });
+  return apiFetch<AuthTokens>(
+    '/auth/login',
+    { method: 'POST', body: JSON.stringify(credentials) },
+    true,
+  );
 }
 
 /**
@@ -217,7 +214,7 @@ export async function refreshTokens(): Promise<AuthTokens | null> {
       headers: { 'Content-Type': 'application/json' },
     });
     if (response.status === 200) {
-      return response.json() as Promise<AuthTokens>;
+      return await (response.json() as Promise<AuthTokens>);
     }
     return null;
   } catch {
@@ -225,14 +222,21 @@ export async function refreshTokens(): Promise<AuthTokens | null> {
   }
 }
 
-/** POST /api/auth/logout — nécessite un token Bearer. */
-export async function logout(): Promise<void> {
-  return apiFetch<void>('/auth/logout', { method: 'POST' });
+/** Révocation serveur avec le dernier Bearer, sans renouvellement automatique. */
+export async function logout(accessToken: string): Promise<void> {
+  const response = await fetch(buildApiPath('/auth/logout'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    credentials: 'include',
+  });
+  if (response.status !== 204) {
+    throw new ApiError(response.status, httpErrorMessage(response.status));
+  }
 }
 
 /** GET /api/auth/me — retourne l'utilisateur courant. */
 export async function me(): Promise<MeResponse> {
-  return apiFetch<MeResponse>('/auth/me');
+  return apiFetch<MeResponse>('/auth/me', {}, true);
 }
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { AuthUser } from '@facturation/core';
 import {
+  getAccessToken,
   login as apiLogin,
   logout as apiLogout,
   me,
@@ -27,6 +28,7 @@ export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 export interface AuthContextValue {
   user: AuthUser | null;
   status: AuthStatus;
+  logoutUnconfirmed: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -45,120 +47,193 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
+const LOGOUT_KEY = 'facturation.auth.logout';
+type LogoutMarker = 'unconfirmed' | 'confirmed';
+
+function readLogoutMarker(): LogoutMarker | null {
+  try {
+    const marker = window.localStorage.getItem(LOGOUT_KEY);
+    return marker === 'unconfirmed' || marker === 'confirmed' ? marker : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLogoutMarker(marker: LogoutMarker | null): void {
+  try {
+    if (marker) {
+      window.localStorage.setItem(LOGOUT_KEY, marker);
+    } else {
+      window.localStorage.removeItem(LOGOUT_KEY);
+    }
+  } catch {
+    // Le provider garde aussi la déconnexion en mémoire pour cet onglet.
+  }
+}
+
+// Les onglets partagent le cookie. Sur les navigateurs qui offrent Web Locks,
+// le suivant attend que la réponse ait renouvelé le cookie avant son appel.
+async function withSessionCookie<T>(run: () => Promise<T>): Promise<T> {
+  return navigator.locks ? await navigator.locks.request('facturation.auth.cookie', run) : run();
+}
+
 export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [status, setStatus] = useState<AuthStatus>('loading');
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(
+    () => readLogoutMarker() === 'unconfirmed',
+  );
+  const logoutMarker = useRef(readLogoutMarker());
+  const authGeneration = useRef(0);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Ref vers performRefresh pour éviter la dépendance circulaire
   const performRefreshRef = useRef<(() => Promise<string | null>) | null>(null);
-  // Refresh en cours : garantit un seul appel réseau concurrent (single-flight).
   const inFlightRefreshRef = useRef<Promise<string | null> | null>(null);
 
-  /** Programme un re-refresh automatique avant expiration. */
+  const clearIdentity = useCallback(() => {
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+    }
+    setAccessToken(null);
+    setUser(null);
+    setStatus('unauthenticated');
+  }, []);
+
   const scheduleRefresh = useCallback((expiresInSec: number) => {
     if (refreshTimerRef.current) {
       clearTimeout(refreshTimerRef.current);
     }
-    const delay = refreshDelayMs(expiresInSec);
     refreshTimerRef.current = setTimeout(() => {
       void performRefreshRef.current?.();
-    }, delay);
+    }, refreshDelayMs(expiresInSec));
   }, []);
 
-  /**
-   * Tente un refresh du token. Retourne le nouveau token ou null.
-   *
-   * Single-flight : si un refresh est déjà en cours, on réutilise sa promesse au
-   * lieu d'en lancer un second. Les refresh tokens sont à usage unique (rotation
-   * + détection de réutilisation côté API) ; deux appels concurrents avec le même
-   * cookie (ex. double montage React StrictMode, ou plusieurs 401 simultanés)
-   * feraient révoquer toutes les sessions → déconnexion au rechargement.
-   */
   const performRefresh = useCallback(async (): Promise<string | null> => {
+    if (logoutMarker.current || readLogoutMarker()) {
+      return null;
+    }
     if (inFlightRefreshRef.current) {
       return inFlightRefreshRef.current;
     }
-    const run = (async (): Promise<string | null> => {
+
+    const generation = authGeneration.current;
+    const isCurrent = () =>
+      generation === authGeneration.current && !logoutMarker.current && !readLogoutMarker();
+
+    const run = withSessionCookie(async () => {
+      if (!isCurrent()) return null;
       const tokens = await refreshTokens();
+      if (!isCurrent()) return null;
       if (!tokens) {
-        setAccessToken(null);
-        setUser(null);
-        setStatus('unauthenticated');
+        clearIdentity();
         return null;
       }
       setAccessToken(tokens.accessToken);
       scheduleRefresh(tokens.expiresInSec);
       return tokens.accessToken;
-    })();
+    });
     inFlightRefreshRef.current = run;
     try {
       return await run;
     } finally {
       inFlightRefreshRef.current = null;
     }
-  }, [scheduleRefresh]);
+  }, [clearIdentity, scheduleRefresh]);
 
-  // Synchronise la ref avec la fonction courante
   performRefreshRef.current = performRefresh;
 
-  /** Silent refresh au montage de l'app. */
   useEffect(() => {
     registerRefreshFn(performRefresh);
+    let mounted = true;
+    const generation = authGeneration.current;
+    const isCurrent = () => mounted && generation === authGeneration.current;
+
+    const syncLogout = (event: StorageEvent) => {
+      if (event.key !== LOGOUT_KEY) return;
+      const marker = readLogoutMarker();
+      if (!marker) return;
+      if (!logoutMarker.current) {
+        authGeneration.current += 1;
+        clearIdentity();
+      }
+      logoutMarker.current = marker;
+      setLogoutUnconfirmed(marker === 'unconfirmed');
+    };
+    window.addEventListener('storage', syncLogout);
 
     const silentRefresh = async () => {
       const newToken = await performRefresh();
+      if (!isCurrent()) return;
       if (!newToken) {
-        setStatus('unauthenticated');
+        clearIdentity();
         return;
       }
       try {
         const userData = await me();
+        if (!isCurrent() || readLogoutMarker()) return;
         setUser(userData);
         setStatus('authenticated');
       } catch {
-        setAccessToken(null);
-        setUser(null);
-        setStatus('unauthenticated');
+        if (isCurrent()) clearIdentity();
       }
     };
 
     void silentRefresh();
 
     return () => {
+      mounted = false;
+      window.removeEventListener('storage', syncLogout);
       if (refreshTimerRef.current) {
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [performRefresh]);
+  }, [clearIdentity, performRefresh]);
 
   const login = useCallback(
-    async (email: string, password: string): Promise<void> => {
-      const tokens = await apiLogin({ email, password });
-      setAccessToken(tokens.accessToken);
-      scheduleRefresh(tokens.expiresInSec);
-      const userData = await me();
-      setUser(userData);
-      setStatus('authenticated');
+    (email: string, password: string): Promise<void> => {
+      const generation = ++authGeneration.current;
+      return withSessionCookie(async () => {
+        const tokens = await apiLogin({ email, password });
+        if (generation !== authGeneration.current) return;
+        setAccessToken(tokens.accessToken);
+        try {
+          const userData = await me();
+          if (generation !== authGeneration.current) return;
+          logoutMarker.current = null;
+          writeLogoutMarker(null);
+          setLogoutUnconfirmed(false);
+          setUser(userData);
+          setStatus('authenticated');
+          scheduleRefresh(tokens.expiresInSec);
+        } catch (error) {
+          if (generation === authGeneration.current) clearIdentity();
+          throw error;
+        }
+      });
     },
-    [scheduleRefresh],
+    [clearIdentity, scheduleRefresh],
   );
 
   const logout = useCallback(async (): Promise<void> => {
+    const accessToken = getAccessToken();
+    const generation = ++authGeneration.current;
+    logoutMarker.current = 'unconfirmed';
+    writeLogoutMarker('unconfirmed');
+    setLogoutUnconfirmed(true);
+    clearIdentity();
+
+    if (!accessToken) return;
     try {
-      await apiLogout();
-    } finally {
-      if (refreshTimerRef.current) {
-        clearTimeout(refreshTimerRef.current);
-      }
-      setAccessToken(null);
-      setUser(null);
-      setStatus('unauthenticated');
+      await withSessionCookie(() => apiLogout(accessToken));
+      if (generation !== authGeneration.current) return;
+      logoutMarker.current = 'confirmed';
+      writeLogoutMarker('confirmed');
+      setLogoutUnconfirmed(false);
+    } catch {
+      // Le retour de l'API est nécessaire pour confirmer la révocation.
     }
-  }, []);
+  }, [clearIdentity]);
 
-  const value: AuthContextValue = { user, status, login, logout };
-
+  const value: AuthContextValue = { user, status, logoutUnconfirmed, login, logout };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

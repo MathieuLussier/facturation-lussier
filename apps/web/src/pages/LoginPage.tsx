@@ -40,7 +40,7 @@ function validateForm(email: string, password: string): Record<string, string> {
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, logoutUnconfirmed } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -81,6 +81,12 @@ export function LoginPage() {
               <h1 className="text-2xl font-bold text-brand">Lussier Facturation</h1>
               <p className="mt-1 text-sm text-muted">Connectez-vous à votre compte</p>
             </div>
+
+            {logoutUnconfirmed && (
+              <p role="status" className="rounded-lg border border-border px-4 py-3 text-sm">
+                Déconnexion locale effectuée. La révocation de la session côté serveur reste à confirmer.
+              </p>
+            )}
 
             {globalError && (
               <div

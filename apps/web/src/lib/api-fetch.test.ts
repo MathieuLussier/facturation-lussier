@@ -150,7 +150,10 @@ describe('apiFetch — auto-refresh sur 401', () => {
       .mockResolvedValueOnce(makeFetchResponse(200, { id: '1' })); // replay : 200
 
     vi.stubGlobal('fetch', mockFetch);
-    registerRefreshFn(async () => 'new-access-token');
+    registerRefreshFn(async () => {
+      setAccessToken('new-access-token');
+      return 'new-access-token';
+    });
 
     const result = await apiFetch<{ id: string }>('/auth/me');
 
@@ -164,7 +167,10 @@ describe('apiFetch — auto-refresh sur 401', () => {
       .mockResolvedValueOnce(makeFetchResponse(200, {})),
     );
 
-    registerRefreshFn(async () => 'refreshed-token');
+    registerRefreshFn(async () => {
+      setAccessToken('refreshed-token');
+      return 'refreshed-token';
+    });
     await apiFetch('/auth/me');
 
     expect(getAccessToken()).toBe('refreshed-token');
@@ -177,10 +183,13 @@ describe('apiFetch — auto-refresh sur 401', () => {
     await expect(apiFetch('/auth/me')).rejects.toThrow(ApiError);
   });
 
-  it('efface le token si refresh echoue', async () => {
+  it('laisse au provider le soin d’effacer le token', async () => {
     setAccessToken('old-token');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(makeFetchResponse(401, {})));
-    registerRefreshFn(async () => null);
+    registerRefreshFn(async () => {
+      setAccessToken(null);
+      return null;
+    });
 
     try {
       await apiFetch('/auth/me');
@@ -191,12 +200,30 @@ describe('apiFetch — auto-refresh sur 401', () => {
     expect(getAccessToken()).toBeNull();
   });
 
+  it('ne réinstalle pas un accès effacé pendant un renouvellement', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(makeFetchResponse(401));
+    vi.stubGlobal('fetch', mockFetch);
+    setAccessToken('old-token');
+    registerRefreshFn(async () => {
+      setAccessToken('refreshed-token');
+      setAccessToken(null);
+      return 'refreshed-token';
+    });
+
+    await expect(apiFetch('/auth/me')).rejects.toThrow(ApiError);
+    expect(getAccessToken()).toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('ne tente le refresh que UNE seule fois (pas de boucle infinie)', async () => {
     const mockFetch = vi.fn()
       .mockResolvedValue(makeFetchResponse(401, {})); // toujours 401
 
     vi.stubGlobal('fetch', mockFetch);
-    registerRefreshFn(async () => 'new-token'); // refresh "reussit" mais API renvoie toujours 401
+    registerRefreshFn(async () => {
+      setAccessToken('new-token');
+      return 'new-token';
+    }); // refresh "reussit" mais API renvoie toujours 401
 
     await expect(apiFetch('/auth/me')).rejects.toThrow(ApiError);
 
@@ -270,7 +297,10 @@ describe('apiFetchBlob', () => {
 
   it('sur 401, rafraîchit le token et rejoue la requête', async () => {
     setAccessToken('expired');
-    registerRefreshFn(async () => 'fresh-token');
+    registerRefreshFn(async () => {
+      setAccessToken('fresh-token');
+      return 'fresh-token';
+    });
     (fetch as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(makeBlobResponse(401))
       .mockResolvedValueOnce(makeBlobResponse(200));
