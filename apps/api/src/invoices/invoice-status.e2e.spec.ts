@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { InvoiceStatus } from '@facturation/core';
+import type { Invoice, InvoiceStatus } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
@@ -61,11 +61,12 @@ describe('Actions de facture (PostgreSQL)', () => {
     }
   });
 
-  function createInvoice(status: InvoiceStatus) {
+  function createInvoice(status: InvoiceStatus, archived = status === 'PAYEE') {
     return db.invoice.create({
       data: {
         clientId,
         status,
+        archivedAt: archived ? new Date() : null,
         reference: status === 'BROUILLON' ? null : `FAC-2026-${randomUUID()}`,
         paidAt: status === 'PAYEE' ? paidAt : null,
         paymentMethod: status === 'PAYEE' ? 'CHEQUE' : null,
@@ -83,10 +84,15 @@ describe('Actions de facture (PostgreSQL)', () => {
       .set('Authorization', authorization);
   }
 
-  function history(id: string) {
+  function detail(id: string) {
     return request(app.getHttpServer())
-      .get(`/invoices/${id}/status-history`)
+      .get(`/invoices/${id}`)
       .set('Authorization', authorization);
+  }
+
+  async function history(id: string) {
+    const { body } = await detail(id).expect(200);
+    return (body as Invoice).statusHistory;
   }
 
   const payment = { paidAt: '2026-02-03', paymentMethod: 'CHEQUE', amountCents: 11498 };
@@ -113,7 +119,8 @@ describe('Actions de facture (PostgreSQL)', () => {
   );
 
   it('exige une date, un mode et le total courant pour enregistrer le paiement', async () => {
-    const sent = await createInvoice('ENVOYEE');
+    // La suite CSV compare les pages des factures payées actives pendant cette suite.
+    const sent = await createInvoice('ENVOYEE', true);
     await action(sent.id, 'payment')
       .send({ ...payment, paidAt: '2026-02-30' })
       .expect(400);
@@ -127,7 +134,7 @@ describe('Actions de facture (PostgreSQL)', () => {
       .send({ ...payment, amountCents: 11000 })
       .expect(409);
     expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
-    expect((await history(sent.id).expect(200)).body).toEqual([]);
+    expect(await history(sent.id)).toEqual([]);
 
     const beforePayment = Date.now();
     const response = await action(sent.id, 'payment').send(payment).expect(200);
@@ -148,7 +155,7 @@ describe('Actions de facture (PostgreSQL)', () => {
       paymentMethod: 'CHEQUE',
       updatedAt: expect.any(Date),
     });
-    const { body: entries } = await history(sent.id).expect(200);
+    const entries = (await history(sent.id))!;
     expect(entries).toEqual([
       {
         id: expect.any(String),
@@ -160,10 +167,12 @@ describe('Actions de facture (PostgreSQL)', () => {
         note: null,
       },
     ]);
-    expect(Date.parse(entries[0].transitionedAt)).toBeGreaterThanOrEqual(beforePayment);
-    expect(Date.parse(entries[0].transitionedAt)).toBeLessThanOrEqual(Date.now());
+    expect(response.body.statusHistory).toEqual(entries);
+    expect(Date.parse(entries[0]!.transitionedAt)).toBeGreaterThanOrEqual(beforePayment);
+    expect(Date.parse(entries[0]!.transitionedAt)).toBeLessThanOrEqual(Date.now());
     const csv = await request(app.getHttpServer())
       .get('/invoices/export.csv')
+      .query({ archivedOnly: true, status: 'PAYEE' })
       .set('Authorization', authorization)
       .expect(200);
     expect(csv.text.split('\r\n').find((line) => line.startsWith(`"${sent.reference}";`)))
@@ -181,7 +190,9 @@ describe('Actions de facture (PostgreSQL)', () => {
       updatedAt: expect.any(Date),
     });
     await action(sent.id, 'cancel').expect(409);
-    expect((await history(sent.id).expect(200)).body).toEqual([
+    const entries = await history(sent.id);
+    expect(response.body.statusHistory).toEqual(entries);
+    expect(entries).toEqual([
       expect.objectContaining({
         previousStatus: 'ENVOYEE',
         newStatus: 'ANNULEE',
@@ -192,7 +203,7 @@ describe('Actions de facture (PostgreSQL)', () => {
   });
 
   it('sérialise un paiement et une annulation concurrents', async () => {
-    const sent = await createInvoice('ENVOYEE');
+    const sent = await createInvoice('ENVOYEE', true);
     const results = await Promise.all([
       action(sent.id, 'payment').send(payment),
       action(sent.id, 'cancel'),
@@ -203,7 +214,7 @@ describe('Actions de facture (PostgreSQL)', () => {
       paymentMethod: results[0].status === 200 ? 'CHEQUE' : null,
       reference: sent.reference,
     });
-    expect((await history(sent.id).expect(200)).body).toEqual([
+    expect(await history(sent.id)).toEqual([
       expect.objectContaining({
         previousStatus: 'ENVOYEE',
         newStatus: results[0].status === 200 ? 'PAYEE' : 'ANNULEE',
@@ -234,15 +245,15 @@ describe('Actions de facture (PostgreSQL)', () => {
           : invoices.cancel(sent.id, actor);
       await expect(transition).rejects.toThrow('Validation de l’historique indisponible');
       expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
-      expect((await history(sent.id).expect(200)).body).toEqual([]);
+      expect(await history(sent.id)).toEqual([]);
     },
   );
 
   it('expose la chronologie depuis la fiche authentifiée et ignore les mises à jour sans transition', async () => {
     const draft = await createInvoice('BROUILLON');
-    await request(app.getHttpServer()).get(`/invoices/${draft.id}/status-history`).expect(401);
-    await history('absente').expect(404);
-    expect((await history(draft.id).expect(200)).body).toEqual([]);
+    await request(app.getHttpServer()).get(`/invoices/${draft.id}`).expect(401);
+    await detail('absente').expect(404);
+    expect(await history(draft.id)).toEqual([]);
     sendInvoiceEmail.mockResolvedValueOnce(['destinataire@example.test']);
     try {
       await request(app.getHttpServer())
@@ -255,15 +266,14 @@ describe('Actions de facture (PostgreSQL)', () => {
       sendInvoiceEmail.mockClear();
     }
     await action(draft.id, 'archive').expect(200);
-    await action(draft.id, 'unarchive').expect(200);
     await action(draft.id, 'payment').send(payment).expect(200);
-    const { body: entries } = await history(draft.id).expect(200);
+    const entries = (await history(draft.id))!;
     expect(entries).toEqual([
       expect.objectContaining({ previousStatus: 'BROUILLON', newStatus: 'ENVOYEE', actorId: userId }),
       expect.objectContaining({ previousStatus: 'ENVOYEE', newStatus: 'PAYEE', actorId: userId }),
     ]);
-    expect(Date.parse(entries[1].transitionedAt)).toBeGreaterThanOrEqual(
-      Date.parse(entries[0].transitionedAt),
+    expect(Date.parse(entries[1]!.transitionedAt)).toBeGreaterThanOrEqual(
+      Date.parse(entries[0]!.transitionedAt),
     );
   });
 

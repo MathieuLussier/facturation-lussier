@@ -1,48 +1,21 @@
-import type { InvoiceStatus, InvoiceStatusHistoryEntry } from '@facturation/core';
-import { Button, Card } from '@facturation/ui';
-import { apiFetch } from '../../lib/api';
+import type { InvoiceStatusHistoryEntry } from '@facturation/core';
+import { Card } from '@facturation/ui';
 import { INVOICE_STATUS_LABEL } from '../../lib/invoice-status';
-import { useApiResource } from '../../lib/useApiResource';
 
 const dateTimeFormat = new Intl.DateTimeFormat('fr-CA', {
   dateStyle: 'medium',
   timeStyle: 'long',
 });
 
-export function InvoiceStatusHistory({
-  invoiceId,
-  status,
-}: {
-  invoiceId: string;
-  status: InvoiceStatus;
-}) {
-  const { data, loading, error, reload } = useApiResource(
-    (signal) =>
-      apiFetch<InvoiceStatusHistoryEntry[]>(`/invoices/${invoiceId}/status-history`, { signal }),
-    [invoiceId, status],
-  );
-
+export function InvoiceStatusHistory({ entries }: { entries: InvoiceStatusHistoryEntry[] }) {
   return (
     <Card padded role="region" aria-labelledby="invoice-status-history-heading">
       <h2 id="invoice-status-history-heading" className="font-semibold text-fg">
         Historique des statuts
       </h2>
-      {loading ? (
-        <p role="status" className="mt-2 text-sm text-muted">
-          Chargement de l’historique…
-        </p>
-      ) : error ? (
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-          <p role="alert" className="text-danger">
-            Impossible de charger l’historique.
-          </p>
-          <Button variant="secondary" size="sm" onClick={reload}>
-            Réessayer
-          </Button>
-        </div>
-      ) : data?.length ? (
+      {entries.length ? (
         <ol className="mt-2 divide-y divide-border text-sm">
-          {data.map((entry) => (
+          {entries.map((entry) => (
             <li key={entry.id} className="space-y-1 py-2">
               <p className="font-medium text-fg">
                 {INVOICE_STATUS_LABEL[entry.previousStatus]} →{' '}

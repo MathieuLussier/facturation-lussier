@@ -39,6 +39,13 @@ test('affiche la chronologie et les transitions enregistrées depuis la fiche', 
   const toPay = await createInvoice();
   const toCancel = await createInvoice();
   const sentAt = '2026-02-01T15:30:00.000Z';
+  async function openInvoice(invoice: Invoice) {
+    const nav = page.getByRole('navigation').first();
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('cell', { name: `FAC-TEST-HIST-${invoice.number}`, exact: true }).click();
+    await expect(page).toHaveURL(`/invoices/${invoice.id}`);
+  }
+
   const db = new PrismaClient();
   try {
     // Prépare une facture avec une transition fictive et une facture historique sans journal.
@@ -65,7 +72,7 @@ test('affiche la chronologie et les transitions enregistrées depuis la fiche', 
       }),
     ]);
 
-    await page.goto(`/invoices/${toPay.id}`);
+    await openInvoice(toPay);
     const history = page.getByRole('region', { name: 'Historique des statuts' });
     await expect(history.getByRole('listitem')).toHaveCount(1);
     await expect(history.locator('time')).toHaveAttribute('datetime', sentAt);
@@ -84,10 +91,10 @@ test('affiche la chronologie et les transitions enregistrées depuis la fiche', 
     expect(Date.parse(transition!)).toBeGreaterThanOrEqual(beforePayment);
     expect(Date.parse(transition!)).toBeLessThanOrEqual(Date.now());
     await expect(page.getByText('2026-02-03 — Chèque')).toBeVisible();
-    await page.reload();
+    await openInvoice(toPay);
     await expect(entries).toHaveText([/Brouillon → Envoyée/, /Envoyée → Payée/]);
 
-    await page.goto(`/invoices/${toCancel.id}`);
+    await openInvoice(toCancel);
     await expect(history.getByText('Aucun changement de statut enregistré.')).toBeVisible();
     await page.getByRole('button', { name: 'Action', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Annuler la facture' }).click();

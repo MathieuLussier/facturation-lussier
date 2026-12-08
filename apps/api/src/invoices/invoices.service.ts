@@ -15,7 +15,6 @@ import {
   type Invoice,
   type InvoiceStats,
   type InvoiceStatus,
-  type InvoiceStatusHistoryEntry,
   type Paginated,
   type RecordInvoicePaymentRequest,
   type UpdateInvoiceRequest,
@@ -24,7 +23,7 @@ import type { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
-import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
@@ -212,40 +211,15 @@ export class InvoicesService {
     };
   }
 
-  async findById(id: string): Promise<Invoice> {
+  async findById(id: string, { includeStatusHistory = false } = {}): Promise<Invoice> {
     const row = await this.prisma.client.invoice.findUnique({
       where: { id },
-      include: INCLUDE_FULL,
+      include: includeStatusHistory ? INCLUDE_DETAIL : INCLUDE_FULL,
     });
     if (!row) {
       throw new NotFoundException('Facture introuvable');
     }
     return toInvoice(row);
-  }
-
-  async findStatusHistory(id: string): Promise<InvoiceStatusHistoryEntry[]> {
-    const row = await this.prisma.client.invoice.findUnique({
-      where: { id },
-      select: {
-        statusHistory: {
-          orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
-          select: {
-            id: true,
-            previousStatus: true,
-            newStatus: true,
-            actorId: true,
-            actorName: true,
-            transitionedAt: true,
-            note: true,
-          },
-        },
-      },
-    });
-    if (!row) throw new NotFoundException('Facture introuvable');
-    return row.statusHistory.map(({ transitionedAt, ...entry }) => ({
-      ...entry,
-      transitionedAt: transitionedAt.toISOString(),
-    }));
   }
 
   async create(data: CreateInvoiceRequest, createdById: string): Promise<Invoice> {
@@ -347,10 +321,10 @@ export class InvoicesService {
           paidAt,
           paymentMethod: payment.paymentMethod,
         },
-        include: INCLUDE_FULL,
+        select: { status: true },
       });
       await recordInvoiceStatusTransition(tx, id, current.status, paid.status, actor);
-      return paid;
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
   }
@@ -364,10 +338,10 @@ export class InvoicesService {
       const cancelled = await tx.invoice.update({
         where: { id },
         data: { status: 'ANNULEE' },
-        include: INCLUDE_FULL,
+        select: { status: true },
       });
       await recordInvoiceStatusTransition(tx, id, current.status, cancelled.status, actor);
-      return cancelled;
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
   }
@@ -428,7 +402,7 @@ export class InvoicesService {
             notes: data.notes,
             updatedAt,
           },
-          include: INCLUDE_FULL,
+          include: INCLUDE_DETAIL,
         });
       }
 
@@ -451,7 +425,7 @@ export class InvoicesService {
           totalCents: totals.totalCents,
           lines: { create: pricedLines },
         },
-        include: INCLUDE_FULL,
+        include: INCLUDE_DETAIL,
       });
     });
 
@@ -463,7 +437,7 @@ export class InvoicesService {
     const row = await this.prisma.client.invoice.update({
       where: { id },
       data: { archivedAt: new Date() },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
     return toInvoice(row);
   }
@@ -473,7 +447,7 @@ export class InvoicesService {
     const row = await this.prisma.client.invoice.update({
       where: { id },
       data: { archivedAt: null },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
     return toInvoice(row);
   }

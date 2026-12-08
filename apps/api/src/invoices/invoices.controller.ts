@@ -16,14 +16,7 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
-import type {
-  AuthUser,
-  Invoice,
-  InvoiceStats,
-  InvoiceStatusHistoryEntry,
-  Paginated,
-  SendInvoiceResponse,
-} from '@facturation/core';
+import type { AuthUser, Invoice, InvoiceStats, Paginated, SendInvoiceResponse } from '@facturation/core';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { IssuerService } from '../issuer/issuer.service';
 import { MailService } from '../mail/mail.service';
@@ -68,13 +61,7 @@ export class InvoicesController {
 
   @Get(':id')
   findOne(@Param('id') id: string): Promise<Invoice> {
-    return this.invoices.findById(id);
-  }
-
-  @Get(':id/status-history')
-  @Header('Cache-Control', 'no-store')
-  statusHistory(@Param('id') id: string): Promise<InvoiceStatusHistoryEntry[]> {
-    return this.invoices.findStatusHistory(id);
+    return this.invoices.findById(id, { includeStatusHistory: true });
   }
 
   @Get(':id/pdf')

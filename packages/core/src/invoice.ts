@@ -99,6 +99,8 @@ export interface Invoice extends InvoiceTotals {
   attachments?: InvoiceAttachment[];
   /** Présente dans le détail. Null tant qu'aucun résultat n'a été enregistré. */
   emailTrace?: InvoiceEmailTrace | null;
+  /** Présent dans le détail, dans l’ordre des transitions enregistrées. */
+  statusHistory?: InvoiceStatusHistoryEntry[];
   createdAt: string;
   updatedAt: string;
 }
