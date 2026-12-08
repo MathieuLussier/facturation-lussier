@@ -249,9 +249,10 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
 
-  // Sans projet : charge les contacts de l'entreprise choisie pour proposer ses contacts de facturation.
+  // En création, les contacts du client restent disponibles après le choix du chantier.
+  const loadCompanyContacts = Boolean(clientId && (!isEdit || !projectId));
   useEffect(() => {
-    if (projectId || !clientId) {
+    if (!loadCompanyContacts) {
       setCompanyContacts([]);
       return;
     }
@@ -267,11 +268,27 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     return () => {
       active = false;
     };
-  }, [clientId, projectId]);
+  }, [clientId, loadCompanyContacts]);
 
-  const billingContactOptions: Contact[] = selectedProject
-    ? selectedProject.billingContacts.filter((c) => !c.archivedAt)
-    : companyContacts.filter((c) => c.isBillingContact && !c.archivedAt);
+  const linkedBillingContacts =
+    selectedProject?.billingContacts.filter((c) => c.companyId === clientId && !c.archivedAt) ?? [];
+  const selectedClientBillingContacts = companyContacts.filter(
+    (c) => c.companyId === clientId && c.isBillingContact && !c.archivedAt,
+  );
+  const isNewInvoiceWithProject = !isEdit && Boolean(selectedProject);
+  const billingContactOptions =
+    isEdit && selectedProject
+      ? linkedBillingContacts
+      : selectedClientBillingContacts.filter(
+          (contact) => !linkedBillingContacts.some(({ id }) => id === contact.id),
+        );
+  const contactOptions = (contacts: Contact[]) =>
+    contacts.map((contact) => (
+      <option key={contact.id} value={contact.id}>
+        {contact.name}
+        {contact.title ? ` (${contact.title})` : ''}
+      </option>
+    ));
 
   const workPeriods = displayedLines.map((line) => readWorkPeriod(line.workPeriod));
   const amounts = displayedLines.map((line, i) => {
@@ -289,11 +306,22 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       : undefined);
 
   const onProjectChange = (id: string): void => {
-    const nextRate = projectOptions.find((project) => project.id === id)?.hourlyRateCents ?? null;
+    const nextProject = projectOptions.find((project) => project.id === id);
+    const nextRate = nextProject?.hourlyRateCents ?? null;
     const value = nextRate === null ? null : centsToInput(nextRate);
     setLines((prev) => prev.map((line) => applyProjectHourlyPrice(line, value)));
     setProjectId(id);
-    setBillingContactId('');
+    const chosenLinkedContact = linkedBillingContacts.find(({ id }) => id === billingContactId);
+    if (
+      isEdit ||
+      (chosenLinkedContact &&
+        !chosenLinkedContact.isBillingContact &&
+        !nextProject?.billingContacts.some(
+          (contact) => contact.id === billingContactId && !contact.archivedAt,
+        ))
+    ) {
+      setBillingContactId('');
+    }
   };
 
   const setLine = (i: number, changes: Partial<LineDraft>) =>
@@ -489,6 +517,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 value={clientId}
                 onChange={(e) => {
                   setClientId(e.target.value);
+                  setBillingContactId('');
                   onProjectChange('');
                 }}
                 disabled={submitting || !invoiceReady || !clients}
@@ -531,16 +560,26 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 id="inv-contact"
                 value={billingContactId}
                 onChange={(e) => setBillingContactId(e.target.value)}
-                disabled={submitting || !invoiceReady || billingContactOptions.length === 0}
+                disabled={
+                  submitting ||
+                  !invoiceReady ||
+                  (billingContactOptions.length === 0 && linkedBillingContacts.length === 0)
+                }
                 className={SELECT_CLASS}
               >
                 <option value="">— Aucun —</option>
-                {billingContactOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                    {c.title ? ` (${c.title})` : ''}
-                  </option>
-                ))}
+                {isNewInvoiceWithProject && linkedBillingContacts.length > 0 && (
+                  <optgroup label="Contacts du chantier">
+                    {contactOptions(linkedBillingContacts)}
+                  </optgroup>
+                )}
+                {isNewInvoiceWithProject && billingContactOptions.length > 0 ? (
+                  <optgroup label="Contacts du client">
+                    {contactOptions(billingContactOptions)}
+                  </optgroup>
+                ) : (
+                  contactOptions(billingContactOptions)
+                )}
               </select>
             </div>
 
