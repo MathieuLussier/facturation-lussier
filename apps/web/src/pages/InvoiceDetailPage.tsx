@@ -65,6 +65,8 @@ export function InvoiceDetailPage() {
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [staleSince, setStaleSince] = useState<{ id: string; attempt: number } | null>(null);
+  const [refreshAttempt, setRefreshAttempt] = useState(0);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const editLoad = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,21 +85,29 @@ export function InvoiceDetailPage() {
     error,
     reload: load,
   } = useApiResource(
-    async () => {
+    async (signal) => {
       if (!id) throw new Error('Facture introuvable. Revenez à la liste des factures.');
       try {
-        return await getInvoice(id);
+        return {
+          invoice: await getInvoice(id, { signal, cache: 'no-store' }),
+          attempt: refreshAttempt,
+        };
       } catch (err) {
         throw new Error(invoiceLoadError(err));
       }
     },
-    [id],
+    [id, refreshAttempt],
   );
 
   // Copie locale éditable : statut/pièces jointes/archivage sont mis à jour en place.
   useEffect(() => {
-    if (invoiceData) setInvoice(invoiceData);
-  }, [invoiceData]);
+    if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
+    setInvoice(invoiceData.invoice);
+    // Une relecture commencée avant le conflit ne rend pas la fiche à nouveau fiable.
+    setStaleSince((current) =>
+      current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
+    );
+  }, [id, invoiceData, refreshAttempt]);
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
@@ -227,6 +237,7 @@ export function InvoiceDetailPage() {
 
   useEffect(() => {
     setEditingInvoice(null);
+    setStaleSince(null);
     setLoadingEdit(false);
     return () => {
       editLoad.current?.abort();
@@ -235,9 +246,31 @@ export function InvoiceDetailPage() {
   }, [id]);
 
   const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
-  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit);
+  const staleInvoice = staleSince?.id === id ? staleSince : null;
+  const refreshing =
+    staleInvoice !== null &&
+    refreshAttempt > staleInvoice.attempt &&
+    (loading || (!error && invoiceData?.attempt !== refreshAttempt));
+  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice);
+  const refreshInvoice = (): void => setRefreshAttempt((attempt) => attempt + 1);
+
+  const closeEditing = (invoiceId: string): void => {
+    setEditingInvoice((current) => (current?.id === invoiceId ? null : current));
+    if (staleInvoice?.id === invoiceId) refreshInvoice();
+  };
+  const markInvoiceStale = (invoiceId: string): void => {
+    setStaleSince({ id: invoiceId, attempt: refreshAttempt });
+    setSendModal((current) => ({ ...current, open: false }));
+  };
   const startEditing = async (): Promise<void> => {
-    if (!invoice?.editable || invoice.id !== id || invoiceToEdit || busy || editLoad.current) return;
+    if (
+      !invoice?.editable ||
+      invoice.id !== id ||
+      invoiceToEdit ||
+      busy ||
+      refreshing ||
+      editLoad.current
+    ) return;
 
     const request = new AbortController();
     editLoad.current = request;
@@ -252,6 +285,7 @@ export function InvoiceDetailPage() {
           ? latest
           : { ...latest, attachments: current.attachments };
       });
+      setStaleSince((current) => (current === staleInvoice ? null : current));
       if (!latest.editable) {
         notify('Cette facture ne peut plus être modifiée.', 'error');
         return;
@@ -274,7 +308,7 @@ export function InvoiceDetailPage() {
         ? saved
         : { ...saved, attachments: current.attachments };
     });
-    setEditingInvoice((current) => (current?.id === saved.id ? null : current));
+    closeEditing(saved.id);
   };
 
   const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
@@ -310,7 +344,7 @@ export function InvoiceDetailPage() {
           {invoice?.editable && !invoiceToEdit && (
             <Button
               variant="secondary"
-              disabled={busy || loadingEdit}
+              disabled={busy || loadingEdit || refreshing}
               onClick={() => void startEditing()}
             >
               <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -355,6 +389,7 @@ export function InvoiceDetailPage() {
               <InvoiceActionsMenu
                 invoice={invoice}
                 busy={busy || loadingEdit}
+                editDisabled={refreshing}
                 emailActionsDisabled={emailActionsDisabled}
                 onRecordPayment={() => setPaymentModalOpen(true)}
                 onCancelInvoice={() => void handleCancel()}
@@ -381,12 +416,29 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
-      {loading && <p className="text-sm text-muted">Chargement…</p>}
+      {loading && !refreshing && <p className="text-sm text-muted">Chargement…</p>}
 
       {error && (
         <p role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
           {error}
         </p>
+      )}
+
+      {staleInvoice && !invoiceToEdit && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3">
+          <p role="status" className="text-sm text-fg">
+            {refreshing
+              ? 'Actualisation de la facture…'
+              : 'Actualisez la facture avant d’envoyer un courriel ou un rappel.'}
+          </p>
+          <Button
+            variant="secondary"
+            disabled={refreshing || busy || loadingEdit}
+            onClick={refreshInvoice}
+          >
+            Actualiser la facture
+          </Button>
+        </div>
       )}
 
       {invoice && (
@@ -397,7 +449,8 @@ export function InvoiceDetailPage() {
               embedded={{
                 invoice: invoiceToEdit,
                 onSaved: finishEditing,
-                onCancel: () => setEditingInvoice(null),
+                onCancel: () => closeEditing(invoiceToEdit.id),
+                onConflict: () => markInvoiceStale(invoiceToEdit.id),
               }}
             />
           )}
@@ -539,17 +592,19 @@ export function InvoiceDetailPage() {
             onConfirm={(payment) => void handlePaymentConfirm(payment)}
             busy={busy}
           />
-          <SendInvoiceModal
-            open={sendModal.open && !invoiceToEdit}
-            mode={sendModal.mode}
-            invoice={invoice}
-            onClose={() => setSendModal((s) => ({ ...s, open: false }))}
-            onSendFailed={load}
-            onSent={() => {
-              notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
-              void load();
-            }}
-          />
+          {!staleInvoice && (
+            <SendInvoiceModal
+              open={sendModal.open && !invoiceToEdit}
+              mode={sendModal.mode}
+              invoice={invoice}
+              onClose={() => setSendModal((s) => ({ ...s, open: false }))}
+              onSendFailed={load}
+              onSent={() => {
+                notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
+                void load();
+              }}
+            />
+          )}
           <ScanDialog
             invoiceId={invoice.id}
             open={scanDialogOpen}

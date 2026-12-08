@@ -17,6 +17,7 @@ import {
   type Project,
 } from '@facturation/core';
 import { invoiceLoadError, invoiceSaveError } from '../lib/invoice-errors';
+import { ApiError } from '../lib/api';
 import { listClients } from '../lib/clients';
 import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
@@ -134,6 +135,7 @@ type InvoiceFormProps =
         invoice: Invoice;
         onSaved: (invoice: Invoice) => void;
         onCancel: () => void;
+        onConflict: () => void;
       };
     };
 
@@ -437,6 +439,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         : await createInvoice(payload);
       finishSave(inv);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) embedded?.onConflict();
       setError(invoiceSaveError(err, isEdit));
     } finally {
       setSubmitting(false);

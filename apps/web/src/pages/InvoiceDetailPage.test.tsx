@@ -96,6 +96,7 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   const edits: unknown[] = [];
   let stored = initial;
   let resolveSave: ((response: Response) => void) | undefined;
+  let nextRead: Promise<Response> | undefined;
   const responses = new Map<string, unknown>([
     ['/api/clients', { items: [client] }],
     ['/api/contacts', [contact, newContact]],
@@ -111,7 +112,11 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
       });
     }
     if (!options.method || options.method === 'GET') {
-      if (path === apiInvoicePath) return Response.json(stored);
+      if (path === apiInvoicePath) {
+        const response = nextRead;
+        nextRead = undefined;
+        return response ?? Response.json(stored);
+      }
       if (responses.has(path)) return Response.json(responses.get(path));
     }
     throw new Error(`Requête inattendue dans le test : ${options.method ?? 'GET'} ${path}`);
@@ -125,10 +130,21 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
     await act(async () => resolve(response));
   };
 
+  const deferNextRead = () => {
+    let resolveRead!: (response: Response) => void;
+    nextRead = new Promise<Response>((resolve) => {
+      resolveRead = resolve;
+    });
+    return async (response: Response): Promise<void> => {
+      await act(async () => resolveRead(response));
+    };
+  };
+
   return {
     fakeFetch,
     edits,
     finishSave,
+    deferNextRead,
     setStored: (value: Invoice) => {
       stored = value;
     },
@@ -327,3 +343,121 @@ it('revérifie la possibilité de modifier depuis le menu Action', async () => {
   expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
   expect(edits).toEqual([]);
 });
+
+it.each(['ENVOYEE', 'PAYEE'] as const)(
+  'attend la relecture réussie après abandon et applique le statut %s',
+  async (status) => {
+    const { fakeFetch, edits, finishSave, deferNextRead } = mockInvoiceApi(invoice);
+    renderInvoice();
+    fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    const notes = screen.getByLabelText<HTMLTextAreaElement>('Notes');
+    fireEvent.change(notes, { target: { value: 'Saisie fictive à conserver' } });
+    fireEvent.click(save);
+    await finishSave(Response.json({ message: 'Conflit fictif' }, { status: 409 }));
+    expect(notes.value).toBe('Saisie fictive à conserver');
+    expect(screen.getByText(attachmentName)).toBeDefined();
+
+    const toolbarSend = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Envoyer par courriel',
+    });
+    const actions = screen.getByRole('button', { name: 'Action' });
+    const menuItem = (name: string) =>
+      within(screen.getByRole('menu')).getByRole<HTMLButtonElement>('menuitem', { name });
+    const expectBlocked = () => {
+      fireEvent.click(actions);
+      for (const button of [
+        toolbarSend,
+        menuItem('Envoyer par courriel'),
+        menuItem('Envoyer un rappel'),
+      ]) {
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+      }
+      expect(menuItem('Enregistrer un paiement').disabled).toBe(false);
+      expect(menuItem('Annuler la facture').disabled).toBe(false);
+      expect(screen.queryByRole('dialog', { name: /Composer/ })).toBeNull();
+      fireEvent.click(actions);
+    };
+    expectBlocked();
+
+    const countReads = () =>
+      fakeFetch.mock.calls.filter(([url, options]) => url === apiInvoicePath && !options.method)
+        .length;
+    const readsBeforeCancel = countReads();
+    const failRead = deferNextRead();
+    fireEvent.click(screen.getByRole('button', { name: 'Annuler les modifications' }));
+    await waitFor(() => expect(countReads()).toBe(readsBeforeCancel + 1));
+    expect(screen.queryByLabelText('Notes')).toBeNull();
+    const refresh = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Actualiser la facture',
+    });
+    expect(refresh.disabled).toBe(true);
+    expectBlocked();
+
+    await failRead(Response.json({ message: 'Relecture fictive indisponible' }, { status: 503 }));
+    expect(screen.getByRole('alert').textContent).toContain('Le serveur rencontre un problème');
+    expect(refresh.disabled).toBe(false);
+    expectBlocked();
+
+    const finishRead = deferNextRead();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(countReads()).toBe(readsBeforeCancel + 2));
+    const latestRead = fakeFetch.mock.calls.filter(([url]) => url === apiInvoicePath).at(-1);
+    expect(latestRead?.[1].cache).toBe('no-store');
+    expect(refresh.disabled).toBe(true);
+    expectBlocked();
+
+    await finishRead(
+      Response.json({
+        ...invoice,
+        status,
+        editable: status === 'ENVOYEE',
+        updatedAt: '2026-12-07T14:01:00.000Z',
+        billingContactId: newContact.id,
+        billingContact: newContact,
+        notes: 'Note enregistrée par le serveur fictif',
+      }),
+    );
+    expect(screen.getByText(newContact.name)).toBeDefined();
+    expect(screen.getByText('Note enregistrée par le serveur fictif')).toBeDefined();
+    expect(screen.getByText(attachmentName)).toBeDefined();
+    expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+    expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /Composer/ })).toBeNull();
+
+    if (status === 'PAYEE') {
+      expect(screen.queryByRole('button', { name: 'Envoyer par courriel' })).toBeNull();
+      fireEvent.click(actions);
+      const menu = within(screen.getByRole('menu'));
+      for (const name of [
+        'Envoyer par courriel',
+        'Envoyer un rappel',
+        'Enregistrer un paiement',
+        'Annuler la facture',
+        'Modifier',
+      ]) {
+        expect(menu.queryByRole('menuitem', { name })).toBeNull();
+      }
+    } else {
+      const checkRecipient = (button: HTMLButtonElement, title: string) => {
+        expect(button.disabled).toBe(false);
+        fireEvent.click(button);
+        const dialog = within(screen.getByRole('dialog', { name: title }));
+        expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(
+          newContact.email,
+        );
+        fireEvent.click(dialog.getByRole('button', { name: 'Annuler' }));
+      };
+      checkRecipient(toolbarSend, 'Composer le courriel');
+      fireEvent.click(actions);
+      checkRecipient(menuItem('Envoyer par courriel'), 'Composer le courriel');
+      fireEvent.click(actions);
+      checkRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
+    }
+
+    expect(edits).toHaveLength(1);
+    expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
+  },
+);

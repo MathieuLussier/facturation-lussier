@@ -17,6 +17,7 @@ import type { Invoice } from '@facturation/core';
 interface InvoiceActionsMenuProps {
   invoice: Invoice;
   busy?: boolean;
+  editDisabled?: boolean;
   emailActionsDisabled: boolean;
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
@@ -61,6 +62,7 @@ function MenuItem({
 export function InvoiceActionsMenu({
   invoice,
   busy,
+  editDisabled,
   emailActionsDisabled,
   onRecordPayment,
   onCancelInvoice,
@@ -120,7 +122,7 @@ export function InvoiceActionsMenu({
           className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-border bg-surface p-1 shadow-lg"
         >
           {invoice.editable && (
-            <MenuItem onClick={run(onEdit)} icon={Pencil}>
+            <MenuItem onClick={run(onEdit)} icon={Pencil} disabled={editDisabled}>
               Modifier
             </MenuItem>
           )}
