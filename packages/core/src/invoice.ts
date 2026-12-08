@@ -4,6 +4,16 @@ import type { Project } from './project';
 
 export type InvoiceStatus = 'BROUILLON' | 'ENVOYEE' | 'PAYEE' | 'ANNULEE';
 
+export interface InvoiceStatusHistoryEntry {
+  id: string;
+  previousStatus: InvoiceStatus;
+  newStatus: InvoiceStatus;
+  actorId: string;
+  actorName: string;
+  transitionedAt: string;
+  note: string | null;
+}
+
 /** Mode d'encaissement enregistré au moment de marquer une facture payée. */
 export type PaymentMethod = 'VIREMENT' | 'CHEQUE' | 'CARTE' | 'COMPTANT' | 'AUTRE';
 

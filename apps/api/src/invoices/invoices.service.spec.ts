@@ -18,6 +18,7 @@ import { MailService } from '../mail/mail.service';
 jest.mock('nodemailer');
 
 const invoiceVersion = '2026-02-01T00:00:00.000Z';
+const sender = { id: 'u1', name: 'Membre fictif' };
 
 function makeClientRow() {
   return {
@@ -530,6 +531,7 @@ describe('InvoicesService', () => {
         fakePdf(),
         fakeIssuer(),
         mail,
+        sender,
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(reserveNumber).not.toHaveBeenCalled();
@@ -557,13 +559,15 @@ describe('InvoicesService', () => {
       );
       const delivery = jest.spyOn(mail, 'sendInvoiceEmail');
       const mailing = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
-      await mailing[method](
+      const args = [
         'inv1',
         { to: 'client@example.test', subject: 'Document', resend: true },
         fakePdf(),
         fakeIssuer(),
         mail,
-      );
+      ] as const;
+      if (method === 'sendInvoice') await mailing.sendInvoice(...args, sender);
+      else await mailing.sendReminder(...args);
       expect(sendMail).toHaveBeenCalledTimes(1);
       const [message] = sendMail.mock.calls[0];
       expect(message.to).toBe(testRecipient);
@@ -587,6 +591,7 @@ describe('InvoicesService', () => {
         fakePdf(),
         fakeIssuer(),
         fakeMail(),
+        sender,
       ),
     ).resolves.toEqual({ sent: true, newStatus: 'ENVOYEE' });
     expect(executeRaw).not.toHaveBeenCalled();
@@ -607,6 +612,7 @@ describe('InvoicesService', () => {
         fakePdf(),
         fakeIssuer(),
         mail,
+        sender,
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();
@@ -626,6 +632,7 @@ describe('InvoicesService', () => {
         fakePdf(),
         fakeIssuer(),
         mail,
+        sender,
       ),
     ).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
 
@@ -647,6 +654,7 @@ describe('InvoicesService', () => {
         fakePdf(),
         fakeIssuer(),
         fakeMail(false),
+        sender,
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });

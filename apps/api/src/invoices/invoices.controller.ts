@@ -16,7 +16,14 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
-import type { AuthUser, Invoice, InvoiceStats, Paginated, SendInvoiceResponse } from '@facturation/core';
+import type {
+  AuthUser,
+  Invoice,
+  InvoiceStats,
+  InvoiceStatusHistoryEntry,
+  Paginated,
+  SendInvoiceResponse,
+} from '@facturation/core';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { IssuerService } from '../issuer/issuer.service';
 import { MailService } from '../mail/mail.service';
@@ -64,6 +71,12 @@ export class InvoicesController {
     return this.invoices.findById(id);
   }
 
+  @Get(':id/status-history')
+  @Header('Cache-Control', 'no-store')
+  statusHistory(@Param('id') id: string): Promise<InvoiceStatusHistoryEntry[]> {
+    return this.invoices.findStatusHistory(id);
+  }
+
   @Get(':id/pdf')
   async downloadPdf(@Param('id') id: string, @Res() res: Response): Promise<void> {
     const invoice = await this.invoices.findById(id);
@@ -88,8 +101,12 @@ export class InvoicesController {
   @Post(':id/send')
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
-  send(@Param('id') id: string, @Body() dto: SendInvoiceDto): Promise<SendInvoiceResponse> {
-    return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail);
+  send(
+    @Param('id') id: string,
+    @Body() dto: SendInvoiceDto,
+    @CurrentUser() user: AuthUser,
+  ): Promise<SendInvoiceResponse> {
+    return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail, user);
   }
 
   @Post(':id/remind')
@@ -105,13 +122,17 @@ export class InvoicesController {
   }
 
   @Patch(':id/payment')
-  recordPayment(@Param('id') id: string, @Body() dto: RecordInvoicePaymentDto): Promise<Invoice> {
-    return this.invoices.recordPayment(id, dto);
+  recordPayment(
+    @Param('id') id: string,
+    @Body() dto: RecordInvoicePaymentDto,
+    @CurrentUser() user: AuthUser,
+  ): Promise<Invoice> {
+    return this.invoices.recordPayment(id, dto, user);
   }
 
   @Patch(':id/cancel')
-  cancel(@Param('id') id: string): Promise<Invoice> {
-    return this.invoices.cancel(id);
+  cancel(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<Invoice> {
+    return this.invoices.cancel(id, user);
   }
 
   @Patch(':id/archive')

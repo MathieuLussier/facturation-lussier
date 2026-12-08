@@ -24,6 +24,7 @@ import {
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
 interface EmailAttempt {
@@ -101,6 +102,7 @@ export class InvoiceMailingService {
     pdf: InvoicePdfService,
     issuerService: IssuerService,
     mail: MailService,
+    actor: InvoiceStatusActor,
   ): Promise<SendInvoiceResponse> {
     const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
       where: { invoiceId: id },
@@ -110,7 +112,12 @@ export class InvoiceMailingService {
       if (reference === null || acceptedAttemptOrder === null) {
         throw new ServiceUnavailableException('Envoi déjà en cours');
       }
-      await this.resumeAcceptedSend(id, { ...pending, reference, acceptedAttemptOrder });
+      await this.resumeAcceptedSend(
+        id,
+        { ...pending, reference, acceptedAttemptOrder },
+        actor,
+        'Finalisation après reprise d’un envoi accepté.',
+      );
       return SENT;
     }
 
@@ -161,7 +168,7 @@ export class InvoiceMailingService {
           result.recipients,
           dto.subject,
         );
-        await this.resumeAcceptedSend(id, accepted);
+        await this.resumeAcceptedSend(id, accepted, actor);
       } else {
         const attemptOrder = await this.rankAttempt(id, token, result.outcome);
         if (attemptOrder !== undefined) attempt = { attemptedAt, attemptOrder };
@@ -261,7 +268,12 @@ export class InvoiceMailingService {
     );
   }
 
-  private async resumeAcceptedSend(id: string, accepted: AcceptedReservation): Promise<void> {
+  private async resumeAcceptedSend(
+    id: string,
+    accepted: AcceptedReservation,
+    actor: InvoiceStatusActor,
+    note?: string,
+  ): Promise<void> {
     const {
       acceptedAt,
       acceptedAttemptOrder: attemptOrder,
@@ -290,12 +302,14 @@ export class InvoiceMailingService {
         'L’acceptation du courriel est enregistrée. Réessayez pour terminer l’écriture de la trace.',
       );
     }
-    await this.finalizeAcceptedSend(id, accepted);
+    await this.finalizeAcceptedSend(id, accepted, actor, note);
   }
 
   private async finalizeAcceptedSend(
     id: string,
     { token, acceptedAttemptOrder, reference, sequenceYear, sequenceNo }: AcceptedReservation,
+    actor: InvoiceStatusActor,
+    note?: string,
   ): Promise<void> {
     try {
       await this.prisma.client.$transaction(async (tx) => {
@@ -317,6 +331,7 @@ export class InvoiceMailingService {
           if (current && current.status !== 'BROUILLON' && current.reference === reference) return;
           throw new ConflictException('La réservation ne correspond plus au brouillon.');
         }
+        await recordInvoiceStatusTransition(tx, id, 'BROUILLON', 'ENVOYEE', actor, note);
         await tx.invoiceEmailReservation.delete({ where: { invoiceId: id, token } });
       });
     } catch {

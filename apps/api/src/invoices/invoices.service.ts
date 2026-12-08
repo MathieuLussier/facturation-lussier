@@ -15,6 +15,7 @@ import {
   type Invoice,
   type InvoiceStats,
   type InvoiceStatus,
+  type InvoiceStatusHistoryEntry,
   type Paginated,
   type RecordInvoicePaymentRequest,
   type UpdateInvoiceRequest,
@@ -24,6 +25,7 @@ import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -221,6 +223,31 @@ export class InvoicesService {
     return toInvoice(row);
   }
 
+  async findStatusHistory(id: string): Promise<InvoiceStatusHistoryEntry[]> {
+    const row = await this.prisma.client.invoice.findUnique({
+      where: { id },
+      select: {
+        statusHistory: {
+          orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            previousStatus: true,
+            newStatus: true,
+            actorId: true,
+            actorName: true,
+            transitionedAt: true,
+            note: true,
+          },
+        },
+      },
+    });
+    if (!row) throw new NotFoundException('Facture introuvable');
+    return row.statusHistory.map(({ transitionedAt, ...entry }) => ({
+      ...entry,
+      transitionedAt: transitionedAt.toISOString(),
+    }));
+  }
+
   async create(data: CreateInvoiceRequest, createdById: string): Promise<Invoice> {
     const db = this.prisma.client;
     let clientId = data.clientId;
@@ -295,7 +322,11 @@ export class InvoicesService {
     return current;
   }
 
-  async recordPayment(id: string, payment: RecordInvoicePaymentRequest): Promise<Invoice> {
+  async recordPayment(
+    id: string,
+    payment: RecordInvoicePaymentRequest,
+    actor: InvoiceStatusActor,
+  ): Promise<Invoice> {
     const paidAt = new Date(payment.paidAt);
     if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
 
@@ -309,7 +340,7 @@ export class InvoicesService {
           'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
         );
       }
-      return tx.invoice.update({
+      const paid = await tx.invoice.update({
         where: { id },
         data: {
           status: 'PAYEE',
@@ -318,21 +349,25 @@ export class InvoicesService {
         },
         include: INCLUDE_FULL,
       });
+      await recordInvoiceStatusTransition(tx, id, current.status, paid.status, actor);
+      return paid;
     });
     return toInvoice(row);
   }
 
-  async cancel(id: string): Promise<Invoice> {
+  async cancel(id: string, actor: InvoiceStatusActor): Promise<Invoice> {
     const row = await this.prisma.client.$transaction(async (tx) => {
       const current = await this.lockForMutation(tx, id);
       if (current.status !== 'ENVOYEE') {
         throw new ConflictException('Seules les factures envoyées peuvent être annulées.');
       }
-      return tx.invoice.update({
+      const cancelled = await tx.invoice.update({
         where: { id },
         data: { status: 'ANNULEE' },
         include: INCLUDE_FULL,
       });
+      await recordInvoiceStatusTransition(tx, id, current.status, cancelled.status, actor);
+      return cancelled;
     });
     return toInvoice(row);
   }
