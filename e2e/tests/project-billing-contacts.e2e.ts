@@ -105,7 +105,14 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
   expect(rejectedInvoice.status()).toBe(400);
   expect((await get<Project>(`projects/${projectB.id}`)).billingContacts).toEqual([]);
 
-  await page.goto(`/clients/${client.id}?tab=projets`);
+  const nav = page.getByRole('navigation').first();
+  const openClientProjects = async () => {
+    await nav.getByRole('link', { name: 'Clients', exact: true }).click();
+    await page.getByRole('searchbox', { name: 'Rechercher', exact: true }).fill(client.companyName);
+    await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
+    await page.getByRole('button', { name: `${client.companyName} Société`, exact: true }).click();
+    await page.getByRole('button', { name: 'Projets', exact: true }).click();
+  };
   const dialog = page.getByRole('dialog', { name: 'Modifier le projet' });
   const openProject = (project: Project) =>
     page
@@ -122,6 +129,7 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
     await expect(dialog).toBeHidden();
   };
 
+  await openClientProjects();
   await openProject(projectA);
   await expect(selected.getByText(historicalContact.name)).toBeVisible();
   const firstOptions = `**/api/${optionsPath}`;
@@ -163,7 +171,7 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
     new Set((await get<Project>(`projects/${projectA.id}`)).billingContacts.map(({ id }) => id)),
   ).toEqual(new Set([historicalContact.id, selectedContact.id]));
 
-  await page.reload();
+  await openClientProjects();
   await openProject(projectA);
   await expect(selected.getByText(selectedContact.name)).toBeVisible();
   await openContacts();
@@ -188,7 +196,8 @@ test('sélectionne les contacts du chantier et laisse le choix du client sur une
     lines: existingInvoice.lines,
   });
 
-  await page.goto('/invoices/new');
+  await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+  await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
   const projectSelect = page.getByLabel('Projet', { exact: true });
   const contactSelect = page.getByLabel('Contact de facturation', { exact: true });
   const create = page.getByRole('button', { name: 'Créer la facture', exact: true });
