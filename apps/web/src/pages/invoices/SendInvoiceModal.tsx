@@ -6,9 +6,13 @@ import {
   AttachmentPreviewDialog,
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
-import { apiFetchBlob } from '../../lib/api';
 import { invoiceSendError } from '../../lib/invoice-errors';
-import { fetchInvoicePdfBlob, sendInvoice, sendInvoiceReminder } from '../../lib/invoices';
+import {
+  fetchInvoiceAttachmentBlob,
+  fetchInvoicePdfBlob,
+  sendInvoice,
+  sendInvoiceReminder,
+} from '../../lib/invoices';
 
 interface SendInvoiceModalProps {
   open: boolean;
@@ -243,8 +247,7 @@ export function SendInvoiceModal({
                       onClick={() =>
                         setPreview({
                           fileName: att.fileName,
-                          load: () =>
-                            apiFetchBlob(`/invoices/${invoice.id}/attachments/${att.id}/download`),
+                          load: () => fetchInvoiceAttachmentBlob(invoice.id, att.id),
                         })
                       }
                       className="inline-flex min-w-0 items-center gap-1.5 rounded text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"

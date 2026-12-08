@@ -258,13 +258,17 @@ export function deleteInvoiceAttachment(invoiceId: string, attId: string): Promi
   });
 }
 
+export function fetchInvoiceAttachmentBlob(invoiceId: string, attId: string): Promise<Blob> {
+  return apiFetchBlob(`/invoices/${invoiceId}/attachments/${attId}/download`);
+}
+
 /** Télécharge une pièce jointe (fetch authentifié → blob → téléchargement). */
 export async function downloadInvoiceAttachment(
   invoiceId: string,
   attId: string,
   fileName: string,
 ): Promise<void> {
-  const blob = await apiFetchBlob(`/invoices/${invoiceId}/attachments/${attId}/download`);
+  const blob = await fetchInvoiceAttachmentBlob(invoiceId, attId);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

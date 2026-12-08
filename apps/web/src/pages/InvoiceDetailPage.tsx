@@ -15,6 +15,8 @@ import {
   cancelInvoice,
   deleteInvoice,
   downloadInvoicePdf,
+  fetchInvoiceAttachmentBlob,
+  fetchInvoicePdfBlob,
   getInvoice,
   unarchiveInvoice,
   recordInvoicePayment,
@@ -22,10 +24,11 @@ import {
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
 import { invoiceLoadError } from '../lib/invoice-errors';
-import { showInvoicePdf, type InvoicePdfAction } from '../lib/invoice-pdf';
+import { showInvoicePdf } from '../lib/invoice-pdf';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
+import { AttachmentPreviewDialog } from '../components/AttachmentPreviewDialog';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
@@ -65,6 +68,11 @@ export function InvoiceDetailPage() {
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [preview, setPreview] = useState<{
+    invoiceId: string;
+    fileName: string;
+    load: () => Promise<Blob>;
+  } | null>(null);
   const [staleSince, setStaleSince] = useState<{ id: string; attempt: number } | null>(null);
   const [refreshAttempt, setRefreshAttempt] = useState(0);
   const [loadingEdit, setLoadingEdit] = useState(false);
@@ -158,10 +166,28 @@ export function InvoiceDetailPage() {
     }
   };
 
-  const handlePdf = async (action: InvoicePdfAction): Promise<void> => {
+  const previewPdf = (): void => {
+    if (!invoice || invoice.id !== id) return;
+    setPreview({
+      invoiceId: invoice.id,
+      fileName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+      load: () => fetchInvoicePdfBlob(invoice.id),
+    });
+  };
+
+  const previewAttachment = (attachment: InvoiceAttachmentType): void => {
+    if (attachment.invoiceId !== id) return;
+    setPreview({
+      invoiceId: attachment.invoiceId,
+      fileName: attachment.fileName,
+      load: () => fetchInvoiceAttachmentBlob(attachment.invoiceId, attachment.id),
+    });
+  };
+
+  const printPdf = async (): Promise<void> => {
     if (!invoice) return;
     try {
-      await showInvoicePdf(invoice.id, action);
+      await showInvoicePdf(invoice.id, 'print');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Impossible d’ouvrir le PDF de la facture.', 'error');
     }
@@ -241,6 +267,7 @@ export function InvoiceDetailPage() {
 
   useEffect(() => {
     setEditingInvoice(null);
+    setPreview(null);
     setStaleSince(null);
     setLoadingEdit(false);
     return () => {
@@ -371,11 +398,11 @@ export function InvoiceDetailPage() {
           )}
           {invoice && (
             <>
-              <Button variant="secondary" disabled={busy} onClick={() => void handlePdf('preview')}>
+              <Button variant="secondary" disabled={busy} onClick={previewPdf}>
                 <Eye className="h-4 w-4" aria-hidden="true" />
                 Voir le PDF
               </Button>
-              <Button variant="secondary" disabled={busy} onClick={() => void handlePdf('print')}>
+              <Button variant="secondary" disabled={busy} onClick={() => void printPdf()}>
                 <Printer className="h-4 w-4" aria-hidden="true" />
                 Imprimer
               </Button>
@@ -591,7 +618,15 @@ export function InvoiceDetailPage() {
             invoiceId={invoice.id}
             attachments={invoice.attachments ?? []}
             onChange={handleAttachmentsChange}
+            onPreview={previewAttachment}
           />
+          {preview && preview.invoiceId === id && (
+            <AttachmentPreviewDialog
+              fileName={preview.fileName}
+              load={preview.load}
+              onClose={() => setPreview(null)}
+            />
+          )}
 
           <PaymentModal
             open={paymentModalOpen}
