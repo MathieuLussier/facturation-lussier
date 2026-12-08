@@ -236,8 +236,11 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
     lines: existingInvoice.lines,
   });
 
-  await nav.getByRole('link', { name: 'Factures', exact: true }).click();
-  await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
+  const openNewInvoice = async () => {
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
+  };
+  await openNewInvoice();
   const projectSelect = page.getByLabel('Projet', { exact: true });
   const contactSelect = page.getByLabel('Contact de facturation', { exact: true });
   const create = page.getByRole('button', { name: 'Créer la facture', exact: true });
@@ -253,13 +256,11 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
   );
   await expect(contactSelect.locator(`option[value="${selectedContact.id}"]`)).toHaveCount(1);
   await expect(contactSelect.locator(`option[value="${otherContact.id}"]`)).toHaveCount(0);
-  await contactSelect.selectOption('');
   await projectSelect.selectOption(projectB.id);
-  await expect(contactSelect).toHaveValue('');
+  await expect(contactSelect).toHaveValue(clientContact.id);
   await expect(
     contactSelect.locator(`optgroup[label="Contacts du chantier"] > option`),
   ).toHaveAttribute('value', selectedContact.id);
-  await contactSelect.selectOption(clientContact.id);
   await page.locator('#line-desc-0').fill('Travail fictif');
   await page.locator('#line-price-0').fill('150');
   const creationResponse = page.waitForResponse(
@@ -313,5 +314,44 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
   expect(await get<Invoice>(`invoices/${withoutProject.id}`)).toMatchObject({
     projectId: null,
     billingContactId: clientContact.id,
+  });
+
+  await test.step('soumet uniquement le contact visible après une erreur de chargement', async () => {
+    const projectC = await post<Project>('projects', {
+      companyId: client.id,
+      name: 'Chantier fictif C',
+      billingContactIds: [clientContact.id],
+    });
+    await openNewInvoice();
+    const contactsUrl = `**/api/contacts?companyId=${client.id}`;
+    await page.route(contactsUrl, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    const contactsResponse = page.waitForResponse(contactsUrl);
+    await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
+    expect((await contactsResponse).status()).toBe(503);
+
+    await projectSelect.selectOption(projectA.id);
+    await contactSelect.selectOption(selectedContact.id);
+    await projectSelect.selectOption(projectB.id);
+    await expect(contactSelect).toHaveValue(selectedContact.id);
+
+    await projectSelect.selectOption(projectC.id);
+    await expect(contactSelect.locator('option:checked')).toHaveText('— Aucun —');
+    await expect(contactSelect.locator(`option[value="${selectedContact.id}"]`)).toHaveCount(0);
+    await expect(contactSelect.locator(`option[value="${clientContact.id}"]`)).toHaveCount(1);
+    await page.locator('#line-desc-0').fill('Travail fictif après changement de chantier');
+    await page.locator('#line-price-0').fill('150');
+    const submitted = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/invoices') && response.request().method() === 'POST',
+    );
+    await create.click();
+    const response = await submitted;
+    expect(response.status()).toBe(201);
+    expect(response.request().postDataJSON()).not.toHaveProperty('billingContactId');
+    const saved: Invoice = await response.json();
+    expect(await get<Invoice>(`invoices/${saved.id}`)).toMatchObject({
+      projectId: projectC.id,
+      billingContactId: null,
+    });
   });
 });

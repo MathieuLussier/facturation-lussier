@@ -270,11 +270,17 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     };
   }, [clientId, loadCompanyContacts]);
 
-  const linkedBillingContacts =
-    selectedProject?.billingContacts.filter((c) => c.companyId === clientId && !c.archivedAt) ?? [];
+  const getLinkedBillingContacts = (project?: Project) =>
+    project?.billingContacts.filter((c) => c.companyId === clientId && !c.archivedAt) ?? [];
+  const linkedBillingContacts = getLinkedBillingContacts(selectedProject);
   const selectedClientBillingContacts = companyContacts.filter(
     (c) => c.companyId === clientId && c.isBillingContact && !c.archivedAt,
   );
+  const canKeepBillingContact = (projectContacts: Contact[]) =>
+    projectContacts.some(({ id }) => id === billingContactId) ||
+    selectedClientBillingContacts.some(({ id }) => id === billingContactId);
+  const selectedBillingContactId =
+    isEdit || canKeepBillingContact(linkedBillingContacts) ? billingContactId : '';
   const isNewInvoiceWithProject = !isEdit && Boolean(selectedProject);
   const availableBillingContacts =
     isEdit && selectedProject
@@ -321,15 +327,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     const value = nextRate === null ? null : centsToInput(nextRate);
     setLines((prev) => prev.map((line) => applyProjectHourlyPrice(line, value)));
     setProjectId(id);
-    const chosenLinkedContact = linkedBillingContacts.find(({ id }) => id === billingContactId);
-    if (
-      isEdit ||
-      (chosenLinkedContact &&
-        !chosenLinkedContact.isBillingContact &&
-        !nextProject?.billingContacts.some(
-          (contact) => contact.id === billingContactId && !contact.archivedAt,
-        ))
-    ) {
+    if (isEdit || !canKeepBillingContact(getLinkedBillingContacts(nextProject))) {
       setBillingContactId('');
     }
   };
@@ -465,7 +463,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       const payload: CreateInvoiceRequest = {
         clientId: selectedClient.id,
         projectId: selectedProject?.id,
-        billingContactId: billingContactId || undefined,
+        billingContactId: selectedBillingContactId || undefined,
         notes: notes.trim() || undefined,
         issueDate: issueDate ? new Date(issueDate).toISOString() : undefined,
         dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
@@ -568,7 +566,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               </label>
               <select
                 id="inv-contact"
-                value={billingContactId}
+                value={selectedBillingContactId}
                 onChange={(e) => setBillingContactId(e.target.value)}
                 disabled={
                   submitting ||
