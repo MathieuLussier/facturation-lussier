@@ -8,6 +8,7 @@ import { ToastProvider } from '../components/Toast';
 import { InvoiceDetailPage } from './InvoiceDetailPage';
 
 const timestamp = '2026-12-07T14:00:00.000Z';
+const savedTimestamp = '2026-12-07T14:01:00.000Z';
 const client: Client = {
   id: 'client-fictif',
   type: 'COMPANY',
@@ -95,7 +96,7 @@ const apiInvoicePath = `/api${invoicePath}`;
 function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   const edits: unknown[] = [];
   let stored = initial;
-  let resolveSave: ((response: Response) => void) | undefined;
+  let settleSave: ((result: Response | Error) => void) | undefined;
   let nextRead: Promise<Response> | undefined;
   const responses = new Map<string, unknown>([
     ['/api/clients', { items: [client] }],
@@ -107,8 +108,11 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
     const path = new URL(url, 'https://exemple.invalid').pathname;
     if (options.method === 'PATCH' && path === apiInvoicePath) {
       edits.push(JSON.parse(String(options.body)));
-      return new Promise<Response>((resolve) => {
-        resolveSave = resolve;
+      return new Promise<Response>((resolve, reject) => {
+        settleSave = (result) => {
+          if (result instanceof Error) reject(result);
+          else resolve(result);
+        };
       });
     }
     if (!options.method || options.method === 'GET') {
@@ -123,11 +127,11 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   });
   vi.stubGlobal('fetch', fakeFetch);
 
-  const finishSave = async (response: Response): Promise<void> => {
-    const resolve = resolveSave;
-    if (!resolve) throw new Error('Aucune sauvegarde simulée en cours');
-    resolveSave = undefined;
-    await act(async () => resolve(response));
+  const finishSave = async (result: Response | Error): Promise<void> => {
+    const settle = settleSave;
+    if (!settle) throw new Error('Aucune sauvegarde simulée en cours');
+    settleSave = undefined;
+    await act(async () => settle(result));
   };
 
   const deferNextRead = () => {
@@ -171,7 +175,7 @@ function renderInvoice() {
 }
 
 it('garde les composeurs fermés jusqu’au retour en lecture avec le contact enregistré', async () => {
-  const { fakeFetch, edits, finishSave } = mockInvoiceApi(invoice);
+  const { fakeFetch, edits, finishSave, setStored } = mockInvoiceApi(invoice);
   renderInvoice();
 
   const toolbarSend = await screen.findByRole<HTMLButtonElement>('button', {
@@ -219,10 +223,12 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
   expectEmailActionsDisabled();
   const savedInvoice = {
     ...invoice,
+    updatedAt: savedTimestamp,
     billingContactId: newContact.id,
     billingContact: newContact,
     notes: updatedNotes,
   };
+  setStored(savedInvoice);
   await finishSave(Response.json(savedInvoice));
   expect(screen.getByRole('heading', { name: invoice.reference ?? '' })).toBeDefined();
   expect(screen.getByText(newContact.name)).toBeDefined();
@@ -344,19 +350,61 @@ it('revérifie la possibilité de modifier depuis le menu Action', async () => {
   expect(edits).toEqual([]);
 });
 
-it.each(['ENVOYEE', 'PAYEE'] as const)(
-  'attend la relecture réussie après abandon et applique le statut %s',
-  async (status) => {
-    const { fakeFetch, edits, finishSave, deferNextRead } = mockInvoiceApi(invoice);
+it.each([
+  { name: 'conflit', result: Response.json({}, { status: 409 }), status: 'ENVOYEE' },
+  {
+    name: 'conflit puis facture payée',
+    result: Response.json({}, { status: 409 }),
+    status: 'PAYEE',
+  },
+  { name: 'réseau', result: new TypeError('Réponse fictive perdue'), status: 'ENVOYEE' },
+  { name: 'JSON illisible', result: new Response('{'), status: 'ENVOYEE' },
+  { name: 'erreur serveur', result: Response.json({}, { status: 503 }), status: 'ENVOYEE' },
+  { name: 'succès sans corps', result: new Response(null, { status: 204 }), status: 'ENVOYEE' },
+  {
+    name: 'succès avec données incomplètes',
+    result: Response.json({ id: invoice.id, updatedAt: savedTimestamp }),
+    status: 'ENVOYEE',
+  },
+  {
+    name: 'succès sans le contact enregistré',
+    result: Response.json({
+      ...invoice,
+      updatedAt: savedTimestamp,
+      billingContactId: newContact.id,
+      billingContact: undefined,
+    }),
+    status: 'ENVOYEE',
+  },
+  { name: 'succès sans nouvelle version', result: Response.json(invoice), status: 'ENVOYEE' },
+] as const)(
+  'attend une relecture réussie après abandon ($name)',
+  async ({ name, result, status }) => {
+    const { fakeFetch, edits, finishSave, deferNextRead, setStored } = mockInvoiceApi(invoice);
     renderInvoice();
     fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
     const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
     await waitFor(() => expect(save.disabled).toBe(false));
     const notes = screen.getByLabelText<HTMLTextAreaElement>('Notes');
+    const billingContact =
+      await screen.findByLabelText<HTMLSelectElement>('Contact de facturation');
+    fireEvent.change(billingContact, { target: { value: newContact.id } });
     fireEvent.change(notes, { target: { value: 'Saisie fictive à conserver' } });
     fireEvent.click(save);
-    await finishSave(Response.json({ message: 'Conflit fictif' }, { status: 409 }));
+    const persisted = {
+      ...invoice,
+      status,
+      editable: status === 'ENVOYEE',
+      updatedAt: savedTimestamp,
+      billingContactId: newContact.id,
+      billingContact: newContact,
+      notes: 'Note enregistrée par le serveur fictif',
+    };
+    setStored(persisted);
+    await finishSave(result);
+    expect(screen.getByRole('alert').textContent).toBeTruthy();
     expect(notes.value).toBe('Saisie fictive à conserver');
+    expect(billingContact.value).toBe(newContact.id);
     expect(screen.getByText(attachmentName)).toBeDefined();
 
     const toolbarSend = screen.getByRole<HTMLButtonElement>('button', {
@@ -396,8 +444,13 @@ it.each(['ENVOYEE', 'PAYEE'] as const)(
     expect(refresh.disabled).toBe(true);
     expectBlocked();
 
-    await failRead(Response.json({ message: 'Relecture fictive indisponible' }, { status: 503 }));
-    expect(screen.getByRole('alert').textContent).toContain('Le serveur rencontre un problème');
+    if (name === 'réseau') {
+      await failRead(Response.json({ ...persisted, id: 'autre-facture-fictive' }));
+      expect(screen.getByRole('alert').textContent).toContain('Impossible de charger');
+    } else {
+      await failRead(Response.json({}, { status: 503 }));
+      expect(screen.getByRole('alert').textContent).toContain('Le serveur rencontre un problème');
+    }
     expect(refresh.disabled).toBe(false);
     expectBlocked();
 
@@ -409,17 +462,7 @@ it.each(['ENVOYEE', 'PAYEE'] as const)(
     expect(refresh.disabled).toBe(true);
     expectBlocked();
 
-    await finishRead(
-      Response.json({
-        ...invoice,
-        status,
-        editable: status === 'ENVOYEE',
-        updatedAt: '2026-12-07T14:01:00.000Z',
-        billingContactId: newContact.id,
-        billingContact: newContact,
-        notes: 'Note enregistrée par le serveur fictif',
-      }),
-    );
+    await finishRead(Response.json(persisted));
     expect(screen.getByText(newContact.name)).toBeDefined();
     expect(screen.getByText('Note enregistrée par le serveur fictif')).toBeDefined();
     expect(screen.getByText(attachmentName)).toBeDefined();
@@ -461,3 +504,21 @@ it.each(['ENVOYEE', 'PAYEE'] as const)(
     expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
   },
 );
+
+it('garde le parcours normal après un rejet de validation du PATCH', async () => {
+  const { fakeFetch, finishSave } = mockInvoiceApi(invoice);
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  await finishSave(Response.json({}, { status: 422 }));
+  expect(screen.getByRole('alert').textContent).toContain('Vérifiez les renseignements');
+  const requestCount = fakeFetch.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Annuler les modifications' }));
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer par courriel' }).disabled,
+  ).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
+  expect(fakeFetch).toHaveBeenCalledTimes(requestCount);
+});

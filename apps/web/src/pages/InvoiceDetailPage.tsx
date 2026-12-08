@@ -103,7 +103,7 @@ export function InvoiceDetailPage() {
   useEffect(() => {
     if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
     setInvoice(invoiceData.invoice);
-    // Une relecture commencée avant le conflit ne rend pas la fiche à nouveau fiable.
+    // Seule une relecture lancée après le signalement peut rendre la fiche à jour.
     setStaleSince((current) =>
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
     );
@@ -450,7 +450,7 @@ export function InvoiceDetailPage() {
                 invoice: invoiceToEdit,
                 onSaved: finishEditing,
                 onCancel: () => closeEditing(invoiceToEdit.id),
-                onConflict: () => markInvoiceStale(invoiceToEdit.id),
+                onRereadRequired: () => markInvoiceStale(invoiceToEdit.id),
               }}
             />
           )}

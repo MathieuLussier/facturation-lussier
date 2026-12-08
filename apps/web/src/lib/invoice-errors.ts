@@ -4,6 +4,12 @@ const RETRY_NETWORK = 'Vérifiez votre connexion Internet et réessayez.';
 const SERVER_RETRY = 'Le serveur rencontre un problème. Réessayez dans quelques instants.';
 const CHECK_INVOICES = 'Vérifiez la liste des factures avant de réessayer.';
 
+export function invoiceSaveRequiresReread(error: unknown): boolean {
+  // Validation, accès et données introuvables sont rejetés avant l’écriture.
+  // Un conflit et toute réponse qui ne confirme pas l’issue du PATCH exigent une relecture.
+  return !(error instanceof ApiError && [400, 401, 403, 404, 422].includes(error.status));
+}
+
 export function invoiceLoadError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
     return 'Connexion réseau indisponible. Vérifiez votre connexion Internet, puis rechargez la page.';
