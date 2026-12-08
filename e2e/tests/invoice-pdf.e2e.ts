@@ -203,56 +203,58 @@ async function expectImageBytes(image: Locator, expected: Buffer) {
   expect(Buffer.from(bytes)).toEqual(expected);
 }
 
-test('ouvre et agrandit le PDF depuis la fiche et revient à la même facture', async ({ page }) => {
-  const { calls, endpoint, external } = await openInvoice(page);
-  const trigger = page.getByRole('button', { name: 'Voir le PDF', exact: true });
-  await trigger.click();
-  const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
-  const canvas = viewer.getByRole('img', { name: 'Page 1 du PDF' });
-  await expectCanvasColor(canvas, 0);
-  await expectZoom(viewer, canvas);
-  await page.keyboard.press('Escape');
-  await expect(viewer).toBeHidden();
-  await expect(trigger).toBeFocused();
+test('ouvre la facture et ses bons PDF, PNG et JPEG depuis la même fiche', async ({ page }) => {
+  const { calls, endpoint, external } = await openInvoice(page, { includeScans: true });
+
+  await test.step('agrandir le PDF de la facture et retrouver le focus', async () => {
+    const trigger = page.getByRole('button', { name: 'Voir le PDF', exact: true });
+    await trigger.click();
+    const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
+    const canvas = viewer.getByRole('img', { name: 'Page 1 du PDF' });
+    await expectCanvasColor(canvas, 0);
+    await expectZoom(viewer, canvas);
+    await page.keyboard.press('Escape');
+    await expect(viewer).toBeHidden();
+    await expect(trigger).toBeFocused();
+  });
+
+  await test.step('vérifier les deux pages du bon PDF', async () => {
+    await page
+      .getByRole('button', { name: `Voir la pièce jointe : ${pdfAttachment.fileName}` })
+      .click();
+    const viewer = page.getByRole('dialog', { name: pdfAttachment.fileName });
+    await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 1);
+    await viewer.getByRole('button', { name: 'Page suivante' }).click();
+    await expectCanvasColor(viewer.getByRole('img', { name: 'Page 2 du PDF' }), 2);
+    await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  });
+
+  await test.step('ouvrir et agrandir chacun des deux bons image', async () => {
+    for (const [attachment, bytes] of [
+      [imageAttachment, workOrderImage],
+      [jpegAttachment, jpegWorkOrder],
+    ] as const) {
+      await page
+        .getByRole('button', { name: `Voir la pièce jointe : ${attachment.fileName}` })
+        .click();
+      const viewer = page.getByRole('dialog', { name: attachment.fileName });
+      const image = viewer.getByRole('img', { name: attachment.fileName });
+      await expectImageBytes(image, bytes);
+      await expectZoom(viewer, image);
+      await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    }
+  });
+
   await expect(page).toHaveURL(`/invoices/${invoice.id}`);
   await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
-  await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toBeVisible();
-  expect(calls).toEqual([`GET ${endpoint}/pdf`]);
-  expect(external).toEqual([]);
-});
-
-test('ouvre les bons PDF, PNG et JPEG correspondants depuis la fiche', async ({ page }) => {
-  const { calls, endpoint, external } = await openInvoice(page, { includeScans: true });
-  await page
-    .getByRole('button', { name: `Voir la pièce jointe : ${pdfAttachment.fileName}` })
-    .click();
-  const pdfViewer = page.getByRole('dialog', { name: pdfAttachment.fileName });
-  await expectCanvasColor(pdfViewer.getByRole('img', { name: 'Page 1 du PDF' }), 1);
-  await pdfViewer.getByRole('button', { name: 'Page suivante' }).click();
-  await expectCanvasColor(pdfViewer.getByRole('img', { name: 'Page 2 du PDF' }), 2);
-  await pdfViewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
-
-  for (const [attachment, bytes] of [
-    [imageAttachment, workOrderImage],
-    [jpegAttachment, jpegWorkOrder],
-  ] as const) {
-    await page
-      .getByRole('button', { name: `Voir la pièce jointe : ${attachment.fileName}` })
-      .click();
-    const viewer = page.getByRole('dialog', { name: attachment.fileName });
-    const image = viewer.getByRole('img', { name: attachment.fileName });
-    await expectImageBytes(image, bytes);
-    await expectZoom(viewer, image);
-    await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
-  }
-
-  await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
   await expect(page.getByRole('heading', { name: 'Pièces jointes' })).toBeVisible();
-  expect(calls).toEqual(
-    [pdfAttachment, imageAttachment, jpegAttachment].map(
+  await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toBeVisible();
+  expect(calls).toEqual([
+    `GET ${endpoint}/pdf`,
+    ...[pdfAttachment, imageAttachment, jpegAttachment].map(
       ({ id }) => `GET ${endpoint}/attachments/${id}/download`,
     ),
-  );
+  ]);
   expect(external).toEqual([]);
 });
 
@@ -360,35 +362,37 @@ test('ouvre et agrandit le bon image à partir du composeur', async ({ page }) =
   expect(external).toEqual([]);
 });
 
-test('explique un échec de chargement et permet de revenir au brouillon', async ({ page }) => {
-  const { calls, endpoint, external } = await openInvoice(page, { includeScans: true });
+test('explique l’indisponibilité d’un bon et de la facture sans perdre le brouillon', async ({
+  page,
+}) => {
+  const { calls, endpoint, external } = await openInvoice(page, {
+    includeScans: true,
+    pdfStatus: 503,
+  });
   const composer = await editComposer(page);
-  await composer.getByRole('button', { name: /Voir la pièce jointe.*bon-introuvable.pdf/ }).click();
-  const viewer = page.getByRole('dialog', { name: missingAttachment.fileName });
-  await expect(viewer.getByRole('alert')).toContainText(
-    'Cette pièce jointe ne peut pas être affichée',
-  );
-  await expect(viewer.getByText('Emplacement interne fictif')).toBeHidden();
-  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
-  await expectEditedComposer(composer);
-  await expect(composer.getByRole('checkbox', { name: /bon-introuvable.pdf/ })).toBeChecked();
+  for (const [name, button] of [
+    [missingAttachment.fileName, `Voir la pièce jointe : ${missingAttachment.fileName}`],
+    ['facture-8.pdf', 'Voir le PDF : facture-8.pdf'],
+  ] as const) {
+    await test.step(`vérifier le message pour ${name}`, async () => {
+      await composer.getByRole('button', { name: button, exact: true }).click();
+      const viewer = page.getByRole('dialog', { name });
+      await expect(viewer.getByRole('alert')).toContainText(
+        'Cette pièce jointe ne peut pas être affichée',
+      );
+      await expect(viewer.getByText('Emplacement interne fictif')).toBeHidden();
+      await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+      await expectEditedComposer(composer);
+      await expect(composer.getByRole('checkbox', { name: /bon-introuvable.pdf/ })).toBeChecked();
+    });
+  }
   await composer.getByRole('button', { name: 'Annuler' }).click();
   await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
-  expect(calls).toEqual([`GET ${endpoint}/attachments/${missingAttachment.id}/download`]);
+  expect(calls).toEqual([
+    `GET ${endpoint}/attachments/${missingAttachment.id}/download`,
+    `GET ${endpoint}/pdf`,
+  ]);
   expect(external).toEqual([]);
-});
-
-test('signale l’indisponibilité du PDF de la facture dans le composeur', async ({ page }) => {
-  const { calls, endpoint } = await openInvoice(page, { pdfStatus: 503 });
-  const composer = await editComposer(page);
-  await composer.getByRole('button', { name: /Voir le PDF/ }).click();
-  const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
-  await expect(viewer.getByRole('alert')).toContainText(
-    'Cette pièce jointe ne peut pas être affichée',
-  );
-  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
-  await expectEditedComposer(composer);
-  expect(calls).toEqual([`GET ${endpoint}/pdf`]);
 });
 
 test('demande l’impression du PDF seul et conserve le statut après fermeture', async ({ page }) => {
