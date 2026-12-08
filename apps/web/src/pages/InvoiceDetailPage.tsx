@@ -586,7 +586,11 @@ export function InvoiceDetailPage() {
             </Card>
           )}
 
-          <InvoiceStatusHistory key={invoice.id} invoiceId={invoice.id} status={invoice.status} />
+          <InvoiceStatusHistory
+            key={`status-history-${invoice.id}`}
+            invoiceId={invoice.id}
+            status={invoice.status}
+          />
           <InvoiceEmailTraceCard trace={invoice.emailTrace ?? null} />
 
           <InvoiceAttachments

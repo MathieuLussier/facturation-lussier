@@ -99,6 +99,7 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   let settleSave: ((result: Response | Error) => void) | undefined;
   let nextRead: Promise<Response> | undefined;
   const responses = new Map<string, unknown>([
+    [`${apiInvoicePath}/status-history`, []],
     ['/api/clients', { items: [client] }],
     ['/api/contacts', [contact, newContact]],
     ['/api/projects', projects],
@@ -522,7 +523,11 @@ it('affiche une fiche de lecture ordinaire sans les relations facultatives', asy
   renderInvoice();
   await screen.findByRole('heading', { name: 'FAC-FICTIVE' });
   expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
-  expect(fakeFetch).toHaveBeenCalledTimes(1);
+  await screen.findByText('Aucun changement de statut enregistré.');
+  expect(fakeFetch.mock.calls.map(([url]) => url)).toEqual([
+    apiInvoicePath,
+    `${apiInvoicePath}/status-history`,
+  ]);
 });
 
 it('garde le parcours normal après un rejet de validation du PATCH', async () => {
