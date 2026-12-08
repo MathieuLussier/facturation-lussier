@@ -115,6 +115,22 @@ test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la re
   await notes.fill('Notes fictives à conserver');
   await description.fill('Ligne fictive à conserver');
 
+  const attachmentResponse = page.waitForResponse((response) =>
+    response.url().endsWith(`/api${invoicePath}/attachments/${stored?.[0]?.id}/download`),
+  );
+  await page.getByRole('button', { name: `Voir la pièce jointe : ${attachmentName}` }).click();
+  const response = await attachmentResponse;
+  expect(response.status()).toBe(200);
+  expect(response.request().headers().authorization).toMatch(/^Bearer /);
+  const viewer = page.getByRole('dialog', { name: attachmentName });
+  await expect(viewer.getByRole('img', { name: attachmentName })).toBeVisible();
+  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  await expect(viewer).toBeHidden();
+  await expect(notes).toHaveValue('Notes fictives à conserver');
+  await expect(description).toHaveValue('Ligne fictive à conserver');
+  await expect(editHeading).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Envoyer par courriel', exact: true })).toBeDisabled();
+
   for (const { status, message } of cases) {
     await page.route(
       `**/api${invoicePath}`,

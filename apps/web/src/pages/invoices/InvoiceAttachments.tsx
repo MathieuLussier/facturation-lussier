@@ -8,6 +8,7 @@ import {
   renameInvoiceAttachment,
   uploadInvoiceAttachment,
 } from '../../lib/invoices';
+import { supportsAttachmentPreview } from '../../components/AttachmentPreviewDialog';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../components/Confirm';
 
@@ -15,6 +16,7 @@ interface InvoiceAttachmentsProps {
   invoiceId: string;
   attachments: InvoiceAttachment[];
   onChange: (list: InvoiceAttachment[]) => void;
+  onPreview: (attachment: InvoiceAttachment) => void;
 }
 
 function formatBytes(n: number): string {
@@ -23,7 +25,12 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
-export function InvoiceAttachments({ invoiceId, attachments, onChange }: InvoiceAttachmentsProps) {
+export function InvoiceAttachments({
+  invoiceId,
+  attachments,
+  onChange,
+  onPreview,
+}: InvoiceAttachmentsProps) {
   const { notify } = useToast();
   const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -146,7 +153,20 @@ export function InvoiceAttachments({ invoiceId, attachments, onChange }: Invoice
                       <FileText className="h-[18px] w-[18px]" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
-                      <p className="truncate font-medium text-fg">{att.fileName}</p>
+                      {supportsAttachmentPreview(att.mimeType) ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title={att.fileName}
+                          aria-label={`Voir la pièce jointe : ${att.fileName}`}
+                          onClick={() => onPreview(att)}
+                          className="block max-w-full truncate rounded text-left font-medium text-fg enabled:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
+                        >
+                          {att.fileName}
+                        </button>
+                      ) : (
+                        <p className="truncate font-medium text-fg">{att.fileName}</p>
+                      )}
                       <p className="text-xs text-muted">{formatBytes(att.sizeBytes)}</p>
                     </div>
                   </div>
