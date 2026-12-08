@@ -269,7 +269,7 @@ export class InvoicesService {
       include: INCLUDE_FULL,
     });
 
-    return toInvoice(row);
+    return toInvoice({ ...row, statusHistory: [] });
   }
 
   private async lockForMutation(tx: Prisma.TransactionClient, id: string) {
