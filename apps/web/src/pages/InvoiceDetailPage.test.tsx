@@ -388,7 +388,9 @@ it.each([
     const notes = screen.getByLabelText<HTMLTextAreaElement>('Notes');
     const billingContact =
       await screen.findByLabelText<HTMLSelectElement>('Contact de facturation');
+    await within(billingContact).findByRole('option', { name: newContact.name });
     fireEvent.change(billingContact, { target: { value: newContact.id } });
+    expect(billingContact.value).toBe(newContact.id);
     fireEvent.change(notes, { target: { value: 'Saisie fictive à conserver' } });
     fireEvent.click(save);
     const persisted = {
