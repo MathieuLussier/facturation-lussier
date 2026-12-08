@@ -89,7 +89,11 @@ export function InvoiceDetailPage() {
       if (!id) throw new Error('Facture introuvable. Revenez à la liste des factures.');
       try {
         return {
-          invoice: await getInvoice(id, { signal, cache: 'no-store' }),
+          invoice: await getInvoice(id, {
+            signal,
+            cache: 'no-store',
+            requireComplete: staleSince?.id === id && refreshAttempt > staleSince.attempt,
+          }),
           attempt: refreshAttempt,
         };
       } catch (err) {
@@ -277,7 +281,11 @@ export function InvoiceDetailPage() {
     setLoadingEdit(true);
     setSendModal((current) => ({ ...current, open: false }));
     try {
-      const latest = await getInvoice(invoice.id, { signal: request.signal, cache: 'no-store' });
+      const latest = await getInvoice(invoice.id, {
+        signal: request.signal,
+        cache: 'no-store',
+        requireComplete: staleInvoice !== null,
+      });
       if (request.signal.aborted) return;
       setInvoice((current) => {
         if (current?.id !== latest.id) return current;

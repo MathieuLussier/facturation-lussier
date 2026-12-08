@@ -121,9 +121,11 @@ function readInvoiceDetail(response: unknown, id: string): Invoice {
 
 export async function getInvoice(
   id: string,
-  options?: Pick<RequestInit, 'signal' | 'cache'>,
+  options: Pick<RequestInit, 'signal' | 'cache'> & { requireComplete?: boolean } = {},
 ): Promise<Invoice> {
-  return readInvoiceDetail(await apiFetch<unknown>(`/invoices/${id}`, options), id);
+  const { requireComplete, ...requestOptions } = options;
+  const invoice = await apiFetch<Invoice>(`/invoices/${id}`, requestOptions);
+  return requireComplete ? readInvoiceDetail(invoice, id) : invoice;
 }
 
 export function createInvoice(data: CreateInvoiceRequest): Promise<Invoice> {

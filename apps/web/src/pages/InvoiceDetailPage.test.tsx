@@ -447,6 +447,9 @@ it.each([
     if (name === 'réseau') {
       await failRead(Response.json({ ...persisted, id: 'autre-facture-fictive' }));
       expect(screen.getByRole('alert').textContent).toContain('Impossible de charger');
+    } else if (name === 'succès sans le contact enregistré') {
+      await failRead(Response.json({ ...persisted, billingContact: undefined }));
+      expect(screen.getByRole('alert').textContent).toContain('Impossible de charger');
     } else {
       await failRead(Response.json({}, { status: 503 }));
       expect(screen.getByRole('alert').textContent).toContain('Le serveur rencontre un problème');
@@ -504,6 +507,21 @@ it.each([
     expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
   },
 );
+
+it('affiche une fiche de lecture ordinaire sans les relations facultatives', async () => {
+  const { fakeFetch } = mockInvoiceApi({
+    ...invoice,
+    client: undefined,
+    billingContactId: null,
+    billingContact: undefined,
+    attachments: undefined,
+    editable: undefined,
+  });
+  renderInvoice();
+  await screen.findByRole('heading', { name: 'FAC-FICTIVE' });
+  expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
+  expect(fakeFetch).toHaveBeenCalledTimes(1);
+});
 
 it('garde le parcours normal après un rejet de validation du PATCH', async () => {
   const { fakeFetch, finishSave } = mockInvoiceApi(invoice);
