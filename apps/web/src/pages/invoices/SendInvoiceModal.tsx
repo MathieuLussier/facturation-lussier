@@ -2,9 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { formatCents, type Invoice } from '@facturation/core';
+import {
+  AttachmentPreviewDialog,
+  supportsAttachmentPreview,
+} from '../../components/AttachmentPreviewDialog';
+import { apiFetchBlob } from '../../lib/api';
 import { invoiceSendError } from '../../lib/invoice-errors';
-import { sendInvoice, sendInvoiceReminder } from '../../lib/invoices';
-import { showInvoicePdf } from '../../lib/invoice-pdf';
+import { fetchInvoicePdfBlob, sendInvoice, sendInvoiceReminder } from '../../lib/invoices';
 
 interface SendInvoiceModalProps {
   open: boolean;
@@ -63,13 +67,17 @@ export function SendInvoiceModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [pdfError, setPdfError] = useState('');
+  const [preview, setPreview] = useState<{ fileName: string; load: () => Promise<Blob> } | null>(
+    null,
+  );
 
   const attachments = invoice.attachments ?? [];
+  const invoicePdfName = `facture-${invoice.reference ?? invoice.number}.pdf`;
 
   useEffect(() => {
     if (!open) {
       initializedFor.current = null;
+      setPreview(null);
       return;
     }
     // Le rechargement du détail après un échec conserve la saisie du composeur.
@@ -83,20 +91,11 @@ export function SendInvoiceModal({
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
     setError('');
-    setPdfError('');
+    setPreview(null);
   }, [open, invoice, mode]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-
-  const previewPdf = async (): Promise<void> => {
-    setPdfError('');
-    try {
-      await showInvoicePdf(invoice.id, 'preview');
-    } catch (err) {
-      setPdfError(err instanceof Error ? err.message : 'Impossible d’ouvrir le PDF de la facture.');
-    }
-  };
 
   const submit = async (): Promise<void> => {
     if (!to.trim()) {
@@ -139,7 +138,10 @@ export function SendInvoiceModal({
           </p>
         )}
         {error && (
-          <p role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <p
+            role="alert"
+            className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"
+          >
             {error}
           </p>
         )}
@@ -198,38 +200,71 @@ export function SendInvoiceModal({
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void previewPdf()}
+              onClick={() =>
+                setPreview({
+                  fileName: invoicePdfName,
+                  load: () => fetchInvoicePdfBlob(invoice.id),
+                })
+              }
               disabled={submitting}
-              aria-label={`Voir le PDF : facture-${invoice.reference ?? invoice.number}.pdf`}
+              aria-label={`Voir le PDF : ${invoicePdfName}`}
               className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-sm text-fg hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
             >
               <Eye className="h-4 w-4 text-muted" aria-hidden="true" />
-              <span className="max-w-[14rem] truncate">facture-{invoice.reference ?? invoice.number}.pdf</span>
+              <span className="max-w-[14rem] truncate">{invoicePdfName}</span>
               <span className="text-xs text-muted">PDF · toujours joint</span>
             </button>
             {attachments.map((att) => {
               const checked = selectedIds.includes(att.id);
               return (
-                <label
+                <div
                   key={att.id}
-                  className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors ${
-                    checked ? 'border-brand bg-brand-soft text-fg' : 'border-border bg-surface text-muted'
+                  className={`inline-flex min-w-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-sm transition-colors ${
+                    checked
+                      ? 'border-brand bg-brand-soft text-fg'
+                      : 'border-border bg-surface text-muted'
                   }`}
                 >
                   <input
                     type="checkbox"
+                    id={`send-attachment-${att.id}`}
+                    aria-label={`Joindre ${att.fileName}`}
                     checked={checked}
                     onChange={() => toggleAttachment(att.id)}
                     disabled={submitting}
-                    className="h-4 w-4 rounded border-border accent-brand"
+                    className="h-4 w-4 shrink-0 rounded border-border accent-brand"
                   />
-                  <span className="max-w-[12rem] truncate">{att.fileName}</span>
-                  <span className="text-xs text-muted">{formatBytes(att.sizeBytes)}</span>
-                </label>
+                  {supportsAttachmentPreview(att.mimeType) ? (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      title={att.fileName}
+                      aria-label={`Voir la pièce jointe : ${att.fileName}`}
+                      onClick={() =>
+                        setPreview({
+                          fileName: att.fileName,
+                          load: () =>
+                            apiFetchBlob(`/invoices/${invoice.id}/attachments/${att.id}/download`),
+                        })
+                      }
+                      className="inline-flex min-w-0 items-center gap-1.5 rounded text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
+                    >
+                      <Eye className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                      <span className="max-w-[12rem] truncate">{att.fileName}</span>
+                    </button>
+                  ) : (
+                    <label
+                      htmlFor={`send-attachment-${att.id}`}
+                      className="max-w-[12rem] cursor-pointer truncate"
+                    >
+                      {att.fileName}
+                    </label>
+                  )}
+                  <span className="shrink-0 text-xs text-muted">{formatBytes(att.sizeBytes)}</span>
+                </div>
               );
             })}
           </div>
-          {pdfError && <p role="alert" className="mt-2 text-sm text-danger">{pdfError}</p>}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-border pt-3">
@@ -242,6 +277,13 @@ export function SendInvoiceModal({
           </Button>
         </div>
       </div>
+      {open && preview && (
+        <AttachmentPreviewDialog
+          fileName={preview.fileName}
+          load={preview.load}
+          onClose={() => setPreview(null)}
+        />
+      )}
     </Modal>
   );
 }
