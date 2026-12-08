@@ -4,6 +4,7 @@ import { formatCents, type Purchase } from '@facturation/core';
 import { listPurchases } from '../lib/purchases';
 import { useApiResource } from '../lib/useApiResource';
 import { PurchaseFormModal } from './purchases/PurchaseFormModal';
+import { PurchaseReceiptModal } from './purchases/PurchaseReceiptModal';
 import { useToast } from '../components/Toast';
 
 const credit = (cents: number | null) => (cents === null ? 'Non confirmé' : formatCents(cents));
@@ -12,6 +13,7 @@ export function PurchasesPage() {
   const [period, setPeriod] = useState({ from: '', to: '' });
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<Purchase | null>(null);
+  const [receiptPurchase, setReceiptPurchase] = useState<Purchase | null>(null);
   const [open, setOpen] = useState(false);
   const { notify } = useToast();
   const { data, loading, error, reload } = useApiResource(
@@ -89,6 +91,9 @@ export function PurchasesPage() {
                   </div>
                 ))}
               </dl>
+              <Button variant="secondary" onClick={() => setReceiptPurchase(p)}>
+                {p.receipt ? 'Voir le reçu' : 'Joindre un reçu'}
+              </Button>
             </Card>
           ))}
           {(page > 1 || page * data.pageSize < data.total) && (
@@ -115,6 +120,15 @@ export function PurchasesPage() {
           onSaved={() => {
             setOpen(false);
             notify('Dépense enregistrée', 'success');
+            reload();
+          }}
+        />
+      )}
+      {receiptPurchase && (
+        <PurchaseReceiptModal
+          purchase={receiptPurchase}
+          onClose={() => {
+            setReceiptPurchase(null);
             reload();
           }}
         />
