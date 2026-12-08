@@ -132,6 +132,8 @@ export interface CreateInvoiceRequest {
  * Sur une facture déjà sans projet, omettre les lignes permet d'éditer l'en-tête seul.
  */
 export interface UpdateInvoiceRequest {
+  /** Version retournée dans updatedAt au chargement du formulaire. */
+  expectedUpdatedAt: string;
   clientId?: string;
   projectId?: string | null;
   billingContactId?: string | null;

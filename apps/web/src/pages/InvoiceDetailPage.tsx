@@ -35,6 +35,7 @@ import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
 import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
+import { InvoiceForm } from './InvoiceFormPage';
 
 function formatLineQuantity(line: InvoiceLine): string | number {
   const period = line.workPeriod && validateInvoiceWorkPeriod(line.workPeriod);
@@ -63,6 +64,11 @@ export function InvoiceDetailPage() {
   const { notify } = useToast();
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [staleSince, setStaleSince] = useState<{ id: string; attempt: number } | null>(null);
+  const [refreshAttempt, setRefreshAttempt] = useState(0);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const editLoad = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [sendModal, setSendModal] = useState<{ open: boolean; mode: 'send' | 'remind' }>({
@@ -79,21 +85,33 @@ export function InvoiceDetailPage() {
     error,
     reload: load,
   } = useApiResource(
-    async () => {
+    async (signal) => {
       if (!id) throw new Error('Facture introuvable. Revenez à la liste des factures.');
       try {
-        return await getInvoice(id);
+        return {
+          invoice: await getInvoice(id, {
+            signal,
+            cache: 'no-store',
+            requireComplete: staleSince?.id === id && refreshAttempt > staleSince.attempt,
+          }),
+          attempt: refreshAttempt,
+        };
       } catch (err) {
         throw new Error(invoiceLoadError(err));
       }
     },
-    [id],
+    [id, refreshAttempt],
   );
 
   // Copie locale éditable : statut/pièces jointes/archivage sont mis à jour en place.
   useEffect(() => {
-    if (invoiceData) setInvoice(invoiceData);
-  }, [invoiceData]);
+    if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
+    setInvoice(invoiceData.invoice);
+    // Seule une relecture lancée après le signalement peut rendre la fiche à jour.
+    setStaleSince((current) =>
+      current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
+    );
+  }, [id, invoiceData, refreshAttempt]);
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
@@ -221,7 +239,98 @@ export function InvoiceDetailPage() {
     setInvoice((prev) => (prev ? { ...prev, attachments: list } : prev));
   };
 
+  useEffect(() => {
+    setEditingInvoice(null);
+    setStaleSince(null);
+    setLoadingEdit(false);
+    return () => {
+      editLoad.current?.abort();
+      editLoad.current = null;
+    };
+  }, [id]);
+
+  const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
+  const staleInvoice = staleSince?.id === id ? staleSince : null;
+  const refreshing =
+    staleInvoice !== null &&
+    refreshAttempt > staleInvoice.attempt &&
+    (loading || (!error && invoiceData?.attempt !== refreshAttempt));
+  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice);
+  const refreshInvoice = (): void => setRefreshAttempt((attempt) => attempt + 1);
+
+  const closeEditing = (invoiceId: string): void => {
+    setEditingInvoice((current) => (current?.id === invoiceId ? null : current));
+    if (staleInvoice?.id === invoiceId) refreshInvoice();
+  };
+  const markInvoiceStale = (invoiceId: string): void => {
+    setStaleSince({ id: invoiceId, attempt: refreshAttempt });
+    setSendModal((current) => ({ ...current, open: false }));
+  };
+  const startEditing = async (): Promise<void> => {
+    if (
+      !invoice?.editable ||
+      invoice.id !== id ||
+      invoiceToEdit ||
+      busy ||
+      refreshing ||
+      editLoad.current
+    ) return;
+
+    const request = new AbortController();
+    editLoad.current = request;
+    setLoadingEdit(true);
+    setSendModal((current) => ({ ...current, open: false }));
+    try {
+      const latest = await getInvoice(invoice.id, {
+        signal: request.signal,
+        cache: 'no-store',
+        requireComplete: staleInvoice !== null,
+      });
+      if (request.signal.aborted) return;
+      setInvoice((current) => {
+        if (current?.id !== latest.id) return current;
+        return current.attachments === invoice.attachments
+          ? latest
+          : { ...latest, attachments: current.attachments };
+      });
+      setStaleSince((current) => (current === staleInvoice ? null : current));
+      if (!latest.editable) {
+        notify('Cette facture ne peut plus être modifiée.', 'error');
+        return;
+      }
+      setEditingInvoice(latest);
+    } catch (err) {
+      if (!request.signal.aborted) notify(invoiceLoadError(err), 'error');
+    } finally {
+      if (editLoad.current === request) {
+        editLoad.current = null;
+        setLoadingEdit(false);
+      }
+    }
+  };
+  const finishEditing = (saved: Invoice): void => {
+    setInvoice((current) => {
+      if (current?.id !== saved.id) return current;
+      // Une pièce jointe peut avoir été modifiée pendant la saisie ou l’enregistrement.
+      return current.attachments === invoiceToEdit?.attachments
+        ? saved
+        : { ...saved, attachments: current.attachments };
+    });
+    closeEditing(saved.id);
+  };
+
   const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
+  const openEmailComposer = (mode: 'send' | 'remind'): void => {
+    if (
+      emailActionsDisabled ||
+      !canSend ||
+      invoice.id !== id ||
+      (mode === 'remind' && invoice.status !== 'ENVOYEE')
+    ) {
+      return;
+    }
+    setSendModal({ open: true, mode });
+  };
   const ribbon = invoice ? ribbonFor(invoice) : null;
   const client = invoice?.client;
   const cityLine = client
@@ -240,14 +349,22 @@ export function InvoiceDetailPage() {
           Factures
         </Link>
         <div className="flex flex-wrap items-center gap-2">
-          {invoice?.editable && (
-            <Button variant="secondary" disabled={busy} onClick={() => navigate(`/invoices/${invoice.id}/edit`)}>
+          {invoice?.editable && !invoiceToEdit && (
+            <Button
+              variant="secondary"
+              disabled={busy || loadingEdit || refreshing}
+              onClick={() => void startEditing()}
+            >
               <Pencil className="h-4 w-4" aria-hidden="true" />
               Modifier
             </Button>
           )}
-          {canSend && invoice && (
-            <Button variant="primary" disabled={busy} onClick={() => setSendModal({ open: true, mode: 'send' })}>
+          {canSend && (
+            <Button
+              variant="primary"
+              disabled={emailActionsDisabled}
+              onClick={() => openEmailComposer('send')}
+            >
               <Send className="h-4 w-4" aria-hidden="true" />
               Envoyer par courriel
             </Button>
@@ -279,12 +396,14 @@ export function InvoiceDetailPage() {
               />
               <InvoiceActionsMenu
                 invoice={invoice}
-                busy={busy}
+                busy={busy || loadingEdit}
+                editDisabled={refreshing}
+                emailActionsDisabled={emailActionsDisabled}
                 onRecordPayment={() => setPaymentModalOpen(true)}
                 onCancelInvoice={() => void handleCancel()}
-                onEdit={() => navigate(`/invoices/${invoice.id}/edit`)}
-                onSend={() => setSendModal({ open: true, mode: 'send' })}
-                onRemind={() => setSendModal({ open: true, mode: 'remind' })}
+                onEdit={() => void startEditing()}
+                onSend={() => openEmailComposer('send')}
+                onRemind={() => openEmailComposer('remind')}
                 onDownloadPdf={() => void downloadPdf()}
                 onToggleArchive={() => void toggleArchive()}
                 onDelete={() => void remove()}
@@ -305,7 +424,7 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
-      {loading && <p className="text-sm text-muted">Chargement…</p>}
+      {loading && !refreshing && <p className="text-sm text-muted">Chargement…</p>}
 
       {error && (
         <p role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
@@ -313,10 +432,38 @@ export function InvoiceDetailPage() {
         </p>
       )}
 
+      {staleInvoice && !invoiceToEdit && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3">
+          <p role="status" className="text-sm text-fg">
+            {refreshing
+              ? 'Actualisation de la facture…'
+              : 'Actualisez la facture avant d’envoyer un courriel ou un rappel.'}
+          </p>
+          <Button
+            variant="secondary"
+            disabled={refreshing || busy || loadingEdit}
+            onClick={refreshInvoice}
+          >
+            Actualiser la facture
+          </Button>
+        </div>
+      )}
+
       {invoice && (
         <>
+          {invoiceToEdit && (
+            <InvoiceForm
+              key={invoiceToEdit.id}
+              embedded={{
+                invoice: invoiceToEdit,
+                onSaved: finishEditing,
+                onCancel: () => closeEditing(invoiceToEdit.id),
+                onRereadRequired: () => markInvoiceStale(invoiceToEdit.id),
+              }}
+            />
+          )}
           {/* Carte document façon Odoo */}
-          <div className="relative overflow-hidden rounded-xl border border-border bg-surface p-6 shadow-sm sm:p-8">
+          {!invoiceToEdit && <div className="relative overflow-hidden rounded-xl border border-border bg-surface p-6 shadow-sm sm:p-8">
             {ribbon && (
               <span
                 className={`pointer-events-none absolute -right-12 top-6 w-44 rotate-45 py-1 text-center text-xs font-bold uppercase tracking-wider text-white shadow-md ${ribbon.cls}`}
@@ -386,10 +533,10 @@ export function InvoiceDetailPage() {
                 )}
               </dl>
             </div>
-          </div>
+          </div>}
 
           {/* Lignes + totaux */}
-          <Card>
+          {!invoiceToEdit && <Card>
             <div className="overflow-x-auto rounded-t-lg">
               <table className="w-full text-sm">
                 <thead className="bg-surface-2 text-left text-muted">
@@ -430,9 +577,9 @@ export function InvoiceDetailPage() {
                 <dd className="text-fg">{formatCents(invoice.totalCents)}</dd>
               </div>
             </dl>
-          </Card>
+          </Card>}
 
-          {invoice.notes && (
+          {!invoiceToEdit && invoice.notes && (
             <Card padded>
               <p className="text-sm text-muted">{invoice.notes}</p>
             </Card>
@@ -453,17 +600,19 @@ export function InvoiceDetailPage() {
             onConfirm={(payment) => void handlePaymentConfirm(payment)}
             busy={busy}
           />
-          <SendInvoiceModal
-            open={sendModal.open}
-            mode={sendModal.mode}
-            invoice={invoice}
-            onClose={() => setSendModal((s) => ({ ...s, open: false }))}
-            onSendFailed={load}
-            onSent={() => {
-              notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
-              void load();
-            }}
-          />
+          {!staleInvoice && (
+            <SendInvoiceModal
+              open={sendModal.open && !invoiceToEdit}
+              mode={sendModal.mode}
+              invoice={invoice}
+              onClose={() => setSendModal((s) => ({ ...s, open: false }))}
+              onSendFailed={load}
+              onSent={() => {
+                notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
+                void load();
+              }}
+            />
+          )}
           <ScanDialog
             invoiceId={invoice.id}
             open={scanDialogOpen}

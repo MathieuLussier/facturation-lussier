@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIResponse, type Page } from '@playwright/test';
-import type { Client, Invoice, Paginated, Project } from '@facturation/core';
+import type { AuthTokens, Client, Invoice, Paginated, Project } from '@facturation/core';
 import { login } from './helpers';
 
 const internalDetail = 'Détail interne fictif de la facture';
@@ -28,8 +28,8 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
 async function setupProject(page: Page) {
   const loginResponse = page.waitForResponse('**/api/auth/login');
   await login(page);
-  const { accessToken } = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const tokens: AuthTokens = await (await loginResponse).json();
+  const headers = { Authorization: `Bearer ${tokens.accessToken}` };
   const post = <T>(path: string, data: object) =>
     read<T>(page.request.post(`/api/${path}`, { headers, data }));
 
@@ -40,7 +40,16 @@ async function setupProject(page: Page) {
     companyId: client.id,
     name: 'Projet fictif',
   });
-  return { headers, post, client, project };
+  return { tokens, headers, post, client, project };
+}
+
+function invoicesLink(page: Page) {
+  return page.getByRole('navigation').first().getByRole('link', { name: 'Factures', exact: true });
+}
+
+async function openInvoice(page: Page, companyName: string): Promise<void> {
+  await invoicesLink(page).click();
+  await page.getByRole('cell', { name: companyName, exact: true }).click();
 }
 
 function pngFile(name: string) {
@@ -54,10 +63,10 @@ function pngFile(name: string) {
   };
 }
 
-test('explique les refus d’enregistrement et conserve la saisie et le brouillon', async ({
+test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la reprise', async ({
   page,
 }) => {
-  const { headers, post, client, project } = await setupProject(page);
+  const { tokens, headers, post, client, project } = await setupProject(page);
   const draft = await post<Invoice>('invoices', {
     clientId: client.id,
     projectId: project.id,
@@ -65,7 +74,7 @@ test('explique les refus d’enregistrement et conserve la saisie et le brouillo
     lines: [{ description: 'Ligne enregistrée', quantity: 1, unitPriceCents: 4500 }],
   });
   const invoicePath = `/invoices/${draft.id}`;
-  const attachmentName = 'piece-fictive.png';
+  const attachmentName = 'bon-travail-fictif.png';
   const stored = await read<Invoice['attachments']>(
     page.request.post(`/api${invoicePath}/attachments`, {
       headers,
@@ -74,11 +83,34 @@ test('explique les refus d’enregistrement et conserve la saisie et le brouillo
   );
   expect(stored).toHaveLength(1);
 
-  const editPath = `${invoicePath}/edit`;
-  await page.goto(editPath);
+  await openInvoice(page, client.companyName);
+  await expect(page).toHaveURL(invoicePath);
+  const readHeading = page.getByRole('heading', { name: 'Brouillon', exact: true });
+  const editHeading = page.getByRole('heading', { name: /Facture en cours de modification/ });
+  const attachment = page.getByText(attachmentName, { exact: true });
+  await expect(readHeading).toBeVisible();
+  await expect(attachment).toBeVisible();
+  const documentRequests: string[] = [];
+  page.on('request', (request) => {
+    if (request.resourceType() === 'document') documentRequests.push(request.url());
+  });
+
   const notes = page.getByLabel('Notes', { exact: true });
   const description = page.locator('#line-desc-0');
   const save = page.getByRole('button', { name: 'Enregistrer', exact: true });
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await expect(page).toHaveURL(invoicePath);
+  await expect(editHeading).toBeFocused();
+  await expect(readHeading).toBeHidden();
+  await notes.fill('Saisie à annuler');
+  await page.getByRole('button', { name: 'Annuler les modifications', exact: true }).click();
+  await expect(readHeading).toBeVisible();
+  await expect(page.getByText('Notes enregistrées', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Modifier', exact: true }).click();
+  await expect(editHeading).toBeVisible();
+  await expect(page).toHaveURL(invoicePath);
   await expect(notes).toHaveValue('Notes enregistrées');
   await notes.fill('Notes fictives à conserver');
   await description.fill('Ligne fictive à conserver');
@@ -100,7 +132,9 @@ test('explique les refus d’enregistrement et conserve la saisie et le brouillo
     await expect(notes).toHaveValue('Notes fictives à conserver');
     await expect(description).toHaveValue('Ligne fictive à conserver');
     await expect(page.getByLabel('Projet', { exact: true })).toHaveValue(project.id);
-    await expect(page).toHaveURL(editPath);
+    await expect(editHeading).toBeVisible();
+    await expect(attachment).toBeVisible();
+    await expect(page).toHaveURL(invoicePath);
   }
 
   const persisted = await read<Invoice>(page.request.get(`/api${invoicePath}`, { headers }));
@@ -108,17 +142,84 @@ test('explique les refus d’enregistrement et conserve la saisie et le brouillo
   expect(persisted.notes).toBe(draft.notes);
   expect(persisted.lines).toEqual(draft.lines);
   expect(persisted.attachments).toEqual(stored);
+
+  await save.click();
+  await expect(readHeading).toBeVisible();
+  await expect(editHeading).toBeHidden();
+  await expect(page.getByRole('cell', { name: 'Ligne fictive à conserver', exact: true })).toBeVisible();
+  await expect(page.getByText('Notes fictives à conserver', { exact: true })).toBeVisible();
+  await expect(attachment).toBeVisible();
+  await expect(page).toHaveURL(invoicePath);
+  expect(documentRequests).toEqual([]);
+  const saved = await read<Invoice>(page.request.get(`/api${invoicePath}`, { headers }));
+  expect(saved.notes).toBe('Notes fictives à conserver');
+  expect(saved.lines[0]?.description).toBe('Ligne fictive à conserver');
+  expect(saved.attachments).toEqual(stored);
+
+  // Le lien direct recharge le document. Réutiliser le jeton valide obtenu au login
+  // pour isoler ce chargement de la limite de refresh partagée par le lot Chromium.
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: tokens }), { times: 1 });
+  const legacyEditPath = `${invoicePath}/edit`;
+  const authenticatedSession = page.waitForResponse('**/api/auth/me');
+  await page.goto(legacyEditPath);
+  expect((await authenticatedSession).status()).toBe(200);
+  await expect(page).toHaveURL(legacyEditPath);
+  await expect(page.getByRole('heading', { name: 'Modifier la facture', exact: true })).toBeVisible();
+  await expect(notes).toHaveValue(saved.notes ?? '');
+});
+
+test('crée un brouillon puis vérifie les actions d’une facture non modifiable', async ({ page }) => {
+  const { client, project } = await setupProject(page);
+  await invoicesLink(page).click();
+  await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
+  await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
+  await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
+  await page.getByLabel('Description', { exact: true }).fill('Prestation fictive');
+  await page.locator('#line-price-0').fill('45.00');
+  const created = page.waitForResponse(
+    (response) => response.url().endsWith('/api/invoices') && response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Créer la facture', exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const draft: Invoice = await response.json();
+  const invoicePath = `/invoices/${draft.id}`;
+  await expect(page).toHaveURL(invoicePath);
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Prestation fictive', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
+
+  await page.route(`**/api${invoicePath}`, (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({
+      json: {
+        ...draft,
+        reference: 'FAC-FICTIVE-59',
+        status: 'PAYEE',
+        paidAt: draft.issueDate,
+        paymentMethod: 'CHEQUE',
+        editable: false,
+        deletable: false,
+      },
+    });
+  });
+
+  await openInvoice(page, client.companyName);
+  await expect(page.getByRole('heading', { name: 'FAC-FICTIVE-59', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Modifier', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: /Facture en cours de modification/ })).toHaveCount(0);
+  await expect(page).toHaveURL(invoicePath);
 });
 
 test('invite à vérifier le brouillon et ses pièces après la perte d’une réponse réussie', async ({
   page,
 }) => {
   const { headers, client, project } = await setupProject(page);
-  const invoicesLink = page
-    .getByRole('navigation')
-    .first()
-    .getByRole('link', { name: 'Factures', exact: true });
-  await invoicesLink.click();
+  const invoices = invoicesLink(page);
+  await invoices.click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();
   await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
   await page.getByLabel('Projet', { exact: true }).selectOption(project.id);
@@ -207,7 +308,7 @@ test('invite à vérifier le brouillon et ses pièces après la perte d’une r�
   await expect(newAttachment).toBeHidden();
   await expect(draftHeading).toBeVisible();
 
-  await invoicesLink.click();
+  await invoices.click();
   await persistedDraft.click();
   await expect(draftHeading).toBeVisible();
   await expect(existing).toHaveCount(1);

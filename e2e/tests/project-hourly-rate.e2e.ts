@@ -161,7 +161,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await rate.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(warning).toBeHidden();
-  await expect(page).toHaveURL(new RegExp(`/${invoicePath}/edit$`));
+  await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
   await expect(price(2)).toHaveValue('145.25');
   await expect(price(3)).toHaveValue('145.25');
   await expect(clientSelect).toHaveValue(client.id);
@@ -180,6 +180,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
   await description(7).fill('Camion fictif B');
   for (const index of [2, 5, 6, 7]) await enterHours(page, index);
   await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
   await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
   const saved = await get<Invoice>(invoicePath);
@@ -356,6 +357,7 @@ test('le taux du chantier préremplit les nouvelles lignes et préserve le broui
     await expect(price(5)).toHaveValue('0');
 
     await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/${invoicePath}$`));
     await expect(page.getByText(attachmentName, { exact: true })).toBeVisible();
     const historical = await get<Invoice>(invoicePath);

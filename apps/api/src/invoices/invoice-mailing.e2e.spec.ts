@@ -277,14 +277,18 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       });
       expect(failureInjected).toBe(true);
       expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
-      expect(await invoices.findById(invoiceId)).toMatchObject({
+      const afterRejection = await invoices.findById(invoiceId);
+      expect(afterRejection).toMatchObject({
         status: 'BROUILLON',
         reference: null,
         emailTrace: null,
       });
 
       await expect(
-        invoices.update(invoiceId, { notes: 'Note après refus' }),
+        invoices.update(invoiceId, {
+          expectedUpdatedAt: afterRejection.updatedAt,
+          notes: 'Note après refus',
+        }),
       ).resolves.toMatchObject({
         status: 'BROUILLON',
         notes: 'Note après refus',
@@ -941,7 +945,10 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         expect(await listed()).toMatchObject({ status: 'BROUILLON', reference: null });
         await expect(invoices.remove(invoiceId)).rejects.toMatchObject({ status: 409 });
         await expect(
-          invoices.update(invoiceId, { notes: 'Modification concurrente' }),
+          invoices.update(invoiceId, {
+            expectedUpdatedAt: pending.updatedAt,
+            notes: 'Modification concurrente',
+          }),
         ).rejects.toMatchObject({
           status: 409,
         });
