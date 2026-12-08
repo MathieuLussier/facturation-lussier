@@ -68,8 +68,16 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
   const api = () => request(app.getHttpServer());
   const create = (lines: object[]) =>
     api().post('/invoices').set({ authorization }).send({ clientId, projectId, lines });
-  const update = (id: string, lines: object[]) =>
-    api().patch(`/invoices/${id}`).set({ authorization }).send({ clientId, projectId, lines });
+  const edit = (invoice: Invoice, data: Record<string, unknown>) =>
+    api()
+      .patch(`/invoices/${invoice.id}`)
+      .set({ authorization })
+      .send({
+        ...data,
+        expectedUpdatedAt: invoice.updatedAt,
+      });
+  const update = (invoice: Invoice, lines: object[]) =>
+    edit(invoice, { clientId, projectId, lines });
   const read = async (id: string): Promise<Invoice> => {
     const result = await api().get(`/invoices/${id}`).set({ authorization }).expect(200);
     return result.body as Invoice;
@@ -93,10 +101,9 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(await read(created.id)).toEqual(created);
 
     const changedPeriod = { ...workPeriod, lunchMinutes: 31 };
-    const result = await update(created.id, [
-      manual,
-      { ...hourly, workPeriod: changedPeriod },
-    ]).expect(200);
+    const result = await update(created, [manual, { ...hourly, workPeriod: changedPeriod }]).expect(
+      200,
+    );
     const saved = result.body as Invoice;
     expect(saved).toMatchObject({
       subtotalCents: 117941,
@@ -142,10 +149,58 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       const lines = [manual, { ...hourly, workPeriod: invalidPeriod }];
       const rejectedCreate = await create(lines).expect(400);
       expect(rejectedCreate.text).toContain(message);
-      const rejectedUpdate = await update(created.id, lines).expect(400);
+      const rejectedUpdate = await update(created, lines).expect(400);
       expect(rejectedUpdate.text).toContain(message);
     }
     expect(await db.invoice.count({ where: { clientId } })).toBe(countBefore);
     expect(await read(created.id)).toEqual(created);
   });
+
+  it.each([{ withProject: false }, { withProject: true }])(
+    'refuse une version périmée et conserve la facture enregistrée (%j)',
+    async ({ withProject }) => {
+      const created = (
+        await api()
+          .post('/invoices')
+          .set({ authorization })
+          .send({ clientId, projectId: withProject ? projectId : undefined, lines: [manual] })
+          .expect(201)
+      ).body as Invoice;
+      await db.invoiceAttachment.create({
+        data: {
+          invoiceId: created.id,
+          fileName: 'bon-fictif.pdf',
+          storedName: `fictif-${created.id}.pdf`,
+          mimeType: 'application/pdf',
+          sizeBytes: 100,
+        },
+      });
+      const before = await read(created.id);
+      const saved = (
+        await edit(before, {
+          notes: 'Note fictive enregistrée',
+          ...(withProject && { projectId, lines: [manual] }),
+        }).expect(200)
+      ).body as Invoice;
+      expect(saved.updatedAt).not.toBe(before.updatedAt);
+      expect(saved.lines).toMatchObject([{ ...manual, amountCents: 9750 }]);
+      expect(saved.attachments).toEqual(before.attachments);
+
+      const staleEdit = {
+        notes: 'Note fictive périmée',
+        ...(withProject && { projectId, lines: [{ ...manual, unitPriceCents: 1 }] }),
+      };
+      const conflict = await edit(before, staleEdit).expect(409);
+      expect(conflict.body.message).toBe(
+        'La facture a été modifiée depuis l’ouverture du formulaire.',
+      );
+      await api()
+        .patch(`/invoices/${created.id}`)
+        .set({ authorization })
+        .send(staleEdit)
+        .expect(400);
+      expect(await read(created.id)).toEqual(saved);
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    },
+  );
 });

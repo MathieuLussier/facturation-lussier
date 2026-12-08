@@ -86,7 +86,7 @@ describe('Actions de facture (PostgreSQL)', () => {
     await request(app.getHttpServer())
       .patch(`/invoices/${draft.id}`)
       .set('Authorization', authorization)
-      .send({ status: 'ENVOYEE' })
+      .send({ status: 'ENVOYEE', expectedUpdatedAt: draft.updatedAt.toISOString() })
       .expect(400);
     expect(await db.invoice.findUniqueOrThrow({ where: { id: draft.id } })).toEqual(draft);
   });

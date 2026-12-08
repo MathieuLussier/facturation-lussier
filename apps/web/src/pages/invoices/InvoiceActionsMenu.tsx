@@ -17,6 +17,8 @@ import type { Invoice } from '@facturation/core';
 interface InvoiceActionsMenuProps {
   invoice: Invoice;
   busy?: boolean;
+  editDisabled?: boolean;
+  emailActionsDisabled: boolean;
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
   onEdit: () => void;
@@ -31,19 +33,22 @@ function MenuItem({
   children,
   onClick,
   danger,
+  disabled,
   icon: Icon,
 }: {
   children: ReactNode;
   onClick: () => void;
   danger?: boolean;
+  disabled?: boolean;
   icon: LucideIcon;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
+      disabled={disabled}
       onClick={onClick}
-      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-2 ${
+      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors enabled:hover:bg-surface-2 disabled:opacity-50 ${
         danger ? 'text-danger' : 'text-fg'
       }`}
     >
@@ -57,6 +62,8 @@ function MenuItem({
 export function InvoiceActionsMenu({
   invoice,
   busy,
+  editDisabled,
+  emailActionsDisabled,
   onRecordPayment,
   onCancelInvoice,
   onEdit,
@@ -115,18 +122,18 @@ export function InvoiceActionsMenu({
           className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-border bg-surface p-1 shadow-lg"
         >
           {invoice.editable && (
-            <MenuItem onClick={run(onEdit)} icon={Pencil}>
+            <MenuItem onClick={run(onEdit)} icon={Pencil} disabled={editDisabled}>
               Modifier
             </MenuItem>
           )}
           {canSend && (
-            <MenuItem onClick={run(onSend)} icon={Send}>
+            <MenuItem onClick={run(onSend)} icon={Send} disabled={emailActionsDisabled}>
               Envoyer par courriel
             </MenuItem>
           )}
           {invoice.status === 'ENVOYEE' && (
             <>
-              <MenuItem onClick={run(onRemind)} icon={Bell}>
+              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled}>
                 Envoyer un rappel
               </MenuItem>
               <MenuItem onClick={run(onRecordPayment)} icon={BadgeCheck}>
