@@ -345,6 +345,9 @@ model Purchase {
   declaredGstCreditCents Int?
   declaredQstCreditCents Int?
   receiptRef             String?
+  receiptId              String?
+  receiptFileName        String?
+  receiptMimeType        String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 

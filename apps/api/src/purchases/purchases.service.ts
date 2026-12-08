@@ -1,16 +1,35 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma, type Purchase as DbPurchase } from '@prisma/client';
-import type { Paginated, Purchase, PurchaseInput } from '@facturation/core';
+import type { Paginated, Purchase, PurchaseInput, PurchaseReceipt } from '@facturation/core';
+import { randomUUID } from 'node:crypto';
+import { link } from 'node:fs/promises';
 import { PrismaService } from '../prisma/prisma.service';
+import { discardUpload } from '../uploads/upload-storage';
 import type { ListPurchasesQuery } from './dto/purchase.dto';
+import { receiptPath } from './purchase-receipt-storage';
 
 function toPurchase({
   date,
   createdAt: _createdAt,
   updatedAt: _updatedAt,
+  receiptId,
+  receiptFileName,
+  receiptMimeType: _receiptMimeType,
   ...fields
 }: DbPurchase): Purchase {
-  return { ...fields, date: date.toISOString().slice(0, 10) };
+  return {
+    ...fields,
+    date: date.toISOString().slice(0, 10),
+    receipt:
+      receiptId !== null && receiptFileName !== null
+        ? { id: receiptId, fileName: receiptFileName }
+        : null,
+  };
 }
 
 @Injectable()
@@ -58,5 +77,61 @@ export class PurchasesService {
       }
       throw err;
     }
+  }
+
+  async saveReceipt(
+    id: string,
+    previousId: string | null,
+    file: { fileName: string; mimeType: string; tempPath: string },
+  ): Promise<PurchaseReceipt> {
+    const purchases = this.prisma.client.purchase;
+    const receiptId = randomUUID();
+    const path = receiptPath(receiptId);
+    await link(file.tempPath, path);
+
+    const { count } = await purchases
+      .updateMany({
+        where: { id, receiptId: previousId },
+        data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
+      })
+      .catch(async (error: unknown) => {
+        // Après une perte de connexion, la mise à jour peut déjà avoir été validée.
+        const current = await purchases
+          .findUnique({ where: { id }, select: { receiptId: true } })
+          .catch(() => undefined);
+        if (current !== undefined && current?.receiptId !== receiptId) await discardUpload(path);
+        throw error;
+      });
+
+    if (count === 0) {
+      await discardUpload(path);
+      if (!(await purchases.findUnique({ where: { id }, select: { id: true } }))) {
+        throw new NotFoundException('Achat introuvable');
+      }
+      throw new ConflictException('Le reçu a changé. Fermez cette fenêtre et rouvrez la dépense.');
+    }
+
+    if (previousId) await discardUpload(receiptPath(previousId));
+    return { id: receiptId, fileName: file.fileName };
+  }
+
+  async getReceipt(id: string, receiptId: string): Promise<{ fileName: string; mimeType: string }> {
+    const purchase = await this.prisma.client.purchase.findUnique({
+      where: { id, receiptId },
+      select: { receiptFileName: true, receiptMimeType: true },
+    });
+    if (purchase?.receiptFileName == null || purchase.receiptMimeType == null) {
+      throw new NotFoundException('Reçu introuvable');
+    }
+    return { fileName: purchase.receiptFileName, mimeType: purchase.receiptMimeType };
+  }
+
+  async removeReceipt(id: string, receiptId: string): Promise<void> {
+    const { count } = await this.prisma.client.purchase.updateMany({
+      where: { id, receiptId },
+      data: { receiptId: null, receiptFileName: null, receiptMimeType: null },
+    });
+    if (count === 0) throw new NotFoundException('Ce reçu n’est plus associé à cette dépense.');
+    await discardUpload(receiptPath(receiptId));
   }
 }
