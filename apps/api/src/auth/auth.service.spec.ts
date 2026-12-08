@@ -3,7 +3,6 @@ import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
-import * as crypto from 'crypto';
 import { AuthService } from './auth.service';
 import type { PrismaService } from '../prisma/prisma.service';
 
@@ -12,22 +11,24 @@ import type { PrismaService } from '../prisma/prisma.service';
 // ---------------------------------------------------------------------------
 
 function makePrisma() {
-  return {
-    client: {
-      user: {
-        findUnique: jest.fn(),
-        create: jest.fn(),
-        update: jest.fn(),
-      },
-      refreshToken: {
-        findUnique: jest.fn(),
-        create: jest.fn(),
-        update: jest.fn(),
-        updateMany: jest.fn(),
-        deleteMany: jest.fn(),
-      },
-      $transaction: jest.fn((ops: unknown[]) => Promise.resolve(ops)),
+  const client = {
+    user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+    authSession: {
+      create: jest.fn().mockResolvedValue({ id: 'session-1' }),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
     },
+    refreshToken: {
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    $queryRaw: jest.fn(),
+  };
+  return {
+    client: { ...client, $transaction: jest.fn((run: (tx: typeof client) => unknown) => run(client)) },
   } as unknown as PrismaService;
 }
 
@@ -172,6 +173,17 @@ describe('AuthService', () => {
       );
     });
 
+    it('refuse de créer une session si le mot de passe est réinitialisé pendant la connexion', async () => {
+      const password = 'MotDePasseFictif!';
+      const passwordHash = await bcrypt.hash(password, 4);
+      (prisma.client.user.findUnique as jest.Mock)
+        .mockResolvedValueOnce(makeDbUser({ passwordHash }))
+        .mockResolvedValueOnce(makeDbUser({ passwordHash: 'nouveau-hachage-fictif' }));
+
+      await expect(service.login('test@example.com', password)).rejects.toThrow(UnauthorizedException);
+      expect(prisma.client.authSession.create).not.toHaveBeenCalled();
+    });
+
     it('lance UnauthorizedException quand le mot de passe est incorrect', async () => {
       const hash = await bcrypt.hash('correct-password', 12);
       const dbUser = makeDbUser({ passwordHash: hash });
@@ -230,7 +242,7 @@ describe('AuthService', () => {
       expect(prisma.client.refreshToken.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            userId: dbUser.id,
+            sessionId: 'session-1',
             tokenHash: expect.any(String),
           }),
         }),
@@ -288,148 +300,75 @@ describe('AuthService', () => {
   // -------------------------------------------------------------------------
 
   describe('refresh', () => {
-    const makeRefreshPayload = () => ({
-      sub: 'user-id-123',
-      email: 'test@example.com',
-      name: 'Test User',
-      role: 'ADMIN',
-      isActive: true,
-      jti: crypto.randomUUID(),
+    const session = { userId: 'user-id-123', user: makeDbUser(), revokedAt: null };
+    const storedToken = {
+      id: 'token-db-id',
+      sessionId: 'session-1',
+      session,
+      consumedAt: null,
+      expiresAt: new Date(Date.now() + 3600_000),
+    };
+
+    beforeEach(() => {
+      (jwtService.verify as jest.Mock).mockReturnValue({ sub: session.userId });
     });
 
-    it('retourne de nouveaux tokens et revoque ancien token', async () => {
-      const rawToken = 'valid-refresh-token';
-      const storedToken = {
-        id: 'token-db-id',
-        userId: 'user-id-123',
-        tokenHash: crypto.createHash('sha256').update(rawToken).digest('hex'),
-        revokedAt: null,
-        expiresAt: new Date(Date.now() + 3600_000),
-      };
-      const dbUser = makeDbUser();
-
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
+    it('consomme le jeton et émet son successeur dans la même session', async () => {
       (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(storedToken);
-      (prisma.client.refreshToken.update as jest.Mock).mockResolvedValue({});
-      (prisma.client.user.findUnique as jest.Mock).mockResolvedValue(dbUser);
-      (prisma.client.refreshToken.deleteMany as jest.Mock).mockResolvedValue({});
-      (prisma.client.refreshToken.create as jest.Mock).mockResolvedValue({});
 
-      const result = await service.refresh(rawToken);
-
-      expect(result).toHaveProperty('tokens');
-      expect(result).toHaveProperty('refreshToken');
-
-      // L'ancien token doit etre revoque
-      expect(prisma.client.refreshToken.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: storedToken.id },
-          data: expect.objectContaining({ revokedAt: expect.any(Date) }),
-        }),
-      );
-    });
-
-    it('lance UnauthorizedException si le JWT est invalide', async () => {
-      (jwtService.verify as jest.Mock).mockImplementation(() => {
-        throw new Error('invalid signature');
+      await expect(service.refresh('refresh-fictif')).resolves.toHaveProperty('refreshToken');
+      expect(prisma.client.refreshToken.update).toHaveBeenCalledWith({
+        where: { id: storedToken.id },
+        data: { consumedAt: expect.any(Date) },
       });
-
-      await expect(service.refresh('bad-token')).rejects.toThrow(UnauthorizedException);
+      expect(prisma.client.refreshToken.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ sessionId: storedToken.sessionId }),
+      });
     });
 
-    it('lance UnauthorizedException si le token est introuvable en base', async () => {
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
-      (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(null);
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({});
-
-      await expect(service.refresh('used-token')).rejects.toThrow(UnauthorizedException);
-    });
-
-    it('revoque TOUS les tokens en cas de reutilisation detectee', async () => {
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
-      (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(null);
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({});
-
-      try {
-        await service.refresh('already-used-token');
-      } catch {
-        // Expected
-      }
-
-      expect(prisma.client.refreshToken.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ userId: 'user-id-123', revokedAt: null }),
-          data: expect.objectContaining({ revokedAt: expect.any(Date) }),
-        }),
-      );
-    });
-
-    it('lance UnauthorizedException si le token est revoque', async () => {
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
+    it('révoque la session du jeton consommé et refuse le renouvellement', async () => {
       (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue({
-        id: 'token-db-id',
-        userId: 'user-id-123',
-        revokedAt: new Date(), // deja revoque
-        expiresAt: new Date(Date.now() + 3600_000),
+        ...storedToken,
+        consumedAt: new Date(),
       });
 
-      await expect(service.refresh('revoked-token')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      expect(prisma.client.authSession.updateMany).toHaveBeenCalledWith({
+        where: { id: storedToken.sessionId, userId: session.userId, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(prisma.client.refreshToken.create).not.toHaveBeenCalled();
     });
 
-    it('lance UnauthorizedException si le token est expire', async () => {
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
-      (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue({
-        id: 'token-db-id',
-        userId: 'user-id-123',
-        revokedAt: null,
-        expiresAt: new Date(Date.now() - 1000), // expire
-      });
+    it.each([
+      ['introuvable', null],
+      ['expiré', { ...storedToken, expiresAt: new Date(0) }],
+      ['révoqué', { ...storedToken, session: { ...session, revokedAt: new Date() } }],
+      ['inactif', { ...storedToken, session: { ...session, user: makeDbUser({ isActive: false }) } }],
+    ])('refuse un renouvellement %s', async (_label, row) => {
+      (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(row);
 
-      await expect(service.refresh('expired-token')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      expect(prisma.client.authSession.updateMany).not.toHaveBeenCalled();
+      expect(prisma.client.refreshToken.create).not.toHaveBeenCalled();
     });
 
-    it('lance UnauthorizedException si le compte utilisateur est desactive', async () => {
-      (jwtService.verify as jest.Mock).mockReturnValue(makeRefreshPayload());
-      (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue({
-        id: 'token-db-id',
-        userId: 'user-id-123',
-        revokedAt: null,
-        expiresAt: new Date(Date.now() + 3600_000),
-      });
-      (prisma.client.refreshToken.update as jest.Mock).mockResolvedValue({});
-      (prisma.client.user.findUnique as jest.Mock).mockResolvedValue(
-        makeDbUser({ isActive: false }),
-      );
+    it('refuse un JWT invalide avant toute transaction', async () => {
+      (jwtService.verify as jest.Mock).mockImplementation(() => { throw new Error('invalid'); });
 
-      await expect(service.refresh('valid-token')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      expect(prisma.client.$transaction).not.toHaveBeenCalled();
     });
   });
 
-  // -------------------------------------------------------------------------
-  // logout
-  // -------------------------------------------------------------------------
-
   describe('logout', () => {
-    it('revoque le refresh token en base', async () => {
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    it('révoque la session de l’accès signé', async () => {
+      await service.logout('user-id-123', 'session-1');
 
-      await service.logout('my-refresh-token');
-
-      const expectedHash = crypto
-        .createHash('sha256')
-        .update('my-refresh-token')
-        .digest('hex');
-
-      expect(prisma.client.refreshToken.updateMany).toHaveBeenCalledWith({
-        where: { tokenHash: expectedHash, revokedAt: null },
-        data: expect.objectContaining({ revokedAt: expect.any(Date) }),
+      expect(prisma.client.authSession.updateMany).toHaveBeenCalledWith({
+        where: { id: 'session-1', userId: 'user-id-123', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
       });
-    });
-
-    it('ne lance pas erreur si le token est inexistant', async () => {
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
-
-      await expect(service.logout('inexistant-token')).resolves.toBeUndefined();
     });
   });
 
@@ -516,12 +455,12 @@ describe('AuthService', () => {
   // -------------------------------------------------------------------------
 
   describe('revokeUserTokens', () => {
-    it('révoque tous les refresh tokens actifs de l’utilisateur', async () => {
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
+    it('révoque toutes les sessions actives de l’utilisateur', async () => {
+      (prisma.client.authSession.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
 
       await service.revokeUserTokens('user-id-123');
 
-      expect(prisma.client.refreshToken.updateMany).toHaveBeenCalledWith({
+      expect(prisma.client.authSession.updateMany).toHaveBeenCalledWith({
         where: { userId: 'user-id-123', revokedAt: null },
         data: expect.objectContaining({ revokedAt: expect.any(Date) }),
       });
@@ -535,7 +474,7 @@ describe('AuthService', () => {
   describe('setUserPassword', () => {
     it('hache le nouveau mot de passe, met à jour l’utilisateur et révoque ses sessions', async () => {
       (prisma.client.user.update as jest.Mock).mockResolvedValue(makeDbUser());
-      (prisma.client.refreshToken.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.client.authSession.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await service.setUserPassword('user-id-123', 'NouveauMotDePasse1!');
 
@@ -543,7 +482,7 @@ describe('AuthService', () => {
       expect(updateCall.where).toEqual({ id: 'user-id-123' });
       expect(updateCall.data.passwordHash).not.toBe('NouveauMotDePasse1!');
       expect(updateCall.data.passwordHash).toMatch(/^\$2b\$/);
-      expect(prisma.client.refreshToken.updateMany).toHaveBeenCalledWith(
+      expect(prisma.client.authSession.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { userId: 'user-id-123', revokedAt: null } }),
       );
     });

@@ -19,7 +19,7 @@ import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
 import { LoginDto } from './dto/login.dto';
-import type { AuthUser } from '@facturation/core';
+import type { AuthenticatedSession } from './jwt.strategy';
 
 const REFRESH_COOKIE = 'refresh_token';
 // Path '/' : le cookie doit être renvoyé par le navigateur sur les requêtes
@@ -89,15 +89,10 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Déconnexion' })
   async logout(
-    @Req() req: Request,
+    @CurrentUser() session: AuthenticatedSession,
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
-    const rawToken = req.cookies?.[REFRESH_COOKIE] as string | undefined;
-
-    if (rawToken) {
-      await this.authService.logout(rawToken);
-    }
-
+    await this.authService.logout(session.id, session.sessionId);
     this.clearRefreshCookie(res);
   }
 
@@ -107,8 +102,8 @@ export class AuthController {
 
   @Get('me')
   @ApiOperation({ summary: 'Utilisateur courant' })
-  me(@CurrentUser() user: AuthUser): MeResponse {
-    return user;
+  me(@CurrentUser() user: AuthenticatedSession): MeResponse {
+    return this.authService.toAuthUser(user);
   }
 
   // ---------------------------------------------------------------------------

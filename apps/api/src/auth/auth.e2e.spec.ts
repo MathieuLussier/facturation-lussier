@@ -252,7 +252,7 @@ describe('Auth e2e', () => {
     // Avant correctif : le refresh token etait signe sans jti.
     // Deux tokens emis dans la meme seconde avaient le meme payload
     // => meme tokenHash => collision @unique => 500.
-    // Correctif : jti: crypto.randomUUID() dans generateTokenPair.
+    // Correctif : jti: crypto.randomUUID() dans issueTokenPair.
     // ------------------------------------------------------------------
 
     it('non-regression : login PUIS refresh immediat (meme seconde) → 200', async () => {
@@ -284,28 +284,31 @@ describe('Auth e2e', () => {
       expect(refreshRes2.body).toHaveProperty('accessToken');
     });
 
-    it('non-regression : reutilisation du meme refresh token → 401', async () => {
-      const loginRes = await request(app.getHttpServer())
-        .post('/auth/login')
+    it('un seul renouvellement concurrent réussit et sa session seule est révoquée', async () => {
+      const http = request(app.getHttpServer());
+      const signIn = () => http.post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
         .expect(200);
+      const renew = (cookie: string | null) => http.post('/auth/refresh')
+        .set('Cookie', `refresh_token=${cookie}`);
+      const me = (token: string) => http.get('/auth/me').set('Authorization', `Bearer ${token}`);
 
-      const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
-      expect(refreshCookieValue).not.toBeNull();
+      const [firstSession, independentSession] = await Promise.all([signIn(), signIn()]);
+      const cookie = extractCookie(firstSession, 'refresh_token');
+      expect(cookie).toBeTruthy();
 
-      // Premier refresh : consomme le token, emet un nouveau
-      await request(app.getHttpServer())
-        .post('/auth/refresh')
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(200);
+      const responses = await Promise.all([renew(cookie), renew(cookie)]);
+      expect(responses.map((res) => res.status).sort()).toEqual([200, 401]);
+      const [success] = responses.filter((res) => res.status === 200);
+      const rotatedCookie = extractCookie(success, 'refresh_token');
+      expect(rotatedCookie).toBeTruthy();
+      expect(rotatedCookie).not.toBe(cookie);
 
-      // Deuxieme refresh avec le MEME token revoque → 401
-      const reuseRes = await request(app.getHttpServer())
-        .post('/auth/refresh')
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(401);
-
-      expect(reuseRes.body).toHaveProperty('message');
+      await me(firstSession.body.accessToken).expect(401);
+      await me(success.body.accessToken).expect(401);
+      await renew(rotatedCookie).expect(401);
+      await me(independentSession.body.accessToken).expect(200);
+      await renew(extractCookie(independentSession, 'refresh_token')).expect(200);
     });
   });
 
@@ -314,35 +317,19 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
 
   describe('POST /auth/logout', () => {
-    it('204 + cookie efface apres logout', async () => {
-      const loginRes = await request(app.getHttpServer())
-        .post('/auth/login')
+    it('efface le cookie et révoque le Bearer déjà signé', async () => {
+      const http = request(app.getHttpServer());
+      const loginRes = await http.post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
         .expect(200);
+      const bearer = `Bearer ${loginRes.body.accessToken}`;
 
-      const { accessToken } = loginRes.body as { accessToken: string };
-      const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
-      expect(refreshCookieValue).not.toBeNull();
+      const logoutRes = await http.post('/auth/logout').set('Authorization', bearer).expect(204);
 
-      const logoutRes = await request(app.getHttpServer())
-        .post('/auth/logout')
-        .set('Authorization', `Bearer ${accessToken}`)
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(204);
-
-      // Cookie doit etre efface (max-age=0)
-      const cookieHeader = logoutRes.headers['set-cookie'] as string[] | string | undefined;
-      if (cookieHeader) {
-        const cookies = Array.isArray(cookieHeader) ? cookieHeader : [cookieHeader];
-        const refreshCookie = cookies.find((c) => c.startsWith('refresh_token='));
-        if (refreshCookie) {
-          const parts = refreshCookie.toLowerCase().split(';').map((s) => s.trim());
-          const isCleared = parts.some(
-            (p) => p === 'max-age=0' || p.startsWith('expires=thu, 01 jan 1970'),
-          );
-          expect(isCleared).toBe(true);
-        }
-      }
+      expect(logoutRes.headers['set-cookie']).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^refresh_token=;.*Max-Age=0/i)]),
+      );
+      await http.get('/auth/me').set('Authorization', bearer).expect(401);
     });
 
     it('refresh avec token revoque apres logout → 401', async () => {
@@ -413,6 +400,39 @@ describe('Auth e2e', () => {
         .get('/users')
         .expect(401);
     });
+  });
+
+  it('la réinitialisation retire les accès et renouvellements des sessions précédentes', async () => {
+    const http = request(app.getHttpServer());
+    const email = `issue48-reset-${Date.now()}@example.test`;
+    const initialPassword = 'MotDePasseFictifAvant48!';
+    const newPassword = 'MotDePasseFictifApres48!';
+    const signIn = (email: string, password: string) => http.post('/auth/login').send({ email, password });
+    const me = (token: string) => http.get('/auth/me').set('Authorization', `Bearer ${token}`);
+    const user = await authService.createUser({
+      email, password: initialPassword, name: 'Compte fictif de réinitialisation', role: 'MEMBER',
+    });
+    const admin = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD).expect(200);
+    const before = await Promise.all([
+      signIn(email, initialPassword).expect(200),
+      signIn(email, initialPassword).expect(200),
+    ]);
+
+    await http.patch(`/users/${user.id}/password`)
+      .set('Authorization', `Bearer ${admin.body.accessToken}`)
+      .send({ password: newPassword })
+      .expect(204);
+
+    for (const session of before) {
+      await me(session.body.accessToken).expect(401);
+      await http.post('/auth/refresh')
+        .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`)
+        .expect(401);
+    }
+    await me(admin.body.accessToken).expect(200);
+    await signIn(email, initialPassword).expect(401);
+    const after = await signIn(email, newPassword).expect(200);
+    await me(after.body.accessToken).expect(200);
   });
 
   // -------------------------------------------------------------------------
