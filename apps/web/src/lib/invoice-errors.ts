@@ -30,7 +30,7 @@ export function invoiceSaveError(error: unknown, isEdit: boolean): string {
       case 404:
         return 'Une donnée de la facture est introuvable. Vérifiez le client et le projet sélectionnés.';
       case 409:
-        return 'La facture ne peut pas être modifiée. Vérifiez son état avant de réessayer.';
+        return 'La facture a changé ou ne peut plus être modifiée. Copiez votre saisie avant d’annuler, puis rouvrez la facture pour vérifier la version enregistrée.';
     }
     if (error.status >= 500) {
       return isEdit

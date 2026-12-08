@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { Client, Contact, Invoice } from '@facturation/core';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { Client, Contact, Invoice, Project } from '@facturation/core';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../components/Confirm';
 import { ToastProvider } from '../components/Toast';
 import { InvoiceDetailPage } from './InvoiceDetailPage';
 
-const timestamp = '2026-12-07T14:00:00Z';
+const timestamp = '2026-12-07T14:00:00.000Z';
 const client: Client = {
   id: 'client-fictif',
   type: 'COMPANY',
@@ -89,29 +89,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('garde les composeurs fermés jusqu’au retour en lecture avec le contact enregistré', async () => {
-  const invoicePath = `/invoices/${invoice.id}`;
+const invoicePath = `/invoices/${invoice.id}`;
+const apiInvoicePath = `/api${invoicePath}`;
+
+function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   const edits: unknown[] = [];
+  let stored = initial;
   let resolveSave: ((response: Response) => void) | undefined;
   const responses = new Map<string, unknown>([
-    [`/api${invoicePath}`, invoice],
     ['/api/clients', { items: [client] }],
     ['/api/contacts', [contact, newContact]],
-    ['/api/projects', []],
+    ['/api/projects', projects],
     ['/api/products/active', []],
   ]);
   const fakeFetch = vi.fn(async (url: string, options: RequestInit) => {
     const path = new URL(url, 'https://exemple.invalid').pathname;
-    if (options.method === 'PATCH' && path === `/api${invoicePath}`) {
+    if (options.method === 'PATCH' && path === apiInvoicePath) {
       edits.push(JSON.parse(String(options.body)));
       return new Promise<Response>((resolve) => {
         resolveSave = resolve;
       });
     }
-    if ((options.method && options.method !== 'GET') || !responses.has(path)) {
-      throw new Error(`Requête inattendue dans le test : ${options.method ?? 'GET'} ${path}`);
+    if (!options.method || options.method === 'GET') {
+      if (path === apiInvoicePath) return Response.json(stored);
+      if (responses.has(path)) return Response.json(responses.get(path));
     }
-    return Response.json(responses.get(path));
+    throw new Error(`Requête inattendue dans le test : ${options.method ?? 'GET'} ${path}`);
   });
   vi.stubGlobal('fetch', fakeFetch);
 
@@ -122,8 +125,24 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
     await act(async () => resolve(response));
   };
 
+  return {
+    fakeFetch,
+    edits,
+    finishSave,
+    setStored: (value: Invoice) => {
+      stored = value;
+    },
+  };
+}
+
+function CurrentPath() {
+  return <output aria-label="Adresse">{useLocation().pathname}</output>;
+}
+
+function renderInvoice() {
   render(
     <MemoryRouter initialEntries={[invoicePath]}>
+      <CurrentPath />
       <ToastProvider>
         <ConfirmProvider>
           <Routes>
@@ -133,6 +152,11 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
       </ToastProvider>
     </MemoryRouter>,
   );
+}
+
+it('garde les composeurs fermés jusqu’au retour en lecture avec le contact enregistré', async () => {
+  const { fakeFetch, edits, finishSave } = mockInvoiceApi(invoice);
+  renderInvoice();
 
   const toolbarSend = await screen.findByRole<HTMLButtonElement>('button', {
     name: 'Envoyer par courriel',
@@ -190,6 +214,7 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
   expect(screen.getByText(attachmentName)).toBeDefined();
   expect(screen.queryByRole('dialog', { name: /Composer/ })).toBeNull();
   const expectedEdit = {
+    expectedUpdatedAt: invoice.updatedAt,
     billingContactId: newContact.id,
     notes: updatedNotes,
   };
@@ -210,4 +235,95 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
   fireEvent.click(actions);
   expectSavedRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
+});
+
+it('ouvre la dernière version et préserve le prix enregistré lors de la modification d’une note', async () => {
+  const project: Project = {
+    id: 'chantier-fictif',
+    companyId: client.id,
+    name: 'Chantier fictif',
+    status: 'ACTIF',
+    notes: null,
+    hourlyRateCents: 9500,
+    archivedAt: null,
+    billingContacts: [contact],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const initialLine = {
+    id: 'ligne-fictive',
+    description: 'Prestation fictive',
+    quantity: 1,
+    unitPriceCents: 1000,
+    amountCents: 1000,
+  };
+  const displayed = { ...invoice, projectId: project.id, project, lines: [initialLine] };
+  const currentLine = { ...initialLine, unitPriceCents: 2500, amountCents: 2500 };
+  const latest = {
+    ...displayed,
+    updatedAt: '2026-12-07T14:01:00.000Z',
+    lines: [currentLine],
+  };
+  const { edits, fakeFetch, finishSave, setStored } = mockInvoiceApi(displayed, [project]);
+  renderInvoice();
+  expect(await screen.findByRole('cell', { name: initialLine.description })).toBeDefined();
+  setStored(latest);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Modifier' }));
+  const price = await screen.findByLabelText<HTMLInputElement>('Prix unit. ($)');
+  await waitFor(() => expect(price.value).toBe('25.00'));
+  expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  const notes = screen.getByLabelText<HTMLTextAreaElement>('Notes');
+  fireEvent.change(notes, { target: { value: 'Note fictive' } });
+  fireEvent.click(save);
+
+  const saved = { ...latest, updatedAt: '2026-12-07T14:02:00.000Z', notes: 'Note fictive' };
+  await finishSave(Response.json(saved));
+  expect(edits).toEqual([
+    expect.objectContaining({
+      expectedUpdatedAt: latest.updatedAt,
+      notes: saved.notes,
+      lines: [{ description: initialLine.description, quantity: 1, unitPriceCents: 2500 }],
+    }),
+  ]);
+  expect(screen.getByText('Note fictive')).toBeDefined();
+  expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+
+  setStored(saved);
+  fireEvent.click(screen.getByRole('button', { name: 'Modifier' }));
+  const secondNotes = await screen.findByLabelText<HTMLTextAreaElement>('Notes');
+  const saveAgain = screen.getByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+  await waitFor(() => expect(saveAgain.disabled).toBe(false));
+  fireEvent.change(secondNotes, { target: { value: 'Note à conserver' } });
+  fireEvent.click(saveAgain);
+  const requestCount = fakeFetch.mock.calls.length;
+  await finishSave(Response.json({ message: 'Conflit fictif' }, { status: 409 }));
+  expect(screen.getByRole('alert').textContent).toContain('Copiez votre saisie avant d’annuler');
+  expect(screen.getByRole('heading', { name: /Facture en cours de modification/ })).toBeDefined();
+  expect(secondNotes.value).toBe('Note à conserver');
+  expect(screen.getByText(attachmentName)).toBeDefined();
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer par courriel' }).disabled,
+  ).toBe(true);
+  expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+  expect(edits[1]).toEqual(expect.objectContaining({ expectedUpdatedAt: saved.updatedAt }));
+  expect(fakeFetch).toHaveBeenCalledTimes(requestCount);
+});
+
+it('revérifie la possibilité de modifier depuis le menu Action', async () => {
+  const { edits, setStored } = mockInvoiceApi(invoice);
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+  const edit = screen.getByRole('menuitem', { name: 'Modifier' });
+  setStored({ ...invoice, status: 'PAYEE', editable: false });
+  fireEvent.click(edit);
+  expect(
+    (await screen.findByText('Cette facture ne peut plus être modifiée.')).textContent,
+  ).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: /Facture en cours de modification/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Modifier' })).toBeNull();
+  expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+  expect(edits).toEqual([]);
 });

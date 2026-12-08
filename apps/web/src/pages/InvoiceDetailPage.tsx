@@ -65,6 +65,8 @@ export function InvoiceDetailPage() {
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const editLoad = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [sendModal, setSendModal] = useState<{ open: boolean; mode: 'send' | 'remind' }>({
@@ -223,14 +225,45 @@ export function InvoiceDetailPage() {
     setInvoice((prev) => (prev ? { ...prev, attachments: list } : prev));
   };
 
-  useEffect(() => setEditingInvoice(null), [id]);
+  useEffect(() => {
+    setEditingInvoice(null);
+    setLoadingEdit(false);
+    return () => {
+      editLoad.current?.abort();
+      editLoad.current = null;
+    };
+  }, [id]);
 
   const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
-  const emailActionsDisabled = busy || Boolean(invoiceToEdit);
-  const startEditing = (): void => {
-    if (invoice?.editable && invoice.id === id && !invoiceToEdit) {
-      setSendModal((current) => ({ ...current, open: false }));
-      setEditingInvoice(invoice);
+  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit);
+  const startEditing = async (): Promise<void> => {
+    if (!invoice?.editable || invoice.id !== id || invoiceToEdit || busy || editLoad.current) return;
+
+    const request = new AbortController();
+    editLoad.current = request;
+    setLoadingEdit(true);
+    setSendModal((current) => ({ ...current, open: false }));
+    try {
+      const latest = await getInvoice(invoice.id, { signal: request.signal, cache: 'no-store' });
+      if (request.signal.aborted) return;
+      setInvoice((current) => {
+        if (current?.id !== latest.id) return current;
+        return current.attachments === invoice.attachments
+          ? latest
+          : { ...latest, attachments: current.attachments };
+      });
+      if (!latest.editable) {
+        notify('Cette facture ne peut plus être modifiée.', 'error');
+        return;
+      }
+      setEditingInvoice(latest);
+    } catch (err) {
+      if (!request.signal.aborted) notify(invoiceLoadError(err), 'error');
+    } finally {
+      if (editLoad.current === request) {
+        editLoad.current = null;
+        setLoadingEdit(false);
+      }
     }
   };
   const finishEditing = (saved: Invoice): void => {
@@ -275,7 +308,11 @@ export function InvoiceDetailPage() {
         </Link>
         <div className="flex flex-wrap items-center gap-2">
           {invoice?.editable && !invoiceToEdit && (
-            <Button variant="secondary" disabled={busy} onClick={startEditing}>
+            <Button
+              variant="secondary"
+              disabled={busy || loadingEdit}
+              onClick={() => void startEditing()}
+            >
               <Pencil className="h-4 w-4" aria-hidden="true" />
               Modifier
             </Button>
@@ -317,11 +354,11 @@ export function InvoiceDetailPage() {
               />
               <InvoiceActionsMenu
                 invoice={invoice}
-                busy={busy}
+                busy={busy || loadingEdit}
                 emailActionsDisabled={emailActionsDisabled}
                 onRecordPayment={() => setPaymentModalOpen(true)}
                 onCancelInvoice={() => void handleCancel()}
-                onEdit={startEditing}
+                onEdit={() => void startEditing()}
                 onSend={() => openEmailComposer('send')}
                 onRemind={() => openEmailComposer('remind')}
                 onDownloadPdf={() => void downloadPdf()}

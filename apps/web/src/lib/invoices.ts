@@ -54,8 +54,11 @@ export function listInvoices(params: ListInvoicesParams = {}): Promise<Paginated
   return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`);
 }
 
-export function getInvoice(id: string): Promise<Invoice> {
-  return apiFetch<Invoice>(`/invoices/${id}`);
+export function getInvoice(
+  id: string,
+  options?: Pick<RequestInit, 'signal' | 'cache'>,
+): Promise<Invoice> {
+  return apiFetch<Invoice>(`/invoices/${id}`, options);
 }
 
 export function createInvoice(data: CreateInvoiceRequest): Promise<Invoice> {

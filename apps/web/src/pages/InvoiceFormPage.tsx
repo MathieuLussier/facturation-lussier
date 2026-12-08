@@ -194,8 +194,12 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     let active = true;
     void (async () => {
       try {
-        const inv = initialInvoice ?? (await getInvoice(id));
+        const inv = initialInvoice ?? (await getInvoice(id, { cache: 'no-store' }));
         if (!active) return;
+        if (!inv.editable) {
+          setError('Cette facture ne peut plus être modifiée. Revenez à la liste des factures.');
+          return;
+        }
         setInvoice(inv);
         setProjectId(inv.projectId ?? '');
         setClientId(inv.clientId);
@@ -365,7 +369,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
-    if (!canSubmit || !selectedClient) return;
+    if (!canSubmit || !selectedClient || (isEdit && !invoice)) return;
     setError('');
     setShowWorkPeriodErrors(true);
     const invoiceLines: CreateInvoiceRequest['lines'] = [];
@@ -398,6 +402,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       if (headerOnlyInvoice) {
         const original = headerOnlyInvoice;
         const inv = await updateInvoice(original.id, {
+          expectedUpdatedAt: original.updatedAt,
           clientId: clientId === original.clientId ? undefined : clientId,
           billingContactId:
             billingContactId === (original.billingContactId ?? '')
@@ -427,7 +432,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
         lines: invoiceLines,
       };
-      const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
+      const inv = invoice
+        ? await updateInvoice(invoice.id, { ...payload, expectedUpdatedAt: invoice.updatedAt })
+        : await createInvoice(payload);
       finishSave(inv);
     } catch (err) {
       setError(invoiceSaveError(err, isEdit));
