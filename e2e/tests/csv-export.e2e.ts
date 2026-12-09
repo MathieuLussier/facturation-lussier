@@ -1,24 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { quebecCivilDay, type AuthTokens, type Client, type Invoice } from '@facturation/core';
-import { expect, test, type Page } from '@playwright/test';
+import { quebecCivilDay, type Client, type Invoice } from '@facturation/core';
+import { expect, type Request } from '@playwright/test';
 import { PrismaClient } from '@prisma/client';
-import { login } from './helpers';
+import { testWithAuthenticatedSession } from './helpers';
 
+const test = testWithAuthenticatedSession();
 test.use({ channel: 'chromium', timezoneId: 'America/Toronto' });
-
-async function loginForCsv(page: Page): Promise<{ Authorization: string }> {
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === 'POST' &&
-        new URL(response.url()).pathname === '/api/auth/login',
-    ),
-    login(page),
-  ]);
-  const { accessToken } = (await response.json()) as AuthTokens;
-  return { Authorization: `Bearer ${accessToken}` };
-}
 
 /** Prépare une facture déjà émise sur la base de test, sans utiliser le transport. */
 async function issuedFixture(invoice: Invoice): Promise<Invoice> {
@@ -36,10 +24,9 @@ async function issuedFixture(invoice: Invoice): Promise<Invoice> {
 }
 
 test('télécharge les CSV des factures et des clients depuis les listes filtrées', async ({
-  page,
+  authenticatedSession: { page, headers },
   request,
 }, testInfo) => {
-  const headers = await loginForCsv(page);
   const marker = randomUUID();
   const name = `Érablière; "Nord" ${marker}`;
   const clientResponse = await request.post('/api/clients', {
@@ -113,10 +100,9 @@ test('télécharge les CSV des factures et des clients depuis les listes filtré
 });
 
 test('exporte les fiches clients de toutes les pages et explique les résultats de contacts seuls', async ({
-  page,
+  authenticatedSession: { page, headers },
   request,
 }, testInfo) => {
-  const headers = await loginForCsv(page);
   const marker = randomUUID();
   const names = Array.from({ length: 24 }, (_, index) =>
     `${marker} Client ${String(index + 1).padStart(2, '0')}`,
@@ -155,7 +141,7 @@ test('exporte les fiches clients de toutes les pages et explique les résultats 
   await search.fill(contactName);
   await submit.click();
   await expect(page.getByText(contactName, { exact: true })).toBeVisible();
-  await expect(page.getByRole('status')).toHaveText(
+  await expect(page.getByRole('main').getByRole('status')).toHaveText(
     'Seuls des contacts correspondent aux filtres. Aucune fiche client à télécharger.',
   );
   await expect(exportButton).toBeDisabled();
@@ -206,10 +192,9 @@ test('exporte les fiches clients de toutes les pages et explique les résultats 
 });
 
 test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans envoi', async ({
-  page,
+  authenticatedSession: { page, headers },
   request,
 }, testInfo) => {
-  const headers = await loginForCsv(page);
   const clientResponse = await request.post('/api/clients', {
     headers,
     data: { companyName: 'Client fictif — test des retards', email: 'retards@example.invalid' },
@@ -273,15 +258,17 @@ test('exporte les mêmes factures en retard que la liste et ouvre le rappel sans
   expect(exportedReferences).toEqual(listedReferences.map((reference) => `"${reference}"`));
 
   const reminderRequests: string[] = [];
-  page.on('request', (request) => {
+  const recordReminder = (request: Request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/remind')) {
       reminderRequests.push(request.url());
     }
-  });
+  };
+  page.on('request', recordReminder);
   await overdueRow.getByRole('button', { name: 'Rappel', exact: true }).click();
   const composer = page.getByRole('dialog', { name: 'Composer le rappel' });
   await expect(composer.getByLabel('Objet')).toHaveValue(`Rappel — Facture ${overdue.reference}`);
   await composer.getByRole('button', { name: 'Annuler', exact: true }).click();
   await expect(composer).toBeHidden();
+  page.off('request', recordReminder);
   expect(reminderRequests).toHaveLength(0);
 });
