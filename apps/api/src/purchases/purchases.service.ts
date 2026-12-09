@@ -84,28 +84,64 @@ export class PurchasesService {
     previousId: string | null,
     file: { fileName: string; mimeType: string; tempPath: string },
   ): Promise<PurchaseReceipt> {
-    const purchases = this.prisma.client.purchase;
+    const db = this.prisma.client;
     const receiptId = randomUUID();
-    const path = receiptPath(receiptId);
-    await link(file.tempPath, path);
+    let published = false;
 
-    // Si la réponse se perd, l'écriture peut encore aboutir après une relecture.
-    // Laisser les deux fichiers en place tant que l'issue de l'écriture est inconnue.
-    const { count } = await purchases.updateMany({
-      where: { id, receiptId: previousId },
-      data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
-    });
+    try {
+      await db.$transaction(
+        async (tx) => {
+          const current = await this.lockReceipt(tx, id);
+          if (!current) throw new NotFoundException('Achat introuvable');
+          if (current.receiptId !== previousId) {
+            throw new ConflictException(
+              'Le reçu a changé. Fermez cette fenêtre et rouvrez la dépense.',
+            );
+          }
 
-    if (count === 0) {
-      await discardUpload(path);
-      if (!(await purchases.findUnique({ where: { id }, select: { id: true } }))) {
-        throw new NotFoundException('Achat introuvable');
+          await link(file.tempPath, receiptPath(receiptId));
+          published = true;
+          await tx.purchase.update({
+            where: { id },
+            data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
+            select: { id: true },
+          });
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      );
+    } catch (error) {
+      if (published) {
+        await this.reconcileReceipt(id, previousId, receiptId).catch(() => {
+          // Si le verrou ne peut pas être repris, conserver les deux fichiers.
+        });
       }
-      throw new ConflictException('Le reçu a changé. Fermez cette fenêtre et rouvrez la dépense.');
+      throw error;
     }
 
     if (previousId) await discardUpload(receiptPath(previousId));
     return { id: receiptId, fileName: file.fileName };
+  }
+
+  private async lockReceipt(tx: Prisma.TransactionClient, id: string) {
+    const [current] = await tx.$queryRaw<Array<Pick<DbPurchase, 'receiptId'>>>`
+      SELECT "receiptId" FROM "purchases" WHERE "id" = ${id} FOR UPDATE
+    `;
+    return current;
+  }
+
+  private async reconcileReceipt(id: string, previousId: string | null, receiptId: string) {
+    await this.prisma.client.$transaction(
+      async (tx) => {
+        // L'écriture initiale prenait le même verrou avant de publier le fichier.
+        // En READ COMMITTED, cette requête attend sa fin et lit la version courante.
+        const current = await this.lockReceipt(tx, id);
+        if (current?.receiptId !== receiptId) await discardUpload(receiptPath(receiptId));
+        if (previousId && current?.receiptId !== previousId) {
+          await discardUpload(receiptPath(previousId));
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
   }
 
   async getReceipt(id: string, receiptId: string): Promise<{ fileName: string; mimeType: string }> {

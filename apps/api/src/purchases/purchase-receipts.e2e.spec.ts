@@ -15,6 +15,18 @@ import { receiptPath } from './purchase-receipt-storage';
 
 type ReceiptFields = Pick<Purchase, 'receiptId' | 'receiptFileName' | 'receiptMimeType'>;
 type PurchaseWhere = { id: string; receiptId?: string | null };
+type ReceiptTransaction = {
+  $queryRaw: (sql: TemplateStringsArray, id: string) => Promise<ReceiptFields[]>;
+  purchase: { update: (args: { data: ReceiptFields }) => Promise<{ id: string }> };
+};
+
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 const purchaseId = 'depense-fictive';
 const endpoint = `/purchases/${purchaseId}/receipt`;
@@ -29,6 +41,37 @@ describe('Persistance des reçus de dépense', () => {
   let previousFile: Buffer;
   let newFile: Buffer;
   let receipt: ReceiptFields;
+  let unlocked: Promise<void>;
+
+  const lockRequested = jest.fn();
+  const runTransaction = async (
+    run: (tx: ReceiptTransaction) => Promise<unknown>,
+    options: { isolationLevel: string },
+  ) => {
+    expect(options.isolationLevel).toBe('ReadCommitted');
+    const previous = unlocked;
+    const finished = signal();
+    unlocked = finished.promise;
+    try {
+      return await run({
+        async $queryRaw(sql, id) {
+          expect(sql.join('?')).toContain('FOR UPDATE');
+          lockRequested();
+          await previous;
+          return id === purchaseId ? [receipt] : [];
+        },
+        purchase: {
+          update: ({ data }) => {
+            receipt = data;
+            return Promise.resolve({ id: purchaseId });
+          },
+        },
+      });
+    } finally {
+      finished.resolve();
+    }
+  };
+  const transaction = jest.fn(runTransaction);
 
   const matches = (where: PurchaseWhere) =>
     where.id === purchaseId &&
@@ -44,6 +87,7 @@ describe('Persistance des reçus de dépense', () => {
       .overrideProvider(PrismaService)
       .useValue({
         client: {
+          $transaction: transaction,
           purchase: {
             updateMany,
             findUnique: ({ where }: { where: PurchaseWhere }) =>
@@ -83,6 +127,9 @@ describe('Persistance des reçus de dépense', () => {
     const testDirectory = await mkdtemp(join(tmpdir(), 'facturation-recus-test-'));
     directory = testDirectory;
     jest.spyOn(process, 'cwd').mockReturnValue(testDirectory);
+    unlocked = Promise.resolve();
+    transaction.mockReset().mockImplementation(runTransaction);
+    lockRequested.mockReset();
     receipt = {
       receiptId: previousId,
       receiptFileName: previousName,
@@ -114,30 +161,88 @@ describe('Persistance des reçus de dépense', () => {
 
   const files = async () => (await readdir(receiptPath('.'))).sort();
 
-  it('permet de télécharger le nouveau reçu quand l’écriture aboutit après la perte de réponse', async () => {
-    let pending: ReceiptFields | undefined;
-    updateMany.mockImplementationOnce(({ data }) => {
-      pending = data;
-      return Promise.reject(new Error('Réponse de persistance perdue (simulation)'));
-    });
+  it.each([
+    { outcome: 'validée', commit: true },
+    { outcome: 'rejetée', commit: false },
+  ])(
+    'réconcilie une écriture finalement $outcome après la perte de réponse',
+    async ({ commit }) => {
+      let pending: ReceiptFields | undefined;
+      const writePrepared = signal();
+      const finishWrite = signal();
+      const reconciliationWaiting = signal();
+      lockRequested
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(reconciliationWaiting.resolve);
+      transaction.mockImplementationOnce(async (run, options) => {
+        // Le client reçoit une erreur alors que la transaction distante détient encore le verrou.
+        const backend = runTransaction(async (tx) => {
+          await run({
+            ...tx,
+            purchase: {
+              update: ({ data }) => {
+                pending = data;
+                return Promise.resolve({ id: purchaseId });
+              },
+            },
+          });
+          writePrepared.resolve();
+          await finishWrite.promise;
+          if (commit && pending) receipt = pending;
+        }, options);
+        await Promise.race([writePrepared.promise, backend]);
+        throw new Error('Réponse de persistance perdue (simulation)');
+      });
+
+      const uploading = upload(previousId).then((response) => response);
+      try {
+        await Promise.race([
+          reconciliationWaiting.promise,
+          uploading.then(() => {
+            throw new Error('La réconciliation n’a pas attendu le verrou');
+          }),
+        ]);
+        if (!pending?.receiptId) throw new Error('Aucune écriture en attente dans la simulation');
+        // Une lecture ordinaire voit encore l'ancienne référence pendant l'attente du verrou.
+        expect((await download(previousId).expect(200)).body).toEqual(previousFile);
+        expect(await files()).toEqual(['.incoming', pending.receiptId, previousId].sort());
+      } finally {
+        finishWrite.resolve();
+        expect((await uploading).status).toBe(500);
+      }
+
+      if (!pending?.receiptId) throw new Error('Aucun reçu proposé dans la simulation');
+      const retainedId = commit ? pending.receiptId : previousId;
+      const orphanId = commit ? previousId : pending.receiptId;
+      const downloaded = await download(retainedId)
+        .expect('Cache-Control', 'private, no-store')
+        .expect(200);
+      expect(downloaded.body).toEqual(commit ? newFile : previousFile);
+      await download(orphanId).expect(404);
+      expect(await files()).toEqual(['.incoming', retainedId]);
+      expect(await readdir(receiptPath('.incoming'))).toEqual([]);
+    },
+  );
+
+  it('conserve les deux fichiers si la réconciliation ne peut pas reprendre le verrou', async () => {
+    transaction
+      .mockImplementationOnce(async (run, options) => {
+        await runTransaction(run, options);
+        throw new Error('Réponse de persistance perdue (simulation)');
+      })
+      .mockRejectedValueOnce(new Error('Verrou indisponible (simulation)'));
 
     await upload(previousId).expect(500);
-    // La référence visible avant que l'écriture initiale aboutisse reste l'ancienne.
-    expect((await download(previousId).expect(200)).body).toEqual(previousFile);
-    expect(await readdir(receiptPath('.incoming'))).toEqual([]);
-    if (!pending?.receiptId) throw new Error('Aucune écriture en attente dans la simulation');
-
-    receipt = pending;
-    const downloaded = await download(pending.receiptId)
-      .expect('Cache-Control', 'private, no-store')
-      .expect(200);
-    expect(downloaded.body).toEqual(newFile);
-    await download(previousId).expect(404);
+    if (!receipt.receiptId) throw new Error('Aucun reçu validé dans la simulation');
+    expect(await files()).toEqual(['.incoming', previousId, receipt.receiptId].sort());
+    expect((await download(receipt.receiptId).expect(200)).body).toEqual(newFile);
   });
 
   it('nettoie le fichier proposé après un refus confirmé et conserve le reçu courant', async () => {
-    await upload('f78e8599-2bb1-46dc-8bda-4cff4082077a').expect(409);
-    expect(await files()).toEqual(['.incoming', previousId]);
+    const unrelatedId = 'f78e8599-2bb1-46dc-8bda-4cff4082077a';
+    await writeFile(receiptPath(unrelatedId), newFile);
+    await upload(unrelatedId).expect(409);
+    expect(await files()).toEqual(['.incoming', previousId, unrelatedId]);
     expect(await readdir(receiptPath('.incoming'))).toEqual([]);
     expect((await download(previousId).expect(200)).body).toEqual(previousFile);
   });
