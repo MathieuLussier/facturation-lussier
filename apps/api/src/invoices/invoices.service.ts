@@ -8,7 +8,6 @@ import {
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
-  quebecCivilDay,
   validateInvoiceWorkPeriod,
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
@@ -24,6 +23,7 @@ import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
 interface ListParams {
@@ -78,7 +78,7 @@ export class InvoicesService {
     return {
       status: 'ENVOYEE' as const,
       totalCents: { gt: 0 },
-      dueDate: { lt: quebecCivilDay(now) },
+      dueDate: { lt: startOfTodayUtc(now) },
     };
   }
 
