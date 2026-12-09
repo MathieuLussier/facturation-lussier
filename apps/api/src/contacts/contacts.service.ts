@@ -1,6 +1,11 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Contact as DbContact } from '@prisma/client';
-import type { Contact, CreateContactRequest, UpdateContactRequest } from '@facturation/core';
+import type {
+  BillingContactOptionsPage,
+  Contact,
+  CreateContactRequest,
+  UpdateContactRequest,
+} from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
 
 type DbContactWithCount = DbContact & {
@@ -28,6 +33,7 @@ function toContact(row: DbContactWithCount): Contact {
 }
 
 const COUNT_INCLUDE = { _count: { select: { invoices: true, projects: true } } } as const;
+const BILLING_OPTIONS_PAGE_SIZE = 5;
 
 @Injectable()
 export class ContactsService {
@@ -43,6 +49,41 @@ export class ContactsService {
       include: COUNT_INCLUDE,
     });
     return rows.map(toContact);
+  }
+
+  async listBillingOptions(
+    companyId: string,
+    search?: string,
+    cursor?: string,
+  ): Promise<BillingContactOptionsPage> {
+    const term = search?.trim();
+    // Prisma transmet contains à ILIKE : traiter les jokers SQL comme du texte saisi.
+    const contains = term?.replace(/[\\%_]/g, '\\$&');
+    const rows = await this.prisma.client.contact.findMany({
+      where: {
+        companyId,
+        isBillingContact: true,
+        archivedAt: null,
+        ...(contains
+          ? {
+              OR: [
+                { name: { contains, mode: 'insensitive' } },
+                { title: { contains, mode: 'insensitive' } },
+                { email: { contains, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: BILLING_OPTIONS_PAGE_SIZE + 1,
+      select: { id: true, name: true, title: true },
+    });
+    const items = rows.slice(0, BILLING_OPTIONS_PAGE_SIZE);
+    return {
+      items,
+      nextCursor: rows.length > BILLING_OPTIONS_PAGE_SIZE ? items.at(-1)!.id : null,
+    };
   }
 
   async findById(id: string): Promise<Contact> {
