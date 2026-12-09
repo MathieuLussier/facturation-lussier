@@ -111,6 +111,9 @@ En dev, `dc up --watch` synchronise les sources API et web. Après un changement
 
 `dc down` arrête la pile en conservant les volumes. Pour les essais jetables, utiliser dès le départ un nom de projet unique avec `-p`, de nouveaux secrets et un port libre. Réserver toute suppression de volume aux ressources identifiées de cet essai.
 
+Pour rejouer le test de sauvegarde et de restauration sur deux projets séparés,
+suivre la [recette sur piles jetables](essai-restauration.md).
+
 ## Charger la démonstration dans l’application de staging
 
 Après intégration des PR #51 et #52, démarrer la pile staging puis exécuter les commandes suivantes dans la même copie du dépôt, avec le même fichier privé et le même projet Compose. Si un nom de projet est précisé avec `-p`, utiliser cette option dans **les deux** fonctions `dc` et `staging_tools`.
