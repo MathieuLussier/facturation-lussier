@@ -110,13 +110,22 @@ export class AuthService {
     });
   }
 
-  async refresh(rawRefreshToken: string): Promise<TokenPair> {
+  async refresh(rawRefreshToken: string, previousAccessToken?: string): Promise<TokenPair> {
     const userId = this.verifyRefreshSubject(rawRefreshToken);
+    const previousSession = previousAccessToken
+      ? this.verifyPreviousAccessSession(previousAccessToken, userId)
+      : undefined;
 
     const pair = await this.prisma.client.$transaction(async (tx) => {
       await this.lockUser(tx, userId);
       const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
-      if (!stored || stored.session.revokedAt) return null;
+      if (
+        !stored ||
+        stored.session.revokedAt ||
+        (previousSession && previousSession !== stored.sessionId)
+      ) {
+        return null;
+      }
 
       const now = new Date();
       if (stored.consumedAt) {
@@ -187,8 +196,8 @@ export class AuthService {
 
   private verifyPreviousAccessSession(token: string, userId: string): string {
     try {
-      // L'accès signé sert uniquement à comparer la session du cookie. Le
-      // cookie vérifié autorise la révocation, même après expiration du Bearer.
+      // L'accès signé sert uniquement à comparer la session du cookie.
+      // Le cookie vérifié autorise l'opération, même après expiration du Bearer.
       const { sub, sid } = this.jwtService.verify<{ sub?: string; sid?: string }>(token, {
         secret: this.accessSecret,
         ignoreExpiration: true,
@@ -197,7 +206,7 @@ export class AuthService {
     } catch {
       // La requête doit toujours désigner la même session.
     }
-    throw new UnauthorizedException('Session de déconnexion non confirmée');
+    throw new UnauthorizedException('Session du cookie non confirmée');
   }
 
   private async findUnexpiredRefreshToken(

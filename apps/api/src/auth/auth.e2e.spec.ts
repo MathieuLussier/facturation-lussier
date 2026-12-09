@@ -411,6 +411,16 @@ describe('Auth e2e', () => {
       await http.post('/auth/refresh').set('Cookie', current.cookie).expect(200);
     });
 
+    it('renouvelle seulement si le cookie correspond à l’accès précédent', async () => {
+      const http = request(app.getHttpServer());
+      const [previous, current] = await Promise.all([loginSession(), loginSession()]);
+      const renew = (accessToken: string) => http.post('/auth/refresh')
+        .set('Cookie', current.cookie).set('Authorization', `Bearer ${expiredAccess(accessToken)}`);
+
+      await renew(previous.accessToken).expect(401);
+      await renew(current.accessToken).expect(200);
+    });
+
     it('exige une origine autorisée et un cookie vérifié avant de confirmer', async () => {
       const http = request(app.getHttpServer());
       const session = await loginSession();

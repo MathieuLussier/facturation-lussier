@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { PrismaClient } from '@prisma/client';
 import { ADMIN_EMAIL, login } from './helpers';
 
 const UNKNOWN_EMAIL = 'compte-inexistant@example.invalid';
@@ -68,27 +69,102 @@ test('une route protégée redirige vers /login sans session', async ({ page }) 
 });
 
 
-test('plusieurs onglets partagent la session et reflètent sa déconnexion confirmée', async ({
+test('les onglets écartent l’ancienne identité et les requêtes après reconnexion', async ({
   page,
   context,
 }) => {
-  await stubInitialMissingSession(page);
-  await login(page);
-  const first = await context.newPage();
-  const second = await context.newPage();
-  await Promise.all([first.goto('/clients'), second.goto('/clients')]);
-  await expect(first.getByRole('button', { name: 'Déconnexion' })).toBeVisible();
-  await expect(second.getByRole('button', { name: 'Déconnexion' })).toBeVisible();
+  await context.addInitScript(() => {
+    let delayed = false;
+    window.addEventListener('auth-test-delay', () => { delayed = true; });
+    window.addEventListener('auth-test-resume', () => { delayed = false; });
+    window.addEventListener('storage', (event) => {
+      if (delayed && event.key === 'facturation.auth.logout') event.stopImmediatePropagation();
+    }, true);
+    document.addEventListener('visibilitychange', (event) => {
+      if (delayed) event.stopImmediatePropagation();
+    }, true);
+  });
 
-  const confirmation = first.waitForResponse((response) =>
-    response.url().endsWith('/api/auth/logout') && response.request().method() === 'POST',
-  );
-  await first.getByRole('button', { name: 'Déconnexion' }).click();
-  expect((await confirmation).status()).toBe(204);
-  await Promise.all([page, first, second].map(async (tab) => {
-    await expect(tab).toHaveURL(/\/login/);
-    await expect(tab.getByText('La révocation de la session', { exact: false })).toHaveCount(0);
-  }));
+  await stubInitialMissingSession(page);
+  const loginResponse = page.waitForResponse('**/api/auth/login');
+  await login(page);
+  const { accessToken } = await (await loginResponse).json();
+  const email = `issue48-generation-${Date.now()}@example.test`;
+  const password = 'Fictif-Generation-48!';
+  const fixture = await page.request.post('/api/users', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    data: { email, password, role: 'MEMBER', name: 'Compte fictif de reconnexion' },
+  });
+  expect(fixture.status()).toBe(201);
+  const { id } = await fixture.json();
+  const db = new PrismaClient();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const notificationsOnly = await context.newPage();
+    const signingOut = await context.newPage();
+    await Promise.all([notificationsOnly.goto('/'), signingOut.goto('/')]);
+    await expect(notificationsOnly.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+    await expect(signingOut.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+    for (const tab of [page, notificationsOnly]) {
+      await tab.evaluate(() => window.dispatchEvent(new Event('auth-test-delay')));
+    }
+
+    let clientsRequests = 0;
+    let renewals = 0;
+    const isClients = (url: URL) => url.pathname === '/api/clients/directory';
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/auth/refresh') renewals += 1;
+    });
+    await page.route(isClients, async (route) => {
+      clientsRequests += 1;
+      await held;
+      await route.continue();
+    });
+    const pendingRequest = page.waitForRequest((request) => isClients(new URL(request.url())));
+    await page.getByRole('link', { name: 'Clients', exact: true }).first().click();
+    await pendingRequest;
+
+    const logoutResponse = signingOut.waitForResponse('**/api/auth/logout');
+    await signingOut.getByRole('button', { name: 'Déconnexion' }).click();
+    expect((await logoutResponse).status()).toBe(204);
+    await expect(signingOut).toHaveURL(/\/login/);
+    const logoutNotification = await signingOut.evaluate(() =>
+      localStorage.getItem('facturation.auth.logout'),
+    );
+    expect(logoutNotification).toMatch(/:(confirmed|unconfirmed)$/);
+    await signingOut.locator('#email').fill(email);
+    await signingOut.locator('#password').fill(password);
+    await signingOut.getByRole('button', { name: 'Se connecter' }).click();
+    await expect(signingOut.getByText(email, { exact: true })).toBeVisible();
+
+    await expect(notificationsOnly.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+    await notificationsOnly.evaluate((newValue) => {
+      window.dispatchEvent(new Event('auth-test-resume'));
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'facturation.auth.logout',
+        newValue,
+        storageArea: window.localStorage,
+      }));
+    }, logoutNotification);
+    await expect(notificationsOnly).toHaveURL(/\/login/);
+    await expect(notificationsOnly.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+
+    const originalRequests = clientsRequests;
+    expect(originalRequests).toBeGreaterThan(0);
+    const delayedResponse = page.waitForResponse((response) => isClients(new URL(response.url())));
+    release();
+    expect((await delayedResponse).status()).toBe(401);
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+    expect(clientsRequests).toBe(originalRequests);
+    expect(renewals).toBe(0);
+    await expect(signingOut.getByText(email, { exact: true })).toBeVisible();
+  } finally {
+    release();
+    await db.user.delete({ where: { id } });
+    await db.$disconnect();
+  }
 });
 
 test('une déconnexion hors ligne reste locale après rechargement', async ({ page }) => {
@@ -138,8 +214,12 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
     await page.getByRole('listitem').filter({ hasText: email })
       .getByRole('button', { name: 'Mot de passe' }).click();
     await page.getByLabel('Nouveau mot de passe').fill('Fictif-Apres-48!');
+    const resetResponse = page.waitForResponse((response) =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname.endsWith('/password'),
+    );
     await page.getByRole('button', { name: 'Réinitialiser', exact: true }).click();
-    await expect(page.getByText('Mot de passe réinitialisé', { exact: true })).toBeVisible();
+    expect((await resetResponse).status()).toBe(204);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
 
     await member.reload();
     await expect(member).toHaveURL(/\/login/);

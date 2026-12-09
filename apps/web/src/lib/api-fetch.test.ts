@@ -6,11 +6,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   apiFetch,
   apiFetchBlob,
+  clearAccessSession,
   ApiError,
   setAccessToken,
   getAccessToken,
   logout,
   registerRefreshFn,
+  registerSessionCheck,
 } from './api';
 
 // ---------------------------------------------------------------------------
@@ -32,7 +34,8 @@ function makeFetchResponse(status: number, body: unknown = {}, headers: Record<s
 
 beforeEach(() => {
   // Reset access token et refresh fn avant chaque test
-  setAccessToken(null);
+  clearAccessSession();
+  registerSessionCheck(() => true);
   registerRefreshFn(async () => null);
   vi.stubGlobal('fetch', vi.fn());
 });
@@ -183,6 +186,50 @@ describe('apiFetch', () => {
 // ---------------------------------------------------------------------------
 
 describe('apiFetch — auto-refresh sur 401', () => {
+  beforeEach(() => setAccessToken('initial-token'));
+
+  it('refuse le rejeu si une autre génération est déjà visible sans notification', async () => {
+    let sameGeneration = true;
+    registerSessionCheck(() => sameGeneration);
+    const refresh = vi.fn();
+    registerRefreshFn(refresh);
+    const fakeFetch = vi.mocked(fetch).mockImplementation(async () => {
+      sameGeneration = false;
+      return new Response(null, { status: 401 });
+    });
+
+    await expect(apiFetch('/clients')).rejects.toMatchObject({ status: 401 });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([apiFetch, apiFetchBlob])('écarte le 401 différé après une nouvelle connexion', async (request) => {
+    let respond!: (response: Response) => void;
+    const fakeFetch = vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { respond = resolve; }));
+    const refresh = vi.fn();
+    registerRefreshFn(refresh);
+    const pending = request('/clients');
+    clearAccessSession();
+    setAccessToken('second-session');
+    respond(new Response(null, { status: 401 }));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('écarte le corps d’une réponse reçue pendant un changement de session', async () => {
+    const response = makeFetchResponse(200);
+    response.json.mockImplementation(async () => {
+      clearAccessSession();
+      setAccessToken('second-session');
+      return { id: 'premiere-session' };
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    await expect(apiFetch('/clients')).rejects.toMatchObject({ status: 401 });
+  });
+
   it('tente un refresh sur 401 et rejoue la requete si refresh reussit', async () => {
     const mockFetch = vi.fn()
       .mockResolvedValueOnce(makeFetchResponse(401, {}))  // premier appel : 401

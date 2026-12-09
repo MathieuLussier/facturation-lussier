@@ -81,7 +81,12 @@ export class AuthController {
       throw new UnauthorizedException('Cookie refresh_token manquant');
     }
 
-    const { tokens, refreshToken } = await this.authService.refresh(rawToken);
+    const previousAccessToken = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
+    if (req.get('Authorization') && !previousAccessToken) {
+      throw new UnauthorizedException('Accès précédent invalide');
+    }
+
+    const { tokens, refreshToken } = await this.authService.refresh(rawToken, previousAccessToken ?? undefined);
 
     this.setRefreshCookie(res, refreshToken);
 

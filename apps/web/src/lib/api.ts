@@ -60,6 +60,8 @@ export function httpErrorMessage(status: number): string {
 // ---------------------------------------------------------------------------
 
 let _accessToken: string | null = null;
+let sessionVersion = 0;
+let sessionIsCurrent = () => true;
 
 export function getAccessToken(): string | null {
   return _accessToken;
@@ -67,6 +69,15 @@ export function getAccessToken(): string | null {
 
 export function setAccessToken(token: string | null): void {
   _accessToken = token;
+}
+
+export function clearAccessSession(): void {
+  sessionVersion += 1;
+  _accessToken = null;
+}
+
+export function registerSessionCheck(check: () => boolean): void {
+  sessionIsCurrent = check;
 }
 
 // ---------------------------------------------------------------------------
@@ -95,21 +106,48 @@ export function registerRefreshFn(fn: RefreshFn): void {
   _refreshFn = fn;
 }
 
-/**
- * Wrapper fetch authentifié.
- * - Ajoute Authorization: Bearer si un token est en mémoire.
- * - Toujours credentials:'include' pour le cookie httpOnly.
- * - Sur 401 : tente un refresh UNIQUE puis rejoue la requête.
- * - Lance ApiError sur erreur HTTP.
- */
-export async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {},
-  retried = false,
+async function requestInSession<T>(
+  send: (token: string | null) => Promise<Response>,
+  read: (response: Response) => Promise<T>,
+  canRefresh: boolean,
 ): Promise<T> {
-  const url = buildApiPath(path);
-  const token = getAccessToken();
+  const version = sessionVersion;
+  const check = () => {
+    if (version !== sessionVersion || !sessionIsCurrent()) {
+      throw new ApiError(401, 'La session a changé');
+    }
+  };
+  const attempt = async () => {
+    check();
+    try {
+      return await send(getAccessToken());
+    } finally {
+      check();
+    }
+  };
 
+  const initialToken = getAccessToken();
+  let response = await attempt();
+  if (response.status === 401 && canRefresh && initialToken && _refreshFn) {
+    const token = getAccessToken();
+    const renewed = token === initialToken ? await _refreshFn() : token;
+    check();
+    if (!renewed || !getAccessToken()) throw new ApiError(401, httpErrorMessage(401));
+    response = await attempt();
+  }
+
+  try {
+    return await read(response);
+  } finally {
+    check();
+  }
+}
+
+async function requestJson(
+  path: string,
+  options: RequestInit,
+  token: string | null,
+): Promise<Response> {
   const headers = new Headers(options.headers);
   // Ne pas forcer le Content-Type pour FormData : le navigateur fixe la frontière multipart.
   if (!(options.body instanceof FormData)) {
@@ -119,7 +157,7 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(url, {
+  return fetch(buildApiPath(path), {
     ...options,
     headers,
     credentials: 'include',
@@ -129,15 +167,9 @@ export async function apiFetch<T>(
     }
     throw error;
   });
+}
 
-  if (response.status === 401 && !retried && _refreshFn) {
-    const newToken = await _refreshFn();
-    if (newToken && newToken === getAccessToken()) {
-      return apiFetch<T>(path, options, true);
-    }
-    throw new ApiError(401, httpErrorMessage(401));
-  }
-
+async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     // Privilégie le message renvoyé par le serveur (NestJS) si présent.
     let message = httpErrorMessage(response.status);
@@ -162,30 +194,28 @@ export async function apiFetch<T>(
   return response.json() as Promise<T>;
 }
 
-/**
- * Variante de {@link apiFetch} pour les téléchargements binaires (PDF, pièces
- * jointes) : ajoute le Bearer, tente un refresh UNIQUE sur 401 puis rejoue, et
- * renvoie un Blob. Évite l'échec des téléchargements après expiration du token.
- */
-export async function apiFetchBlob(path: string, retried = false): Promise<Blob> {
-  const token = getAccessToken();
-  const response = await fetch(buildApiPath(path), {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    credentials: 'include',
-  });
+/** Requête JSON avec au plus un renouvellement dans la session d’origine. */
+export function apiFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  retried = false,
+): Promise<T> {
+  return requestInSession((token) => requestJson(path, options, token), readJson<T>, !retried);
+}
 
-  if (response.status === 401 && !retried && _refreshFn) {
-    const newToken = await _refreshFn();
-    if (newToken && newToken === getAccessToken()) {
-      return apiFetchBlob(path, true);
-    }
-    throw new ApiError(401, httpErrorMessage(401));
-  }
-
-  if (!response.ok) {
-    throw new ApiError(response.status, httpErrorMessage(response.status));
-  }
-  return response.blob();
+/** Téléchargement avec les mêmes garanties de session que les requêtes JSON. */
+export function apiFetchBlob(path: string, retried = false): Promise<Blob> {
+  return requestInSession(
+    (token) => fetch(buildApiPath(path), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+    }),
+    (response) => {
+      if (!response.ok) throw new ApiError(response.status, httpErrorMessage(response.status));
+      return response.blob();
+    },
+    !retried,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -194,24 +224,28 @@ export async function apiFetchBlob(path: string, retried = false): Promise<Blob>
 
 /** POST /api/auth/login */
 export async function login(credentials: LoginRequest): Promise<AuthTokens> {
-  return apiFetch<AuthTokens>(
+  const response = await requestJson(
     '/auth/login',
     { method: 'POST', body: JSON.stringify(credentials) },
-    true,
+    null,
   );
+  return readJson<AuthTokens>(response);
 }
 
 /**
- * POST /api/auth/refresh — ne passe pas par apiFetch car pas de token Bearer.
+ * Le Bearer déjà connu lie le renouvellement à la session de l’onglet.
  * Retourne les tokens si succès, null si 401.
  */
-export async function refreshTokens(): Promise<AuthTokens | null> {
+export async function refreshTokens(accessToken: string | null): Promise<AuthTokens | null> {
   const url = buildApiPath('/auth/refresh');
   try {
     const response = await fetch(url, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
     });
     if (response.status === 200) {
       return await (response.json() as Promise<AuthTokens>);
