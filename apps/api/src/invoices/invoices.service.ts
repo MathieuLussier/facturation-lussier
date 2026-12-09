@@ -24,7 +24,6 @@ import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
-import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
 interface ListParams {
@@ -75,17 +74,19 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 export class InvoicesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private overdueWhere(now: Date) {
+    return {
+      status: 'ENVOYEE' as const,
+      totalCents: { gt: 0 },
+      dueDate: { lt: quebecCivilDay(now) },
+    };
+  }
+
   private listWhere(params: ListParams) {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
-      ...(params.overdue
-        ? {
-            status: 'ENVOYEE' as const,
-            totalCents: { gt: 0 },
-            dueDate: { lt: quebecCivilDay(new Date()) },
-          }
-        : {}),
+      ...(params.overdue ? this.overdueWhere(new Date()) : {}),
     };
 
     return where;
@@ -178,7 +179,7 @@ export class InvoicesService {
       db.invoice.aggregate({
         _sum: { totalCents: true },
         _count: { _all: true },
-        where: { status: 'ENVOYEE', dueDate: { lt: startOfTodayUtc() } },
+        where: this.overdueWhere(now),
       }),
       db.invoice.aggregate({
         _sum: { totalCents: true },
