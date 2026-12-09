@@ -1,17 +1,19 @@
 import 'reflect-metadata';
+import type { AuthTokens } from '@facturation/core';
 import type { INestApplication } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import type { Purchase } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import request from 'supertest';
 import { AppModule } from '../app.module';
-import { MailService } from '../mail/mail.service';
+import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { receiptPath } from './purchase-receipt-storage';
+import { PurchasesService } from './purchases.service';
 
 type ReceiptFields = Pick<Purchase, 'receiptId' | 'receiptFileName' | 'receiptMimeType'>;
 type PurchaseWhere = { id: string; receiptId?: string | null };
@@ -36,6 +38,8 @@ const newName = 'nouveau-recu.png';
 
 describe('Persistance des reçus de dépense', () => {
   let app: INestApplication;
+  let prisma: PrismaService;
+  let accountId: string | undefined;
   let directory: string | undefined;
   let authorization: string;
   let previousFile: Buffer;
@@ -83,34 +87,41 @@ describe('Persistance des reçus de dépense', () => {
   });
 
   beforeAll(async () => {
-    const module = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(PrismaService)
-      .useValue({
-        client: {
-          $transaction: transaction,
-          purchase: {
-            updateMany,
-            findUnique: ({ where }: { where: PurchaseWhere }) =>
-              Promise.resolve(matches(where) ? { id: purchaseId, ...receipt } : null),
-          },
-          user: {
-            findUnique: () => ({
-              id: 'compte-fictif',
-              email: 'compte@example.invalid',
-              role: 'MEMBER',
-              isActive: true,
-            }),
-          },
+    // Le client simulé reste local au registre. L'authentification utilise PostgreSQL.
+    const receiptPrisma = {
+      client: {
+        $transaction: transaction,
+        purchase: {
+          updateMany,
+          findUnique: ({ where }: { where: PurchaseWhere }) =>
+            Promise.resolve(matches(where) ? { id: purchaseId, ...receipt } : null),
         },
-      })
-      .overrideProvider(MailService)
-      .useValue({})
+      },
+    } as unknown as PrismaService;
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(PurchasesService)
+      .useValue(new PurchasesService(receiptPrisma))
       .compile();
     app = module.createNestApplication();
     await app.init();
-    const jwt = module.get(JwtService);
-    const secret = process.env.JWT_ACCESS_SECRET;
-    authorization = `Bearer ${jwt.sign({ sub: 'compte-fictif' }, { secret })}`;
+    prisma = module.get(PrismaService);
+    const credentials = {
+      email: `recus-${randomUUID()}@example.invalid`,
+      password: randomUUID(),
+    };
+    const account = await module.get(AuthService).createUser({
+      ...credentials,
+      name: 'Compte fictif pour les reçus',
+      role: 'MEMBER',
+    });
+    accountId = account.id;
+    const response = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send(credentials)
+      .expect(200);
+    const { accessToken } = response.body as AuthTokens;
+    expect(accessToken).toEqual(expect.any(String));
+    authorization = `Bearer ${accessToken}`;
     previousFile = await sharp({
       create: { width: 8, height: 8, channels: 3, background: 'white' },
     })
@@ -145,7 +156,11 @@ describe('Persistance des reçus de dépense', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
+    try {
+      if (accountId) await prisma.client.user.delete({ where: { id: accountId } });
+    } finally {
+      await app?.close();
+    }
   });
 
   const upload = (replaces: string, fileName = newName, file = newFile) =>
