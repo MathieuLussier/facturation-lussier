@@ -9,6 +9,7 @@ import {
   ApiError,
   setAccessToken,
   getAccessToken,
+  logout,
   registerRefreshFn,
 } from './api';
 
@@ -55,6 +56,44 @@ describe('setAccessToken / getAccessToken', () => {
     setAccessToken('my-token');
     setAccessToken(null);
     expect(getAccessToken()).toBeNull();
+  });
+});
+
+describe('logout', () => {
+  it('retente la révocation par cookie après un 401 en conservant la preuve de session', async () => {
+    const fetchLogout = vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const renew = vi.fn();
+    registerRefreshFn(renew);
+
+    await logout('acces-expire-fictif');
+
+    expect(fetchLogout.mock.calls.map(([url]) => url)).toEqual([
+      '/api/auth/logout', '/api/auth/logout/session',
+    ]);
+    expect(fetchLogout.mock.calls[1]?.[1]).toMatchObject({
+      credentials: 'include',
+      headers: { Authorization: 'Bearer acces-expire-fictif' },
+    });
+    expect(renew).not.toHaveBeenCalled();
+    expect(getAccessToken()).toBeNull();
+  });
+
+  it('envoie directement la révocation par cookie lorsque l’accès est absent', async () => {
+    const fetchLogout = vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
+
+    await logout(null);
+
+    expect(fetchLogout).toHaveBeenCalledExactlyOnceWith(
+      '/api/auth/logout/session', expect.objectContaining({ credentials: 'include', headers: undefined }),
+    );
+  });
+
+  it('laisse la révocation non confirmée si la requête réseau échoue', async () => {
+    const fetchLogout = vi.mocked(fetch).mockRejectedValue(new TypeError('Réseau fictif'));
+    await expect(logout('acces-fictif')).rejects.toThrow(TypeError);
+    expect(fetchLogout).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -15,6 +15,7 @@ import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { CanActivate, ExecutionContext, ValidationPipe, type INestApplication } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { JwtService } from '@nestjs/jwt';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const request = require('supertest') as (app: unknown) => import('supertest').SuperTest<import('supertest').Test>;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -353,6 +354,88 @@ describe('Auth e2e', () => {
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
         .expect(401);
+    });
+  });
+
+  describe('POST /auth/logout/session', () => {
+    const origin = process.env.WEB_ORIGIN ?? 'http://localhost:4000';
+
+    async function loginSession() {
+      const http = request(app.getHttpServer());
+      const response = await http.post('/auth/login')
+        .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
+        .expect(200);
+      const accessToken = response.body.accessToken as string;
+      const refresh = extractCookie(response, 'refresh_token');
+      expect(refresh).toBeTruthy();
+      return { accessToken, cookie: `refresh_token=${refresh}` };
+    }
+
+    function expiredAccess(accessToken: string): string {
+      const jwt = new JwtService();
+      const { sub, sid } = jwt.decode(accessToken) as { sub: string; sid: string };
+      return jwt.sign({ sub, sid }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: -1 });
+    }
+
+    it.each(['expiré', 'absent'])('révoque uniquement la session du cookie avec un accès %s', async (access) => {
+      const http = request(app.getHttpServer());
+      const [target, other] = await Promise.all([loginSession(), loginSession()]);
+      const logout = http.post('/auth/logout/session').set('Origin', origin).set('Cookie', target.cookie);
+      if (access === 'expiré') {
+        const bearer = `Bearer ${expiredAccess(target.accessToken)}`;
+        await http.get('/auth/me').set('Authorization', bearer).expect(401);
+        logout.set('Authorization', bearer);
+      }
+
+      const response = await logout.expect(204);
+      expect(response.text).toBe('');
+      expect(response.headers['set-cookie']).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^refresh_token=;.*Max-Age=0/i)]),
+      );
+      await http.get('/auth/me').set('Authorization', `Bearer ${target.accessToken}`).expect(401);
+      await http.post('/auth/refresh').set('Cookie', target.cookie).expect(401);
+      await http.post('/auth/refresh').set('Cookie', other.cookie).expect(200);
+    });
+
+    it('conserve le cookie d’une reconnexion issue d’une autre session', async () => {
+      const http = request(app.getHttpServer());
+      const [previous, current] = await Promise.all([loginSession(), loginSession()]);
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', current.cookie)
+        .set('Authorization', `Bearer ${expiredAccess(previous.accessToken)}`)
+        .expect(401);
+
+      const bearerLogout = await http.post('/auth/logout').set('Cookie', current.cookie)
+        .set('Authorization', `Bearer ${previous.accessToken}`).expect(204);
+      expect(bearerLogout.headers['set-cookie']).toBeUndefined();
+      await http.post('/auth/refresh').set('Cookie', current.cookie).expect(200);
+    });
+
+    it('exige une origine autorisée et un cookie vérifié avant de confirmer', async () => {
+      const http = request(app.getHttpServer());
+      const session = await loginSession();
+      await http.post('/auth/logout/session').set('Cookie', session.cookie).expect(403);
+      await http.post('/auth/logout/session')
+        .set('Origin', 'https://exemple.invalid').set('Cookie', session.cookie).expect(403);
+      await http.post('/auth/logout/session').set('Origin', origin).expect(401);
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', 'refresh_token=invalide').expect(401);
+      await http.post('/auth/refresh').set('Cookie', session.cookie).expect(200);
+    });
+
+    it('révoque aussi le successeur si le renouvellement précède la révocation', async () => {
+      const http = request(app.getHttpServer());
+      const session = await loginSession();
+      const renew = (cookie: string) => http.post('/auth/refresh').set('Cookie', cookie);
+      const rotation = await renew(session.cookie).expect(200);
+      const successor = extractCookie(rotation, 'refresh_token');
+      expect(successor).toBeTruthy();
+
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', session.cookie)
+        .set('Authorization', `Bearer ${expiredAccess(session.accessToken)}`).expect(204);
+      await renew(`refresh_token=${successor}`).expect(401);
+      await http.get('/auth/me').set('Authorization', `Bearer ${rotation.body.accessToken}`).expect(401);
     });
   });
 

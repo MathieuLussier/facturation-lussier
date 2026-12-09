@@ -50,31 +50,38 @@ interface AuthProviderProps {
 const LOGOUT_KEY = 'facturation.auth.logout';
 type LogoutMarker = 'unconfirmed' | 'confirmed';
 
-function readLogoutMarker(): LogoutMarker | null {
+function readLogoutMarker(): LogoutMarker | null | undefined {
   try {
     const marker = window.localStorage.getItem(LOGOUT_KEY);
     return marker === 'unconfirmed' || marker === 'confirmed' ? marker : null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-function writeLogoutMarker(marker: LogoutMarker | null): void {
+function writeLogoutMarker(marker: LogoutMarker | null): boolean {
   try {
     if (marker) {
       window.localStorage.setItem(LOGOUT_KEY, marker);
     } else {
       window.localStorage.removeItem(LOGOUT_KEY);
     }
+    return true;
   } catch {
     // Le provider garde aussi la déconnexion en mémoire pour cet onglet.
+    return false;
   }
 }
 
 // Les onglets partagent le cookie. Sur les navigateurs qui offrent Web Locks,
 // le suivant attend que la réponse ait renouvelé le cookie avant son appel.
+let sessionCookieQueue: Promise<void> = Promise.resolve();
+
 async function withSessionCookie<T>(run: () => Promise<T>): Promise<T> {
-  return navigator.locks ? await navigator.locks.request('facturation.auth.cookie', run) : run();
+  if (navigator.locks) return await navigator.locks.request('facturation.auth.cookie', run);
+  const queued = sessionCookieQueue.then(run);
+  sessionCookieQueue = queued.then(() => undefined, () => undefined);
+  return queued;
 }
 
 export function AuthProvider({ children }: AuthProviderProps) {
@@ -217,16 +224,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const accessToken = getAccessToken();
     const generation = ++authGeneration.current;
     logoutMarker.current = 'unconfirmed';
-    writeLogoutMarker('unconfirmed');
+    const markerPersisted = writeLogoutMarker('unconfirmed');
     setLogoutUnconfirmed(true);
     clearIdentity();
 
-    if (!accessToken) return;
     try {
-      await withSessionCookie(() => apiLogout(accessToken));
-      if (generation !== authGeneration.current) return;
+      const confirmed = await withSessionCookie(async () => {
+        // Une reconnexion dans un autre onglet a pu remplacer le cookie
+        // pendant l'attente. Sans Bearer, le cookie seul désigne la session.
+        if (!accessToken && markerPersisted && readLogoutMarker() === null) return false;
+        await apiLogout(accessToken);
+        return true;
+      });
+      if (!confirmed || generation !== authGeneration.current) return;
       logoutMarker.current = 'confirmed';
-      writeLogoutMarker('confirmed');
+      if (readLogoutMarker() === 'unconfirmed') writeLogoutMarker('confirmed');
       setLogoutUnconfirmed(false);
     } catch {
       // Le retour de l'API est nécessaire pour confirmer la révocation.

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -14,6 +15,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
+import { ExtractJwt } from 'passport-jwt';
 import type { AuthTokens, MeResponse } from '@facturation/core';
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
@@ -26,6 +28,11 @@ const REFRESH_COOKIE = 'refresh_token';
 // proxifiées /api/auth/refresh et /api/auth/logout (le navigateur voit le path
 // côté origine web, pas le path interne de l'API). '/auth' ne matcherait pas.
 const COOKIE_PATH = '/';
+
+function refreshCookie(req: Request): string | undefined {
+  const value: unknown = req.cookies?.[REFRESH_COOKIE];
+  return typeof value === 'string' && value ? value : undefined;
+}
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -68,7 +75,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthTokens> {
-    const rawToken = req.cookies?.[REFRESH_COOKIE] as string | undefined;
+    const rawToken = refreshCookie(req);
 
     if (!rawToken) {
       throw new UnauthorizedException('Cookie refresh_token manquant');
@@ -90,9 +97,36 @@ export class AuthController {
   @ApiOperation({ summary: 'Déconnexion' })
   async logout(
     @CurrentUser() session: AuthenticatedSession,
+    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
-    await this.authService.logout(session.id, session.sessionId);
+    const rawToken = refreshCookie(req);
+    if (await this.authService.logout(session.id, session.sessionId, rawToken)) {
+      this.clearRefreshCookie(res);
+    }
+  }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Post('logout/session')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Révoquer la session du cookie' })
+  async logoutSession(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const webOrigin = this.config.get<string>('WEB_ORIGIN') ?? 'http://localhost:4000';
+    if (req.get('Origin') !== webOrigin) {
+      throw new ForbiddenException('Origine de déconnexion invalide');
+    }
+
+    const rawToken = refreshCookie(req);
+    const previousAccessToken = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
+    if (!rawToken || (req.get('Authorization') && !previousAccessToken)) {
+      throw new UnauthorizedException('Session de déconnexion non confirmée');
+    }
+
+    await this.authService.logoutWithRefreshToken(rawToken, previousAccessToken ?? undefined);
     this.clearRefreshCookie(res);
   }
 

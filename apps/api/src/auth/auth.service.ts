@@ -111,44 +111,14 @@ export class AuthService {
   }
 
   async refresh(rawRefreshToken: string): Promise<TokenPair> {
-    let userId: string;
-    try {
-      const payload = this.jwtService.verify<{ sub: string }>(rawRefreshToken, {
-        secret: this.refreshSecret,
-      });
-      if (typeof payload.sub !== 'string' || !payload.sub) {
-        throw new Error('Sujet manquant');
-      }
-      userId = payload.sub;
-    } catch {
-      throw new UnauthorizedException('Refresh token invalide ou expiré');
-    }
+    const userId = this.verifyRefreshSubject(rawRefreshToken);
 
     const pair = await this.prisma.client.$transaction(async (tx) => {
       await this.lockUser(tx, userId);
-      const stored = await tx.refreshToken.findUnique({
-        where: { tokenHash: hashToken(rawRefreshToken) },
-        include: {
-          session: {
-            select: {
-              userId: true,
-              revokedAt: true,
-              user: { select: { isActive: true } },
-            },
-          },
-        },
-      });
-      const now = new Date();
-      if (
-        !stored ||
-        stored.session.userId !== userId ||
-        stored.session.revokedAt ||
-        !stored.session.user.isActive ||
-        stored.expiresAt <= now
-      ) {
-        return null;
-      }
+      const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
+      if (!stored || stored.session.revokedAt) return null;
 
+      const now = new Date();
       if (stored.consumedAt) {
         await this.revokeSessions(tx, userId, stored.sessionId);
         return null;
@@ -172,11 +142,90 @@ export class AuthService {
     return pair;
   }
 
-  async logout(userId: string, sessionId: string): Promise<void> {
-    await this.prisma.client.$transaction(async (tx) => {
+  async logout(userId: string, sessionId: string, rawRefreshToken?: string): Promise<boolean> {
+    return this.prisma.client.$transaction(async (tx) => {
       await this.lockUser(tx, userId);
       await this.revokeSessions(tx, userId, sessionId);
+      if (!rawRefreshToken) return true;
+      const stored = await tx.refreshToken.findUnique({
+        where: { tokenHash: hashToken(rawRefreshToken) },
+        select: { sessionId: true },
+      });
+      return stored?.sessionId === sessionId;
     });
+  }
+
+  async logoutWithRefreshToken(rawRefreshToken: string, previousAccessToken?: string): Promise<void> {
+    const userId = this.verifyRefreshSubject(rawRefreshToken);
+    const previousSession = previousAccessToken
+      ? this.verifyPreviousAccessSession(previousAccessToken, userId)
+      : undefined;
+
+    await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, userId);
+      const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
+      if (!stored || (previousSession && previousSession !== stored.sessionId)) {
+        throw new UnauthorizedException('Session de déconnexion non confirmée');
+      }
+      // Une rotation concurrente peut avoir consommé ce cookie. Sa session
+      // reste identifiable et la révocation couvre aussi le successeur.
+      await this.revokeSessions(tx, userId, stored.sessionId);
+    });
+  }
+
+  private verifyRefreshSubject(rawRefreshToken: string): string {
+    try {
+      const { sub } = this.jwtService.verify<{ sub?: string }>(rawRefreshToken, {
+        secret: this.refreshSecret,
+      });
+      if (typeof sub === 'string' && sub) return sub;
+    } catch {
+      // Tous les renouvellements non vérifiables ont la même réponse.
+    }
+    throw new UnauthorizedException('Refresh token invalide ou expiré');
+  }
+
+  private verifyPreviousAccessSession(token: string, userId: string): string {
+    try {
+      // L'accès signé sert uniquement à comparer la session du cookie. Le
+      // cookie vérifié autorise la révocation, même après expiration du Bearer.
+      const { sub, sid } = this.jwtService.verify<{ sub?: string; sid?: string }>(token, {
+        secret: this.accessSecret,
+        ignoreExpiration: true,
+      });
+      if (sub === userId && typeof sid === 'string' && sid) return sid;
+    } catch {
+      // La requête doit toujours désigner la même session.
+    }
+    throw new UnauthorizedException('Session de déconnexion non confirmée');
+  }
+
+  private async findUnexpiredRefreshToken(
+    tx: Prisma.TransactionClient,
+    token: string,
+    userId: string,
+  ) {
+    const stored = await tx.refreshToken.findUnique({
+      where: { tokenHash: hashToken(token) },
+      include: {
+        session: {
+          select: {
+            userId: true,
+            revokedAt: true,
+            user: { select: { isActive: true } },
+          },
+        },
+      },
+    });
+    if (
+      !stored ||
+      stored.session.userId !== userId ||
+      !stored.session.user.isActive ||
+      stored.expiresAt <= new Date()
+    ) {
+      return null;
+    }
+    return stored;
   }
 
   // Le même verrou sérialise la connexion, la rotation et la révocation avec

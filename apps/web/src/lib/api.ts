@@ -222,13 +222,23 @@ export async function refreshTokens(): Promise<AuthTokens | null> {
   }
 }
 
-/** Révocation serveur avec le dernier Bearer, sans renouvellement automatique. */
-export async function logout(accessToken: string): Promise<void> {
-  const response = await fetch(buildApiPath('/auth/logout'), {
+/** Révocation serveur sans renouvellement automatique. */
+export async function logout(accessToken: string | null): Promise<void> {
+  const options: RequestInit = {
     method: 'POST',
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
     credentials: 'include',
-  });
+    redirect: 'error',
+  };
+  if (accessToken) {
+    const response = await fetch(buildApiPath('/auth/logout'), options);
+    if (response.status === 204) return;
+    if (response.status !== 401) {
+      throw new ApiError(response.status, httpErrorMessage(response.status));
+    }
+  }
+
+  const response = await fetch(buildApiPath('/auth/logout/session'), options);
   if (response.status !== 204) {
     throw new ApiError(response.status, httpErrorMessage(response.status));
   }
