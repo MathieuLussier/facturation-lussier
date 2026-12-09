@@ -133,15 +133,17 @@ async function checkSingleHourlyDraft(page: Page, headers: Record<string, string
   await expect(row.getByRole('cell', { name: '993,41 $', exact: true })).toBeVisible();
   await expect(subtotal(page)).toHaveText('993,41 $');
 
-  const popup = page.waitForEvent('popup');
+  const pdfResponse = page.waitForResponse((response) =>
+    response.url().endsWith(`/api/invoices/${created.id}/pdf`),
+  );
   await page.getByRole('button', { name: 'Voir le PDF', exact: true }).click();
-  const viewer = await popup;
-  const frame = viewer.locator('iframe[title="PDF de la facture"]');
-  await expect(frame).toBeVisible();
-  await expect
-    .poll(() => frame.evaluate((el: HTMLIFrameElement) => el.contentDocument?.contentType))
-    .toBe('application/pdf');
-  await viewer.close();
+  const response = await pdfResponse;
+  expect(response.ok()).toBe(true);
+  expect(response.headers()['content-type']).toContain('application/pdf');
+  const viewer = page.getByRole('dialog', { name: `facture-${created.number}.pdf` });
+  await expect(viewer.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  await expect(viewer).toBeHidden();
 
   await page.getByRole('button', { name: 'Modifier', exact: true }).click();
   await expect(duration).toHaveValue('7 h 29');

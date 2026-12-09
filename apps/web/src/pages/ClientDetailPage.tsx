@@ -75,8 +75,8 @@ export function ClientDetailPage() {
   }, [id, notify, showArchivedProjects]);
 
   useEffect(() => {
-    void refreshContacts();
-  }, [refreshContacts]);
+    if (tab === 'contacts') void refreshContacts();
+  }, [refreshContacts, tab]);
 
   useEffect(() => {
     void refreshProjects();
@@ -131,8 +131,6 @@ export function ClientDetailPage() {
       </div>
     );
   }
-
-  const billingContacts = contacts.filter((c) => !c.archivedAt && c.isBillingContact);
 
   // Tabs available depend on client type (individuals have no sub-contacts).
   const tabLabels: { key: Tab; label: string }[] =
@@ -224,7 +222,6 @@ export function ClientDetailPage() {
         <ProjectsTab
           companyId={client.id}
           projects={projects}
-          billingContacts={billingContacts}
           showArchived={showArchivedProjects}
           onToggleArchived={() => setShowArchivedProjects((v) => !v)}
           onRefresh={() => void refreshProjects()}

@@ -322,7 +322,7 @@ describe('ProjectsService', () => {
     });
 
     it('valide les billingContacts lors de la mise à jour', async () => {
-      projectModel.findUnique.mockResolvedValue(makeProjectRow());
+      projectModel.findUnique.mockResolvedValue(makeProjectRow({ billingContacts: [] }));
       contactModel.findMany.mockResolvedValue([makeContact({ isBillingContact: false })]);
 
       await expect(

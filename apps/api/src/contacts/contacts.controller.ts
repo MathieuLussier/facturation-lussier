@@ -11,8 +11,9 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { Contact } from '@facturation/core';
+import type { BillingContactOptionsPage, Contact } from '@facturation/core';
 import { ContactsService } from './contacts.service';
+import { BillingContactOptionsDto } from './dto/billing-contact-options.dto';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
 
@@ -28,6 +29,11 @@ export class ContactsController {
     @Query('includeArchived') includeArchived?: string,
   ): Promise<Contact[]> {
     return this.contacts.list(companyId, includeArchived === 'true');
+  }
+
+  @Get('billing-options')
+  listBillingOptions(@Query() query: BillingContactOptionsDto): Promise<BillingContactOptionsPage> {
+    return this.contacts.listBillingOptions(query.companyId, query.search, query.cursor);
   }
 
   @Get(':id')

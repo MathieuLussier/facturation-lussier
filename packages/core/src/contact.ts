@@ -29,3 +29,10 @@ export interface CreateContactRequest {
 }
 
 export type UpdateContactRequest = Partial<Omit<CreateContactRequest, 'companyId'>>;
+
+export type BillingContactOption = Pick<Contact, 'id' | 'name' | 'title'>;
+
+export interface BillingContactOptionsPage {
+  items: BillingContactOption[];
+  nextCursor: string | null;
+}

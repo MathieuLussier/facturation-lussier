@@ -1,4 +1,9 @@
-import type { Contact, CreateContactRequest, UpdateContactRequest } from '@facturation/core';
+import type {
+  BillingContactOptionsPage,
+  Contact,
+  CreateContactRequest,
+  UpdateContactRequest,
+} from '@facturation/core';
 import { apiFetch } from './api';
 
 export function listContacts(
@@ -7,6 +12,18 @@ export function listContacts(
 ): Promise<Contact[]> {
   const archived = opts.includeArchived ? '&includeArchived=true' : '';
   return apiFetch<Contact[]>(`/contacts?companyId=${encodeURIComponent(companyId)}${archived}`);
+}
+
+export function listBillingContactOptions(
+  companyId: string,
+  search: string,
+  cursor: string | null,
+  signal: AbortSignal,
+): Promise<BillingContactOptionsPage> {
+  const query = new URLSearchParams({ companyId });
+  if (search) query.set('search', search);
+  if (cursor) query.set('cursor', cursor);
+  return apiFetch<BillingContactOptionsPage>(`/contacts/billing-options?${query}`, { signal });
 }
 
 export function getContact(id: string): Promise<Contact> {

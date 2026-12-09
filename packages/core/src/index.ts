@@ -28,7 +28,13 @@ export type { IssuerProfile, UpsertIssuerRequest } from './issuer';
 
 export type { Product, CreateProductRequest, UpdateProductRequest } from './product';
 
-export type { Contact, CreateContactRequest, UpdateContactRequest } from './contact';
+export type {
+  Contact,
+  CreateContactRequest,
+  UpdateContactRequest,
+  BillingContactOption,
+  BillingContactOptionsPage,
+} from './contact';
 
 export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
 export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
@@ -52,6 +58,7 @@ export type {
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,
+  InvoiceStatusHistoryEntry,
   PaymentMethod,
   InvoiceTotals,
   InvoiceStats,
