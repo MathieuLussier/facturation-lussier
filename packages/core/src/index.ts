@@ -63,6 +63,7 @@ export type {
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,
+  InvoiceStatusHistoryEntry,
   PaymentMethod,
   InvoiceTotals,
   InvoiceStats,

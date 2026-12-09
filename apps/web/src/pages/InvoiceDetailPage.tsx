@@ -38,6 +38,7 @@ import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
 import { isDesktopScanAvailable } from '../lib/desktop-scan';
 import { ScanDialog } from './invoices/ScanDialog';
 import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
+import { InvoiceStatusHistory } from './invoices/InvoiceStatusHistory';
 import { InvoiceForm } from './InvoiceFormPage';
 
 function formatLineQuantity(line: InvoiceLine): string | number {
@@ -612,6 +613,7 @@ export function InvoiceDetailPage() {
             </Card>
           )}
 
+          <InvoiceStatusHistory entries={invoice.statusHistory ?? []} />
           <InvoiceEmailTraceCard trace={invoice.emailTrace ?? null} />
 
           <InvoiceAttachments

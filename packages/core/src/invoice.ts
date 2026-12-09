@@ -4,6 +4,16 @@ import type { Project } from './project';
 
 export type InvoiceStatus = 'BROUILLON' | 'ENVOYEE' | 'PAYEE' | 'ANNULEE';
 
+export interface InvoiceStatusHistoryEntry {
+  id: string;
+  previousStatus: InvoiceStatus;
+  newStatus: InvoiceStatus;
+  actorId: string;
+  actorName: string;
+  transitionedAt: string;
+  note: string | null;
+}
+
 /** Mode d'encaissement enregistré au moment de marquer une facture payée. */
 export type PaymentMethod = 'VIREMENT' | 'CHEQUE' | 'CARTE' | 'COMPTANT' | 'AUTRE';
 
@@ -89,6 +99,8 @@ export interface Invoice extends InvoiceTotals {
   attachments?: InvoiceAttachment[];
   /** Présente dans le détail. Null tant qu'aucun résultat n'a été enregistré. */
   emailTrace?: InvoiceEmailTrace | null;
+  /** Présent dans le détail, dans l’ordre des transitions enregistrées. */
+  statusHistory?: InvoiceStatusHistoryEntry[];
   createdAt: string;
   updatedAt: string;
 }
