@@ -16,6 +16,7 @@
     "@facturation/core": "*",
     "@facturation/ui": "*",
     "lucide-react": "^0.469.0",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.1"
@@ -31,6 +32,7 @@
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
+    "vite-plugin-static-copy": "3.4.0",
     "vitest": "^3.0.5"
   }
 }

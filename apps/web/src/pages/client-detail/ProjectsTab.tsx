@@ -1,6 +1,11 @@
 import { type FormEvent, useState } from 'react';
 import { Badge, Button, Card, Input, Modal, type BadgeTone } from '@facturation/ui';
-import type { Contact, CreateProjectRequest, Project, ProjectStatus } from '@facturation/core';
+import type {
+  BillingContactOption,
+  CreateProjectRequest,
+  Project,
+  ProjectStatus,
+} from '@facturation/core';
 import { ApiError } from '../../lib/api';
 import {
   HOURLY_RATE_ERROR,
@@ -14,13 +19,14 @@ import {
 import { centsToInput } from '../../lib/invoices';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../components/Confirm';
+import { ProjectBillingContacts } from './ProjectBillingContacts';
 
 interface ProjectFields {
   name: string;
   status: ProjectStatus;
   notes: string;
   hourlyRate: string;
-  billingContactIds: string[];
+  billingContacts: BillingContactOption[];
 }
 
 const EMPTY_PROJECT: ProjectFields = {
@@ -28,7 +34,7 @@ const EMPTY_PROJECT: ProjectFields = {
   status: 'ACTIF',
   notes: '',
   hourlyRate: '',
-  billingContactIds: [],
+  billingContacts: [],
 };
 
 const STATUS_LABEL: Record<ProjectStatus, string> = { ACTIF: 'Actif', TERMINE: 'Terminé' };
@@ -37,7 +43,6 @@ const statusTone = (s: ProjectStatus): BadgeTone => (s === 'ACTIF' ? 'brand' : '
 interface ProjectsTabProps {
   companyId: string;
   projects: Project[];
-  billingContacts: Contact[];
   showArchived: boolean;
   onToggleArchived: () => void;
   onRefresh: () => void;
@@ -46,7 +51,6 @@ interface ProjectsTabProps {
 export function ProjectsTab({
   companyId,
   projects,
-  billingContacts,
   showArchived,
   onToggleArchived,
   onRefresh,
@@ -73,18 +77,18 @@ export function ProjectsTab({
       status: p.status,
       notes: p.notes ?? '',
       hourlyRate: p.hourlyRateCents === null ? '' : centsToInput(p.hourlyRateCents),
-      billingContactIds: p.billingContacts.map((c) => c.id),
+      billingContacts: p.billingContacts,
     });
     setFormError('');
     setOpen(true);
   };
 
-  const toggleContact = (id: string) =>
+  const toggleContact = (contact: BillingContactOption) =>
     setFields((prev) => ({
       ...prev,
-      billingContactIds: prev.billingContactIds.includes(id)
-        ? prev.billingContactIds.filter((x) => x !== id)
-        : [...prev.billingContactIds, id],
+      billingContacts: prev.billingContacts.some(({ id }) => id === contact.id)
+        ? prev.billingContacts.filter(({ id }) => id !== contact.id)
+        : [...prev.billingContacts, contact],
     }));
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -108,11 +112,18 @@ export function ProjectsTab({
         status: fields.status,
         notes: trim(fields.notes),
         ...(hourlyRateCents !== editingProject?.hourlyRateCents ? { hourlyRateCents } : {}),
-        billingContactIds: fields.billingContactIds,
+        billingContactIds: fields.billingContacts.map(({ id }) => id),
       };
       if (editingProject) {
-        const { companyId: _cid, ...updatePayload } = payload;
-        await updateProject(editingProject.id, updatePayload);
+        const { companyId: _cid, billingContactIds, ...updatePayload } = payload;
+        const originalIds = editingProject.billingContacts.map(({ id }) => id);
+        const contactsChanged =
+          originalIds.length !== billingContactIds.length ||
+          originalIds.some((id) => !billingContactIds.includes(id));
+        await updateProject(editingProject.id, {
+          ...updatePayload,
+          ...(contactsChanged ? { billingContactIds } : {}),
+        });
       } else {
         await createProject(payload);
       }
@@ -288,31 +299,12 @@ export function ProjectsTab({
               className="block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
             />
           </div>
-          {billingContacts.length > 0 && (
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium text-fg">
-                Contacts de facturation
-              </legend>
-              <div className="space-y-2">
-                {billingContacts.map((c) => (
-                  <div key={c.id} className="flex items-center gap-2">
-                    <input
-                      id={`proj-bc-${c.id}`}
-                      type="checkbox"
-                      checked={fields.billingContactIds.includes(c.id)}
-                      onChange={() => toggleContact(c.id)}
-                      disabled={submitting}
-                      className="h-4 w-4 rounded border-border accent-brand disabled:opacity-50"
-                    />
-                    <label htmlFor={`proj-bc-${c.id}`} className="select-none text-sm text-fg">
-                      {c.name}
-                      {c.title ? <span className="ml-1 text-muted">— {c.title}</span> : null}
-                    </label>
-                  </div>
-                ))}
-              </div>
-            </fieldset>
-          )}
+          <ProjectBillingContacts
+            companyId={companyId}
+            selected={fields.billingContacts}
+            onToggle={toggleContact}
+            disabled={submitting}
+          />
           <div className="flex justify-end gap-2 pt-1">
             <Button
               type="button"

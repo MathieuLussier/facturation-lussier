@@ -55,7 +55,7 @@ export class ProjectsController {
       status: dto.status,
       notes: dto.notes,
       hourlyRateCents: dto.hourlyRateCents,
-      billingContactIds: dto.billingContactIds,
+      billingContactIds: dto.billingContactIds ?? undefined,
     });
   }
 

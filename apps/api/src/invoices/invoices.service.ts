@@ -23,7 +23,8 @@ import type { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
-import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -210,10 +211,10 @@ export class InvoicesService {
     };
   }
 
-  async findById(id: string): Promise<Invoice> {
+  async findById(id: string, { includeStatusHistory = false } = {}): Promise<Invoice> {
     const row = await this.prisma.client.invoice.findUnique({
       where: { id },
-      include: INCLUDE_FULL,
+      include: includeStatusHistory ? INCLUDE_DETAIL : INCLUDE_FULL,
     });
     if (!row) {
       throw new NotFoundException('Facture introuvable');
@@ -268,12 +269,21 @@ export class InvoicesService {
       include: INCLUDE_FULL,
     });
 
-    return toInvoice(row);
+    return toInvoice({ ...row, statusHistory: [] });
   }
 
   private async lockForMutation(tx: Prisma.TransactionClient, id: string) {
-    const [current] = await tx.$queryRaw<Array<{ status: InvoiceStatus; totalCents: number }>>`
-      SELECT "status", "totalCents" FROM "invoices" WHERE "id" = ${id} FOR UPDATE
+    const [current] = await tx.$queryRaw<
+      Array<{
+        status: InvoiceStatus;
+        totalCents: number;
+        clientId: string;
+        projectId: string | null;
+        updatedAt: Date;
+      }>
+    >`
+      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt"
+      FROM "invoices" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!current) throw new NotFoundException('Facture introuvable');
     // La clé étrangère de la réservation sérialise son insertion avec ce verrou.
@@ -286,7 +296,11 @@ export class InvoicesService {
     return current;
   }
 
-  async recordPayment(id: string, payment: RecordInvoicePaymentRequest): Promise<Invoice> {
+  async recordPayment(
+    id: string,
+    payment: RecordInvoicePaymentRequest,
+    actor: InvoiceStatusActor,
+  ): Promise<Invoice> {
     const paidAt = new Date(payment.paidAt);
     if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
 
@@ -300,30 +314,34 @@ export class InvoicesService {
           'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
         );
       }
-      return tx.invoice.update({
+      const paid = await tx.invoice.update({
         where: { id },
         data: {
           status: 'PAYEE',
           paidAt,
           paymentMethod: payment.paymentMethod,
         },
-        include: INCLUDE_FULL,
+        select: { status: true },
       });
+      await recordInvoiceStatusTransition(tx, id, current.status, paid.status, actor);
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
   }
 
-  async cancel(id: string): Promise<Invoice> {
+  async cancel(id: string, actor: InvoiceStatusActor): Promise<Invoice> {
     const row = await this.prisma.client.$transaction(async (tx) => {
       const current = await this.lockForMutation(tx, id);
       if (current.status !== 'ENVOYEE') {
         throw new ConflictException('Seules les factures envoyées peuvent être annulées.');
       }
-      return tx.invoice.update({
+      const cancelled = await tx.invoice.update({
         where: { id },
         data: { status: 'ANNULEE' },
-        include: INCLUDE_FULL,
+        select: { status: true },
       });
+      await recordInvoiceStatusTransition(tx, id, current.status, cancelled.status, actor);
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
   }
@@ -334,58 +352,45 @@ export class InvoicesService {
    * lignes sont remplacées.
    */
   async update(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
-    const current = await this.findById(id);
-    if (current.status === 'PAYEE' || current.status === 'ANNULEE') {
-      throw new ConflictException('Cette facture ne peut plus être modifiée.');
-    }
-    const lines = data.lines;
-    if (lines === undefined && (current.projectId !== null || data.projectId)) {
-      throw new BadRequestException(
-        'L’édition de l’en-tête seul est réservée aux factures sans projet.',
-      );
-    }
-
-    const db = this.prisma.client;
-    let clientId = current.clientId;
-
-    // Un projet fourni détermine l'entreprise ; sinon on prend le client fourni.
-    if (data.projectId) {
-      const project = await db.project.findUnique({ where: { id: data.projectId } });
-      if (!project) {
-        throw new NotFoundException('Projet introuvable');
+    const row = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockForMutation(tx, id);
+      if (current.status === 'PAYEE' || current.status === 'ANNULEE') {
+        throw new ConflictException('Cette facture ne peut plus être modifiée.');
       }
-      clientId = project.companyId;
-    } else if (data.clientId) {
-      clientId = data.clientId;
-    }
-
-    const client = await db.client.findUnique({ where: { id: clientId } });
-    if (!client) {
-      throw new NotFoundException('Client introuvable');
-    }
-
-    if (data.billingContactId) {
-      const contact = await db.contact.findUnique({ where: { id: data.billingContactId } });
-      if (!contact || contact.companyId !== clientId) {
-        throw new BadRequestException("Le contact de facturation n'appartient pas à l'entreprise");
+      if (current.updatedAt.toISOString() !== data.expectedUpdatedAt) {
+        throw new ConflictException('La facture a été modifiée depuis l’ouverture du formulaire.');
       }
-    }
+      const lines = data.lines;
+      if (lines === undefined && (current.projectId !== null || data.projectId)) {
+        throw new BadRequestException(
+          'L’édition de l’en-tête seul est réservée aux factures sans projet.',
+        );
+      }
 
-    const issueDate = data.issueDate ? new Date(data.issueDate) : undefined;
-    const dueDate = data.dueDate ? new Date(data.dueDate) : null;
-    if (lines === undefined) {
-      const row = await db.$transaction(async (tx) => {
-        const locked = await this.lockForMutation(tx, id);
-        if (locked.status !== current.status) {
-          throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
+      let clientId = data.clientId || current.clientId;
+      // Un projet fourni détermine l'entreprise.
+      if (data.projectId) {
+        const project = await tx.project.findUnique({ where: { id: data.projectId } });
+        if (!project) throw new NotFoundException('Projet introuvable');
+        clientId = project.companyId;
+      }
+      if (!(await tx.client.findUnique({ where: { id: clientId } }))) {
+        throw new NotFoundException('Client introuvable');
+      }
+      if (data.billingContactId) {
+        const contact = await tx.contact.findUnique({ where: { id: data.billingContactId } });
+        if (!contact || contact.companyId !== clientId) {
+          throw new BadRequestException("Le contact de facturation n'appartient pas à l'entreprise");
         }
-        const { count } = await tx.invoice.updateMany({
-          where: {
-            id,
-            clientId: current.clientId,
-            projectId: null,
-            status: { in: ['BROUILLON', 'ENVOYEE'] },
-          },
+      }
+
+      const issueDate = data.issueDate ? new Date(data.issueDate) : undefined;
+      const dueDate = data.dueDate ? new Date(data.dueDate) : null;
+      // Deux sauvegardes sérialisées dans la même milliseconde ont des versions distinctes.
+      const updatedAt = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
+      if (lines === undefined) {
+        return tx.invoice.update({
+          where: { id },
           data: {
             clientId,
             billingContactId:
@@ -395,24 +400,14 @@ export class InvoicesService {
             issueDate,
             dueDate: data.dueDate === undefined ? undefined : dueDate,
             notes: data.notes,
+            updatedAt,
           },
+          include: INCLUDE_DETAIL,
         });
-        if (count === 0) {
-          throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
-        }
-        return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_FULL });
-      });
-      return toInvoice(row);
-    }
-
-    const pricedLines = lines.map(priceInvoiceLine);
-    const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
-
-    const row = await db.$transaction(async (tx) => {
-      const locked = await this.lockForMutation(tx, id);
-      if (locked.status !== current.status) {
-        throw new ConflictException('La facture a changé. Rechargez-la et réessayez.');
       }
+
+      const pricedLines = lines.map(priceInvoiceLine);
+      const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
         where: { id },
@@ -423,13 +418,14 @@ export class InvoicesService {
           issueDate,
           dueDate,
           notes: data.notes ?? null,
+          updatedAt,
           subtotalCents: totals.subtotalCents,
           gstCents: totals.gstCents,
           qstCents: totals.qstCents,
           totalCents: totals.totalCents,
           lines: { create: pricedLines },
         },
-        include: INCLUDE_FULL,
+        include: INCLUDE_DETAIL,
       });
     });
 
@@ -441,7 +437,7 @@ export class InvoicesService {
     const row = await this.prisma.client.invoice.update({
       where: { id },
       data: { archivedAt: new Date() },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
     return toInvoice(row);
   }
@@ -451,7 +447,7 @@ export class InvoicesService {
     const row = await this.prisma.client.invoice.update({
       where: { id },
       data: { archivedAt: null },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
     return toInvoice(row);
   }

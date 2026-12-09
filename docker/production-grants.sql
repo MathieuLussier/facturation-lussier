@@ -8,6 +8,7 @@ GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation
 GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_prod_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_prod_app;
 GRANT SELECT, INSERT, UPDATE ON invoice_email_traces TO facturation_prod_app;
+GRANT SELECT, INSERT ON public.invoice_status_history TO facturation_prod_app;
 GRANT SELECT, INSERT, DELETE ON invoice_email_reservations TO facturation_prod_app;
 GRANT UPDATE (
   reference, "sequenceYear", "sequenceNo",

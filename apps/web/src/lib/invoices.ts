@@ -54,8 +54,78 @@ export function listInvoices(params: ListInvoicesParams = {}): Promise<Paginated
   return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`);
 }
 
-export function getInvoice(id: string): Promise<Invoice> {
-  return apiFetch<Invoice>(`/invoices/${id}`);
+const invoiceStatuses: readonly InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
+  const { client, clientId, billingContact, billingContactId } = invoice;
+  if (
+    typeof clientId !== 'string' ||
+    client?.id !== clientId ||
+    typeof client.companyName !== 'string' ||
+    !isNullableString(client.email)
+  ) {
+    return false;
+  }
+  if (billingContactId === null) return billingContact == null;
+  return (
+    typeof billingContactId === 'string' &&
+    billingContact?.id === billingContactId &&
+    typeof billingContact.name === 'string' &&
+    isNullableString(billingContact.email)
+  );
+}
+
+/** Vérifie la version, le statut et les données de détail nécessaires au composeur. */
+function readInvoiceDetail(response: unknown, id: string): Invoice {
+  const invoice = response as Partial<Invoice> | null | undefined;
+  if (
+    !invoice ||
+    invoice.id !== id ||
+    typeof invoice.updatedAt !== 'string' ||
+    !Number.isFinite(Date.parse(invoice.updatedAt)) ||
+    !invoice.status ||
+    !invoiceStatuses.includes(invoice.status) ||
+    typeof invoice.editable !== 'boolean' ||
+    typeof invoice.issueDate !== 'string' ||
+    !isNullableString(invoice.dueDate) ||
+    !isNullableString(invoice.reference) ||
+    !isNullableString(invoice.notes) ||
+    ![
+      invoice.number,
+      invoice.subtotalCents,
+      invoice.gstCents,
+      invoice.qstCents,
+      invoice.totalCents,
+    ].every(Number.isFinite) ||
+    !Array.isArray(invoice.lines) ||
+    invoice.lines.some(
+      (line) => typeof line?.id !== 'string' || typeof line.description !== 'string',
+    ) ||
+    !Array.isArray(invoice.attachments) ||
+    invoice.attachments.some(
+      (attachment) =>
+        typeof attachment?.id !== 'string' ||
+        attachment.invoiceId !== id ||
+        typeof attachment.fileName !== 'string',
+    ) ||
+    !hasInvoiceRecipientData(invoice)
+  ) {
+    throw new Error('Réponse de facture incomplète ou inattendue.');
+  }
+  return invoice as Invoice;
+}
+
+export async function getInvoice(
+  id: string,
+  options: Pick<RequestInit, 'signal' | 'cache'> & { requireComplete?: boolean } = {},
+): Promise<Invoice> {
+  const { requireComplete, ...requestOptions } = options;
+  const invoice = await apiFetch<Invoice>(`/invoices/${id}`, requestOptions);
+  return requireComplete ? readInvoiceDetail(invoice, id) : invoice;
 }
 
 export function createInvoice(data: CreateInvoiceRequest): Promise<Invoice> {
@@ -63,8 +133,16 @@ export function createInvoice(data: CreateInvoiceRequest): Promise<Invoice> {
 }
 
 /** Édite le contenu d'une facture (BROUILLON ou ENVOYEE). */
-export function updateInvoice(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
-  return apiFetch<Invoice>(`/invoices/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+export async function updateInvoice(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
+  const response = await apiFetch<unknown>(`/invoices/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+  const saved = readInvoiceDetail(response, id);
+  if (Date.parse(saved.updatedAt) <= Date.parse(data.expectedUpdatedAt)) {
+    throw new Error('La réponse ne confirme pas une nouvelle version de la facture.');
+  }
+  return saved;
 }
 
 export function recordInvoicePayment(
@@ -180,13 +258,17 @@ export function deleteInvoiceAttachment(invoiceId: string, attId: string): Promi
   });
 }
 
+export function fetchInvoiceAttachmentBlob(invoiceId: string, attId: string): Promise<Blob> {
+  return apiFetchBlob(`/invoices/${invoiceId}/attachments/${attId}/download`);
+}
+
 /** Télécharge une pièce jointe (fetch authentifié → blob → téléchargement). */
 export async function downloadInvoiceAttachment(
   invoiceId: string,
   attId: string,
   fileName: string,
 ): Promise<void> {
-  const blob = await apiFetchBlob(`/invoices/${invoiceId}/attachments/${attId}/download`);
+  const blob = await fetchInvoiceAttachmentBlob(invoiceId, attId);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

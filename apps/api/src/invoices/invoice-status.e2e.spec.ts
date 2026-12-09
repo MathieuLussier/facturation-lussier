@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { InvoiceStatus } from '@facturation/core';
+import type { Invoice, InvoiceStatus } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { InvoicePdfService } from './invoice-pdf.service';
+import { InvoicesService } from './invoices.service';
 
 describe('Actions de facture (PostgreSQL)', () => {
   let app: INestApplication;
@@ -16,11 +18,14 @@ describe('Actions de facture (PostgreSQL)', () => {
   let clientId: string;
   const sendInvoiceEmail = jest.fn();
   const paidAt = new Date('2026-02-03T14:00:00Z');
+  const actorName = 'Membre fictif';
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MailService)
       .useValue({ resolveRecipient: (to: string) => to, sendInvoiceEmail })
+      .overrideProvider(InvoicePdfService)
+      .useValue({ generate: async () => Buffer.from('PDF fictif') })
       .compile();
     app = module.createNestApplication();
     app.useGlobalPipes(
@@ -33,7 +38,7 @@ describe('Actions de facture (PostgreSQL)', () => {
     const password = 'FactureTest123!';
     const user = await module
       .get(AuthService)
-      .createUser({ email, name: 'Membre fictif', password, role: 'MEMBER' });
+      .createUser({ email, name: actorName, password, role: 'MEMBER' });
     userId = user.id;
     const login = await request(app.getHttpServer())
       .post('/auth/login')
@@ -56,11 +61,12 @@ describe('Actions de facture (PostgreSQL)', () => {
     }
   });
 
-  function createInvoice(status: InvoiceStatus) {
+  function createInvoice(status: InvoiceStatus, archived = status === 'PAYEE') {
     return db.invoice.create({
       data: {
         clientId,
         status,
+        archivedAt: archived ? new Date() : null,
         reference: status === 'BROUILLON' ? null : `FAC-2026-${randomUUID()}`,
         paidAt: status === 'PAYEE' ? paidAt : null,
         paymentMethod: status === 'PAYEE' ? 'CHEQUE' : null,
@@ -78,6 +84,17 @@ describe('Actions de facture (PostgreSQL)', () => {
       .set('Authorization', authorization);
   }
 
+  function detail(id: string) {
+    return request(app.getHttpServer())
+      .get(`/invoices/${id}`)
+      .set('Authorization', authorization);
+  }
+
+  async function history(id: string) {
+    const { body } = await detail(id).expect(200);
+    return (body as Invoice).statusHistory;
+  }
+
   const payment = { paidAt: '2026-02-03', paymentMethod: 'CHEQUE', amountCents: 11498 };
 
   it('refuse l’ancienne route de statut et le statut dans la modification ordinaire', async () => {
@@ -86,7 +103,7 @@ describe('Actions de facture (PostgreSQL)', () => {
     await request(app.getHttpServer())
       .patch(`/invoices/${draft.id}`)
       .set('Authorization', authorization)
-      .send({ status: 'ENVOYEE' })
+      .send({ status: 'ENVOYEE', expectedUpdatedAt: draft.updatedAt.toISOString() })
       .expect(400);
     expect(await db.invoice.findUniqueOrThrow({ where: { id: draft.id } })).toEqual(draft);
   });
@@ -102,7 +119,8 @@ describe('Actions de facture (PostgreSQL)', () => {
   );
 
   it('exige une date, un mode et le total courant pour enregistrer le paiement', async () => {
-    const sent = await createInvoice('ENVOYEE');
+    // La suite CSV compare les pages des factures payées actives pendant cette suite.
+    const sent = await createInvoice('ENVOYEE', true);
     await action(sent.id, 'payment')
       .send({ ...payment, paidAt: '2026-02-30' })
       .expect(400);
@@ -116,7 +134,9 @@ describe('Actions de facture (PostgreSQL)', () => {
       .send({ ...payment, amountCents: 11000 })
       .expect(409);
     expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
+    expect(await history(sent.id)).toEqual([]);
 
+    const beforePayment = Date.now();
     const response = await action(sent.id, 'payment').send(payment).expect(200);
     expect(response.body).toMatchObject({
       status: 'PAYEE',
@@ -135,6 +155,28 @@ describe('Actions de facture (PostgreSQL)', () => {
       paymentMethod: 'CHEQUE',
       updatedAt: expect.any(Date),
     });
+    const entries = (await history(sent.id))!;
+    expect(entries).toEqual([
+      {
+        id: expect.any(String),
+        previousStatus: 'ENVOYEE',
+        newStatus: 'PAYEE',
+        actorId: userId,
+        actorName,
+        transitionedAt: expect.any(String),
+        note: null,
+      },
+    ]);
+    expect(response.body.statusHistory).toEqual(entries);
+    expect(Date.parse(entries[0]!.transitionedAt)).toBeGreaterThanOrEqual(beforePayment);
+    expect(Date.parse(entries[0]!.transitionedAt)).toBeLessThanOrEqual(Date.now());
+    const csv = await request(app.getHttpServer())
+      .get('/invoices/export.csv')
+      .query({ archivedOnly: true, status: 'PAYEE' })
+      .set('Authorization', authorization)
+      .expect(200);
+    expect(csv.text.split('\r\n').find((line) => line.startsWith(`"${sent.reference}";`)))
+      .toMatch(/;"2026-02-03";"CHEQUE"$/);
   });
 
   it('annule une facture envoyée en préservant sa référence, ses dates et ses montants', async () => {
@@ -147,10 +189,21 @@ describe('Actions de facture (PostgreSQL)', () => {
       status: 'ANNULEE',
       updatedAt: expect.any(Date),
     });
+    await action(sent.id, 'cancel').expect(409);
+    const entries = await history(sent.id);
+    expect(response.body.statusHistory).toEqual(entries);
+    expect(entries).toEqual([
+      expect.objectContaining({
+        previousStatus: 'ENVOYEE',
+        newStatus: 'ANNULEE',
+        actorId: userId,
+        actorName,
+      }),
+    ]);
   });
 
   it('sérialise un paiement et une annulation concurrents', async () => {
-    const sent = await createInvoice('ENVOYEE');
+    const sent = await createInvoice('ENVOYEE', true);
     const results = await Promise.all([
       action(sent.id, 'payment').send(payment),
       action(sent.id, 'cancel'),
@@ -161,6 +214,67 @@ describe('Actions de facture (PostgreSQL)', () => {
       paymentMethod: results[0].status === 200 ? 'CHEQUE' : null,
       reference: sent.reference,
     });
+    expect(await history(sent.id)).toEqual([
+      expect.objectContaining({
+        previousStatus: 'ENVOYEE',
+        newStatus: results[0].status === 200 ? 'PAYEE' : 'ANNULEE',
+        actorId: userId,
+      }),
+    ]);
+  });
+
+  it.each(['paiement', 'annulation'])(
+    'annule le changement et son historique si la transaction du parcours %s échoue',
+    async (flow) => {
+      const sent = await createInvoice('ENVOYEE');
+      const interrupted = db.$extends({
+        query: {
+          invoiceStatusHistory: {
+            async create({ args, query }) {
+              await query(args);
+              throw new Error('Validation de l’historique indisponible');
+            },
+          },
+        },
+      });
+      const invoices = new InvoicesService({ client: interrupted } as PrismaService);
+      const actor = { id: userId, name: actorName };
+      const transition =
+        flow === 'paiement'
+          ? invoices.recordPayment(sent.id, { ...payment, paymentMethod: 'CHEQUE' }, actor)
+          : invoices.cancel(sent.id, actor);
+      await expect(transition).rejects.toThrow('Validation de l’historique indisponible');
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
+      expect(await history(sent.id)).toEqual([]);
+    },
+  );
+
+  it('expose la chronologie depuis la fiche authentifiée et ignore les mises à jour sans transition', async () => {
+    const draft = await createInvoice('BROUILLON');
+    await request(app.getHttpServer()).get(`/invoices/${draft.id}`).expect(401);
+    await detail('absente').expect(404);
+    expect(await history(draft.id)).toEqual([]);
+    sendInvoiceEmail.mockResolvedValueOnce(['destinataire@example.test']);
+    try {
+      await request(app.getHttpServer())
+        .post(`/invoices/${draft.id}/send`)
+        .set('Authorization', authorization)
+        .send({ to: 'destinataire@example.test', subject: 'Facture fictive' })
+        .expect(201);
+      expect(sendInvoiceEmail).toHaveBeenCalledTimes(1);
+    } finally {
+      sendInvoiceEmail.mockClear();
+    }
+    await action(draft.id, 'archive').expect(200);
+    await action(draft.id, 'payment').send(payment).expect(200);
+    const entries = (await history(draft.id))!;
+    expect(entries).toEqual([
+      expect.objectContaining({ previousStatus: 'BROUILLON', newStatus: 'ENVOYEE', actorId: userId }),
+      expect.objectContaining({ previousStatus: 'ENVOYEE', newStatus: 'PAYEE', actorId: userId }),
+    ]);
+    expect(Date.parse(entries[1]!.transitionedAt)).toBeGreaterThanOrEqual(
+      Date.parse(entries[0]!.transitionedAt),
+    );
   });
 
   it('supprime le brouillon et refuse de supprimer une facture envoyée', async () => {

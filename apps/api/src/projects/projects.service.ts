@@ -142,13 +142,20 @@ export class ProjectsService {
   }
 
   async update(id: string, data: UpdateProjectRequest): Promise<Project> {
-    const existing = await this.prisma.client.project.findUnique({ where: { id } });
+    const existing = await this.prisma.client.project.findUnique({
+      where: { id },
+      include: { billingContacts: { select: { id: true } } },
+    });
     if (!existing) {
       throw new NotFoundException('Projet introuvable');
     }
 
     if (data.billingContactIds !== undefined) {
-      await this.validateBillingContacts(data.billingContactIds, existing.companyId);
+      await this.validateBillingContacts(
+        data.billingContactIds,
+        existing.companyId,
+        new Set(existing.billingContacts.map((contact) => contact.id)),
+      );
     }
 
     const row = await this.prisma.client.project.update({
@@ -185,12 +192,13 @@ export class ProjectsService {
   }
 
   /**
-   * Valide que chaque contact existe, appartient à companyId,
-   * et a isBillingContact = true.
+   * Vérifie le client de chaque contact. Un lien existant peut être conservé
+   * si le contact a depuis été archivé ou a perdu son statut de facturation.
    */
   private async validateBillingContacts(
     contactIds: string[],
     companyId: string,
+    previouslyLinked = new Set<string>(),
   ): Promise<void> {
     if (contactIds.length === 0) return;
 
@@ -210,7 +218,7 @@ export class ProjectsService {
           `Le contact ${cid} n'appartient pas à cette entreprise`,
         );
       }
-      if (!contact.isBillingContact) {
+      if (!previouslyLinked.has(cid) && (!contact.isBillingContact || contact.archivedAt)) {
         throw new BadRequestException(
           `Le contact ${cid} n'est pas un contact de facturation`,
         );

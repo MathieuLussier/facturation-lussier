@@ -17,6 +17,9 @@ import { InvoiceLineInput } from './create-invoice.dto';
  * Leur omission sert à modifier l'en-tête d'une facture déjà sans projet.
  */
 export class UpdateInvoiceDto {
+  @IsISO8601({ strict: true })
+  expectedUpdatedAt!: string;
+
   @IsOptional()
   @IsString()
   @MinLength(1)

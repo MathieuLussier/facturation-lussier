@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import {
@@ -16,7 +16,7 @@ import {
   type Product,
   type Project,
 } from '@facturation/core';
-import { invoiceLoadError, invoiceSaveError } from '../lib/invoice-errors';
+import { invoiceLoadError, invoiceSaveError, invoiceSaveRequiresReread } from '../lib/invoice-errors';
 import { listClients } from '../lib/clients';
 import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
@@ -126,9 +126,24 @@ export function InvoiceFormPage() {
   return <InvoiceForm key={id ?? 'new'} id={id} />;
 }
 
-function InvoiceForm({ id }: { id?: string }) {
+type InvoiceFormProps =
+  | { id?: string; embedded?: never }
+  | {
+      id?: never;
+      embedded: {
+        invoice: Invoice;
+        onSaved: (invoice: Invoice) => void;
+        onCancel: () => void;
+        onRereadRequired: () => void;
+      };
+    };
+
+export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const navigate = useNavigate();
+  const initialInvoice = embedded?.invoice;
+  const id = initialInvoice?.id ?? routeId;
   const isEdit = Boolean(id);
+  const editHeading = useRef<HTMLHeadingElement>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [clients, setClients] = useState<Client[] | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -176,11 +191,16 @@ function InvoiceForm({ id }: { id?: string }) {
   // Mode édition : précharge la facture existante dans le formulaire.
   useEffect(() => {
     if (!isEdit || !id) return;
+    if (initialInvoice) editHeading.current?.focus();
     let active = true;
     void (async () => {
       try {
-        const inv = await getInvoice(id);
+        const inv = initialInvoice ?? (await getInvoice(id, { cache: 'no-store' }));
         if (!active) return;
+        if (!inv.editable) {
+          setError('Cette facture ne peut plus être modifiée. Revenez à la liste des factures.');
+          return;
+        }
         setInvoice(inv);
         setProjectId(inv.projectId ?? '');
         setClientId(inv.clientId);
@@ -199,7 +219,7 @@ function InvoiceForm({ id }: { id?: string }) {
     return () => {
       active = false;
     };
-  }, [isEdit, id]);
+  }, [isEdit, id, initialInvoice]);
 
   // La facture peut référencer un client hors de la première page ou un chantier archivé.
   const savedClient = invoice?.client;
@@ -229,9 +249,10 @@ function InvoiceForm({ id }: { id?: string }) {
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
 
-  // Sans projet : charge les contacts de l'entreprise choisie pour proposer ses contacts de facturation.
+  // En création, les contacts du client restent disponibles après le choix du chantier.
+  const loadCompanyContacts = Boolean(clientId && (!isEdit || !projectId));
   useEffect(() => {
-    if (projectId || !clientId) {
+    if (!loadCompanyContacts) {
       setCompanyContacts([]);
       return;
     }
@@ -247,11 +268,43 @@ function InvoiceForm({ id }: { id?: string }) {
     return () => {
       active = false;
     };
-  }, [clientId, projectId]);
+  }, [clientId, loadCompanyContacts]);
 
-  const billingContactOptions: Contact[] = selectedProject
-    ? selectedProject.billingContacts.filter((c) => !c.archivedAt)
-    : companyContacts.filter((c) => c.isBillingContact && !c.archivedAt);
+  const getLinkedBillingContacts = (project?: Project) =>
+    project?.billingContacts.filter((c) => c.companyId === clientId && !c.archivedAt) ?? [];
+  const linkedBillingContacts = getLinkedBillingContacts(selectedProject);
+  const selectedClientBillingContacts = companyContacts.filter(
+    (c) => c.companyId === clientId && c.isBillingContact && !c.archivedAt,
+  );
+  const canKeepBillingContact = (projectContacts: Contact[]) =>
+    projectContacts.some(({ id }) => id === billingContactId) ||
+    selectedClientBillingContacts.some(({ id }) => id === billingContactId);
+  const selectedBillingContactId =
+    isEdit || canKeepBillingContact(linkedBillingContacts) ? billingContactId : '';
+  const isNewInvoiceWithProject = !isEdit && Boolean(selectedProject);
+  const availableBillingContacts =
+    isEdit && selectedProject
+      ? linkedBillingContacts
+      : selectedClientBillingContacts.filter(
+          (contact) => !linkedBillingContacts.some(({ id }) => id === contact.id),
+        );
+  // Conserve le contact enregistré quand l’édition porte sur le même client et chantier.
+  const savedContact = invoice?.billingContact;
+  const billingContactOptions =
+    invoice?.projectId === projectId &&
+    invoice.clientId === clientId &&
+    savedContact?.companyId === clientId &&
+    savedContact.id === invoice.billingContactId &&
+    !availableBillingContacts.some(({ id }) => id === savedContact.id)
+      ? [...availableBillingContacts, savedContact]
+      : availableBillingContacts;
+  const contactOptions = (contacts: Contact[]) =>
+    contacts.map((contact) => (
+      <option key={contact.id} value={contact.id}>
+        {contact.name}
+        {contact.title ? ` (${contact.title})` : ''}
+      </option>
+    ));
 
   const workPeriods = displayedLines.map((line) => readWorkPeriod(line.workPeriod));
   const amounts = displayedLines.map((line, i) => {
@@ -269,11 +322,14 @@ function InvoiceForm({ id }: { id?: string }) {
       : undefined);
 
   const onProjectChange = (id: string): void => {
-    const nextRate = projectOptions.find((project) => project.id === id)?.hourlyRateCents ?? null;
+    const nextProject = projectOptions.find((project) => project.id === id);
+    const nextRate = nextProject?.hourlyRateCents ?? null;
     const value = nextRate === null ? null : centsToInput(nextRate);
     setLines((prev) => prev.map((line) => applyProjectHourlyPrice(line, value)));
     setProjectId(id);
-    setBillingContactId('');
+    if (isEdit || !canKeepBillingContact(getLinkedBillingContacts(nextProject))) {
+      setBillingContactId('');
+    }
   };
 
   const setLine = (i: number, changes: Partial<LineDraft>) =>
@@ -343,9 +399,14 @@ function InvoiceForm({ id }: { id?: string }) {
     setHourlyRateProject(null);
   };
 
+  const finishSave = (saved: Invoice): void => {
+    if (embedded) embedded.onSaved(saved);
+    else navigate(`/invoices/${saved.id}`);
+  };
+
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
-    if (!canSubmit || !selectedClient) return;
+    if (!canSubmit || !selectedClient || (isEdit && !invoice)) return;
     setError('');
     setShowWorkPeriodErrors(true);
     const invoiceLines: CreateInvoiceRequest['lines'] = [];
@@ -378,6 +439,7 @@ function InvoiceForm({ id }: { id?: string }) {
       if (headerOnlyInvoice) {
         const original = headerOnlyInvoice;
         const inv = await updateInvoice(original.id, {
+          expectedUpdatedAt: original.updatedAt,
           clientId: clientId === original.clientId ? undefined : clientId,
           billingContactId:
             billingContactId === (original.billingContactId ?? '')
@@ -395,21 +457,24 @@ function InvoiceForm({ id }: { id?: string }) {
                 ? new Date(dueDate).toISOString()
                 : null,
         });
-        navigate(`/invoices/${inv.id}`);
+        finishSave(inv);
         return;
       }
       const payload: CreateInvoiceRequest = {
         clientId: selectedClient.id,
         projectId: selectedProject?.id,
-        billingContactId: billingContactId || undefined,
+        billingContactId: selectedBillingContactId || undefined,
         notes: notes.trim() || undefined,
         issueDate: issueDate ? new Date(issueDate).toISOString() : undefined,
         dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
         lines: invoiceLines,
       };
-      const inv = isEdit && id ? await updateInvoice(id, payload) : await createInvoice(payload);
-      navigate(`/invoices/${inv.id}`);
+      const inv = invoice
+        ? await updateInvoice(invoice.id, { ...payload, expectedUpdatedAt: invoice.updatedAt })
+        : await createInvoice(payload);
+      finishSave(inv);
     } catch (err) {
+      if (embedded && invoiceSaveRequiresReread(err)) embedded.onRereadRequired();
       setError(invoiceSaveError(err, isEdit));
     } finally {
       setSubmitting(false);
@@ -418,17 +483,28 @@ function InvoiceForm({ id }: { id?: string }) {
 
   return (
     <div className="space-y-6" inert={hourlyRateProject !== null}>
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-bold tracking-tight">
-          {isEdit ? 'Modifier la facture' : 'Nouvelle facture'}
-        </h1>
-        <Link
-          to="/invoices"
-          className="text-sm text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-        >
-          ← Factures
-        </Link>
-      </div>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
+          <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
+            Facture en cours de modification · {embedded.invoice.reference ?? 'Brouillon'}
+          </h1>
+          <Button type="button" variant="secondary" disabled={submitting} onClick={embedded.onCancel}>
+            Annuler les modifications
+          </Button>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-4">
+          <h1 className="text-2xl font-bold tracking-tight">
+            {isEdit ? 'Modifier la facture' : 'Nouvelle facture'}
+          </h1>
+          <Link
+            to="/invoices"
+            className="text-sm text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            ← Factures
+          </Link>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
@@ -449,6 +525,7 @@ function InvoiceForm({ id }: { id?: string }) {
                 value={clientId}
                 onChange={(e) => {
                   setClientId(e.target.value);
+                  setBillingContactId('');
                   onProjectChange('');
                 }}
                 disabled={submitting || !invoiceReady || !clients}
@@ -489,18 +566,28 @@ function InvoiceForm({ id }: { id?: string }) {
               </label>
               <select
                 id="inv-contact"
-                value={billingContactId}
+                value={selectedBillingContactId}
                 onChange={(e) => setBillingContactId(e.target.value)}
-                disabled={submitting || !invoiceReady || billingContactOptions.length === 0}
+                disabled={
+                  submitting ||
+                  !invoiceReady ||
+                  (billingContactOptions.length === 0 && linkedBillingContacts.length === 0)
+                }
                 className={SELECT_CLASS}
               >
                 <option value="">— Aucun —</option>
-                {billingContactOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                    {c.title ? ` (${c.title})` : ''}
-                  </option>
-                ))}
+                {isNewInvoiceWithProject && linkedBillingContacts.length > 0 && (
+                  <optgroup label="Contacts du chantier">
+                    {contactOptions(linkedBillingContacts)}
+                  </optgroup>
+                )}
+                {isNewInvoiceWithProject && billingContactOptions.length > 0 ? (
+                  <optgroup label="Contacts du client">
+                    {contactOptions(billingContactOptions)}
+                  </optgroup>
+                ) : (
+                  contactOptions(billingContactOptions)
+                )}
               </select>
             </div>
 

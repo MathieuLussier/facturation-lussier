@@ -110,6 +110,7 @@ test('modifie seulement l’en-tête d’une facture existante sans chantier', a
   const response = await savedResponse;
   expect(response.status()).toBe(200);
   expect(response.request().postDataJSON()).toEqual({
+    expectedUpdatedAt: before.updatedAt,
     notes: 'Note fictive mise à jour',
     billingContactId: contact.id,
   });
