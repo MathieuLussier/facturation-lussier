@@ -22,7 +22,7 @@ import type { Response } from 'express';
 import { decodeOriginalName, discardUpload } from '../uploads/upload-storage';
 import { MAX_ATTACHMENT_BYTES, validateAttachmentUpload } from '../uploads/upload-validation';
 import { CreatePurchaseDto, ListPurchasesQuery, UpdatePurchaseDto } from './dto/purchase.dto';
-import { receiptPath, receiptUploadStorage } from './purchase-receipt-storage';
+import { receiptDownloadPath, receiptUploadStorage } from './purchase-receipt-storage';
 import { PurchasesService } from './purchases.service';
 
 @ApiTags('Purchases')
@@ -85,7 +85,7 @@ export class PurchasesController {
     @Res() response: Response,
   ): Promise<void> {
     const { fileName, mimeType } = await this.purchases.getReceipt(id, receiptId);
-    response.download(receiptPath(receiptId), fileName, {
+    response.download(await receiptDownloadPath(receiptId), fileName, {
       headers: {
         'Content-Type': mimeType,
         'Cache-Control': 'private, no-store',

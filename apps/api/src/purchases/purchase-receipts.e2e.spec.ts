@@ -12,6 +12,7 @@ import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { PurchaseReceiptCleanup } from './purchase-receipt-cleanup';
 import { receiptPath } from './purchase-receipt-storage';
 import { PurchasesService } from './purchases.service';
 
@@ -39,6 +40,7 @@ const newName = 'nouveau-recu.png';
 describe('Persistance des reçus de dépense', () => {
   let app: INestApplication;
   let prisma: PrismaService;
+  let receiptPrisma: PrismaService;
   let accountId: string | undefined;
   let directory: string | undefined;
   let authorization: string;
@@ -80,19 +82,12 @@ describe('Persistance des reçus de dépense', () => {
   const matches = (where: PurchaseWhere) =>
     where.id === purchaseId &&
     (where.receiptId === undefined || where.receiptId === receipt.receiptId);
-  const updateMany = jest.fn(({ where, data }: { where: PurchaseWhere; data: ReceiptFields }) => {
-    if (!matches(where)) return Promise.resolve({ count: 0 });
-    receipt = data;
-    return Promise.resolve({ count: 1 });
-  });
-
   beforeAll(async () => {
     // Le client simulé reste local au registre. L'authentification utilise PostgreSQL.
-    const receiptPrisma = {
+    receiptPrisma = {
       client: {
         $transaction: transaction,
         purchase: {
-          updateMany,
           findUnique: ({ where }: { where: PurchaseWhere }) =>
             Promise.resolve(matches(where) ? { id: purchaseId, ...receipt } : null),
         },
@@ -100,7 +95,10 @@ describe('Persistance des reçus de dépense', () => {
     } as unknown as PrismaService;
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(PurchasesService)
-      .useValue(new PurchasesService(receiptPrisma))
+      .useValue(new PurchasesService(receiptPrisma, new PurchaseReceiptCleanup(receiptPrisma)))
+      // Les scénarios relancent la reprise eux-mêmes, sans dépendre de la minuterie.
+      .overrideProvider(PurchaseReceiptCleanup)
+      .useValue({})
       .compile();
     app = module.createNestApplication();
     await app.init();
@@ -174,7 +172,20 @@ describe('Persistance des reçus de dépense', () => {
       .get(`${endpoint}/${receiptId}`)
       .set('Authorization', authorization);
 
-  const files = async () => (await readdir(receiptPath('.'))).sort();
+  const files = async () =>
+    (await readdir(receiptPath('.'))).filter((name) => name !== '.cleanup').sort();
+
+  async function restartCleanup() {
+    const worker = new PurchaseReceiptCleanup(receiptPrisma);
+    worker.onApplicationBootstrap();
+    try {
+      await worker.retryPending();
+      expect(await readdir(receiptPath('.cleanup'))).toEqual([]);
+      await worker.retryPending();
+    } finally {
+      await worker.onModuleDestroy();
+    }
+  }
 
   it.each([
     { outcome: 'validée', commit: true },
@@ -239,18 +250,54 @@ describe('Persistance des reçus de dépense', () => {
     },
   );
 
-  it('conserve les deux fichiers si la réconciliation ne peut pas reprendre le verrou', async () => {
+  it.each([
+    { outcome: 'validée', commit: true },
+    { outcome: 'rejetée', commit: false },
+  ])('reprend une réconciliation indisponible après une écriture $outcome', async ({ commit }) => {
+    const unrelatedId = 'f78e8599-2bb1-46dc-8bda-4cff4082077a';
+    await writeFile(receiptPath(unrelatedId), newFile);
     transaction
       .mockImplementationOnce(async (run, options) => {
+        const previous = receipt;
         await runTransaction(run, options);
+        if (!commit) receipt = previous;
         throw new Error('Réponse de persistance perdue (simulation)');
       })
       .mockRejectedValueOnce(new Error('Verrou indisponible (simulation)'));
 
     await upload(previousId).expect(500);
-    if (!receipt.receiptId) throw new Error('Aucun reçu validé dans la simulation');
-    expect(await files()).toEqual(['.incoming', previousId, receipt.receiptId].sort());
-    expect((await download(receipt.receiptId).expect(200)).body).toEqual(newFile);
+    const retainedId = receipt.receiptId!;
+    expect(await files()).toEqual(expect.arrayContaining([previousId, unrelatedId]));
+    expect(await files()).toHaveLength(4);
+    expect(await readdir(receiptPath('.cleanup'))).toHaveLength(1);
+    expect((await download(retainedId).expect(200)).body).toEqual(commit ? newFile : previousFile);
+
+    await restartCleanup();
+    expect(await files()).toEqual(['.incoming', retainedId, unrelatedId].sort());
+    expect((await download(retainedId).expect(200)).body).toEqual(commit ? newFile : previousFile);
+  });
+
+  it('reprend un retrait validé après la perte de réponse et une réconciliation indisponible', async () => {
+    const unrelatedId = 'f78e8599-2bb1-46dc-8bda-4cff4082077a';
+    await writeFile(receiptPath(unrelatedId), newFile);
+    transaction
+      .mockImplementationOnce(async (run, options) => {
+        await runTransaction(run, options);
+        throw new Error('Réponse du retrait perdue (simulation)');
+      })
+      .mockRejectedValueOnce(new Error('Verrou indisponible (simulation)'));
+
+    await request(app.getHttpServer())
+      .delete(`${endpoint}/${previousId}`)
+      .set('Authorization', authorization)
+      .expect(500);
+    await download(previousId).expect(404);
+    expect(await files()).toEqual(['.incoming', previousId, unrelatedId]);
+    expect(await readdir(receiptPath('.cleanup'))).toHaveLength(1);
+
+    await restartCleanup();
+    expect(await files()).toEqual(['.incoming', unrelatedId]);
+    await download(previousId).expect(404);
   });
 
   it('nettoie le fichier proposé après un refus confirmé et conserve le reçu courant', async () => {
