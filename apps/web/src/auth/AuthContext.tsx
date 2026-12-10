@@ -113,6 +113,11 @@ function isLogoutMarker(marker: string | null | undefined): marker is LogoutMark
   return marker === 'unconfirmed' || marker === 'confirmed';
 }
 
+function resumeGenerationFor(session: BrowserSession | null | undefined): string | null {
+  if (session === undefined || session?.logout) return null;
+  return session?.generation ?? 'legacy-active';
+}
+
 // Tant que la page vit, son marqueur exige une reconnexion. Seul un départ
 // authentifié laisse une autorisation à usage unique au document suivant.
 function consumeStartupPermission(): boolean {
@@ -126,8 +131,10 @@ function consumeStartupPermission(): boolean {
   }
   const navigation = performance.getEntriesByType('navigation')[0] as
     PerformanceNavigationTiming | undefined;
-  return (tabMarker === null && navigation?.type === 'navigate') ||
-    (session?.logout === null && tabMarker === `resume:${session.generation}`);
+  const freshTab = tabMarker === null &&
+    (navigation?.type === 'navigate' || (!navigation && session === null));
+  const generation = resumeGenerationFor(session);
+  return freshTab || (generation !== null && tabMarker === `resume:${generation}`);
 }
 
 // La file locale ne sert qu'aux actions explicites de connexion et de
@@ -250,8 +257,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     };
     const prepareReload = (event: PageTransitionEvent) => {
       const generation = reloadGeneration.current;
-      const current = readBrowserSession();
-      if (!event.persisted && generation && current?.generation === generation && !current.logout) {
+      const current = resumeGenerationFor(readBrowserSession());
+      if (!event.persisted && generation && current === generation) {
         writeTabSession(`resume:${generation}`);
       }
     };
@@ -270,7 +277,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         const userData = await me();
         if (!isCurrent()) return;
-        reloadGeneration.current = sharedSession.current?.generation ?? null;
+        reloadGeneration.current = resumeGenerationFor(sharedSession.current);
         setUser(userData);
         setStatus('authenticated');
       } catch {
