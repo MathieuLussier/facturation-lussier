@@ -6,6 +6,7 @@ test.use({ channel: 'chromium' });
 const LOGOUT_URL = '**/api/auth/logout';
 const WARNING = 'La révocation de la session côté serveur reste à confirmer.';
 const HISTORY_MARKER = 'facturation.auth.logoutUnconfirmed';
+const SHARED_MARKER = 'facturation.auth.logout';
 
 test('exige une connexion explicite après une déconnexion dont le marqueur local échoue', async ({
   page,
@@ -36,6 +37,13 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
   });
 
   await login(page);
+  const otherTab = await context.newPage();
+  await otherTab.route('**/login', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><title>Onglet de fixture</title>',
+  }));
+  await otherTab.goto('/login');
+
   for (const failTab of [false, true]) {
     await test.step(failTab ? 'les deux écritures échouent' : 'le marqueur de secours reste disponible', async () => {
       const refreshCookie = async () =>
@@ -56,7 +64,22 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
       // Les écritures redeviennent possibles dès le rechargement.
       await page.reload();
       await expect(page.getByRole('status')).toContainText(WARNING);
+
+      // Un autre onglet publie une génération fictive et Chromium transmet
+      // la notification de stockage sans aucune nouvelle authentification.
+      const externalSession = `connexion-externe-fictive-${failTab}:active`;
+      await page.evaluate((key) => {
+        window.addEventListener('storage', (event) => {
+          if (event.key === key) document.documentElement.dataset.externalSession = event.newValue ?? '';
+        });
+      }, SHARED_MARKER);
+      await otherTab.evaluate(({ key, marker }) => localStorage.setItem(key, marker), {
+        key: SHARED_MARKER, marker: externalSession,
+      });
+      await expect(page.locator('html')).toHaveAttribute('data-external-session', externalSession);
+      await expect(page.getByRole('status')).toContainText(WARNING);
       if (!failTab) await page.goto('/clients');
+      else await page.reload();
       await expect(page).toHaveURL(/\/login$/);
       await expect(page.getByRole('status')).toContainText(WARNING);
       await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
