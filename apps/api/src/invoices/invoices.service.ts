@@ -179,7 +179,7 @@ export class InvoicesService {
       db.invoice.aggregate({
         _sum: { totalCents: true },
         _count: { _all: true },
-        where: this.overdueWhere(now),
+        where: { ...this.overdueWhere(now), archivedAt: null },
       }),
       db.invoice.aggregate({
         _sum: { totalCents: true },

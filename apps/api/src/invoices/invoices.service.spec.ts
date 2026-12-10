@@ -158,10 +158,13 @@ describe('InvoicesService', () => {
       const service = new InvoicesService(prisma);
       await service.list({ overdue: true });
       await service.stats();
-      const where = { status: 'ENVOYEE', totalCents: { gt: 0 }, dueDate: { lt: new Date(civilDay!) } };
-      expect(invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { ...where, archivedAt: null },
-      }));
+      const where = {
+        status: 'ENVOYEE',
+        totalCents: { gt: 0 },
+        dueDate: { lt: new Date(civilDay!) },
+        archivedAt: null,
+      };
+      expect(invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
       expect(invoice.aggregate).toHaveBeenCalledWith(expect.objectContaining({ where }));
     } finally {
       jest.useRealTimers();

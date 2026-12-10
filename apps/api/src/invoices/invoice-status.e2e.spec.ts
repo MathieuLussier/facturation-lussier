@@ -101,6 +101,46 @@ describe('Actions de facture (PostgreSQL)', () => {
     },
   );
 
+  it('exclut les factures en retard archivées du compteur et du montant du tableau de bord', async () => {
+    const dueDate = new Date('2000-01-01');
+    const active = await createInvoice('ENVOYEE');
+    const archived = await createInvoice('ENVOYEE');
+    await db.invoice.updateMany({
+      where: { id: { in: [active.id, archived.id] } },
+      data: { dueDate },
+    });
+    await db.invoice.update({
+      where: { id: archived.id },
+      data: { totalCents: 23000 },
+    });
+    await action(archived.id, 'archive').expect(200);
+
+    const list = async (archivedOnly: boolean) => {
+      const response = await request(app.getHttpServer())
+        .get('/invoices')
+        .query({ overdue: true, archivedOnly, pageSize: 500 })
+        .set('Authorization', authorization)
+        .expect(200);
+      return response.body as { items: { id: string; totalCents: number }[]; total: number };
+    };
+    const activeList = await list(false);
+    const archivedList = await list(true);
+    expect(activeList.items.map(({ id }) => id)).toContain(active.id);
+    expect(activeList.items.map(({ id }) => id)).not.toContain(archived.id);
+    expect(archivedList.items).toContainEqual(expect.objectContaining({
+      id: archived.id, totalCents: 23000, dueDate: dueDate.toISOString(),
+    }));
+
+    const stats = await request(app.getHttpServer())
+      .get('/invoices/stats')
+      .set('Authorization', authorization)
+      .expect(200);
+    expect(stats.body).toMatchObject({
+      overdueCount: activeList.total,
+      overdueCents: activeList.items.reduce((sum, invoice) => sum + invoice.totalCents, 0),
+    });
+  });
+
   it('exige une date, un mode et le total courant pour enregistrer le paiement', async () => {
     const sent = await createInvoice('ENVOYEE');
     await action(sent.id, 'payment')
