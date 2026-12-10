@@ -6,7 +6,6 @@ import {
 } from '@nestjs/common';
 import { Prisma, type Purchase as DbPurchase } from '@prisma/client';
 import type { Paginated, Purchase, PurchaseInput, PurchaseReceipt } from '@facturation/core';
-import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import type { ListPurchasesQuery } from './dto/purchase.dto';
 import {
@@ -91,11 +90,10 @@ export class PurchasesService {
     file: { fileName: string; mimeType: string; tempPath: string },
   ): Promise<PurchaseReceipt> {
     const db = this.prisma.client;
-    const receiptId = randomUUID();
     let operation: string | undefined;
 
     try {
-      await db.$transaction(async (tx) => {
+      return await db.$transaction(async (tx) => {
         const current = await lockReceipt(tx, id);
         if (!current) throw new NotFoundException('Achat introuvable');
         if (current.receiptId !== previousId) {
@@ -104,24 +102,30 @@ export class PurchasesService {
           );
         }
 
-        await prepareReceiptDirectory(receiptId);
-        operation = await this.cleanup.record({
-          purchaseId: id,
-          previousId,
-          proposedId: receiptId,
-        });
-        await publishReceipt(receiptId, file.tempPath);
-        await tx.purchase.update({
-          where: { id },
-          data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
-          select: { id: true },
-        });
+        const pending = await this.cleanup.begin('write');
+        operation = pending.name;
+        const receiptId = pending.id;
+        try {
+          await prepareReceiptDirectory(receiptId);
+          await this.cleanup.record(pending.path, {
+            purchaseId: id,
+            previousId,
+            proposedId: receiptId,
+          });
+          await publishReceipt(receiptId, file.tempPath);
+          await tx.purchase.update({
+            where: { id },
+            data: { receiptId, receiptFileName: file.fileName, receiptMimeType: file.mimeType },
+            select: { id: true },
+          });
+          return { id: receiptId, fileName: file.fileName };
+        } finally {
+          await pending.lock.close();
+        }
       }, receiptTransactionOptions);
     } finally {
       if (operation) await this.cleanup.reconcile(operation);
     }
-
-    return { id: receiptId, fileName: file.fileName };
   }
 
   async getReceipt(id: string, receiptId: string): Promise<{ fileName: string; mimeType: string }> {
@@ -142,16 +146,22 @@ export class PurchasesService {
         if ((await lockReceipt(tx, id))?.receiptId !== receiptId) {
           throw new NotFoundException('Ce reçu n’est plus associé à cette dépense.');
         }
-        operation = await this.cleanup.record({
-          purchaseId: id,
-          previousId: receiptId,
-          proposedId: null,
-        });
-        await tx.purchase.update({
-          where: { id },
-          data: { receiptId: null, receiptFileName: null, receiptMimeType: null },
-          select: { id: true },
-        });
+        const pending = await this.cleanup.begin('remove');
+        operation = pending.name;
+        try {
+          await this.cleanup.record(pending.path, {
+            purchaseId: id,
+            previousId: receiptId,
+            proposedId: null,
+          });
+          await tx.purchase.update({
+            where: { id },
+            data: { receiptId: null, receiptFileName: null, receiptMimeType: null },
+            select: { id: true },
+          });
+        } finally {
+          await pending.lock.close();
+        }
       }, receiptTransactionOptions);
     } finally {
       if (operation) await this.cleanup.reconcile(operation);

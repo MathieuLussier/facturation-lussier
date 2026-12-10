@@ -6,11 +6,10 @@ import {
 } from '@nestjs/common';
 import { Prisma, type Purchase } from '@prisma/client';
 import { isUUID } from 'class-validator';
-import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PrismaService } from '../prisma/prisma.service';
-import { discardUpload } from '../uploads/upload-storage';
+import { createLockedReceiptDirectory, tryLockReceiptDirectory } from './purchase-receipt-lock';
 import { removeAbandonedReceiptUploads } from './purchase-receipt-staging';
 import {
   ignoreMissing,
@@ -35,6 +34,15 @@ interface CleanupIntent {
   purchaseId: string;
   previousId: string | null;
   proposedId: string | null;
+}
+
+type OperationKind = 'write' | 'remove';
+
+function readOperationName(name: string) {
+  const separator = name.indexOf('-');
+  const kind = name.slice(0, separator);
+  const id = name.slice(separator + 1);
+  if ((kind === 'write' || kind === 'remove') && isUUID(id, '4')) return { kind, id };
 }
 
 function parseIntent(contents: string): CleanupIntent {
@@ -69,28 +77,35 @@ export class PurchaseReceiptCleanup implements OnApplicationBootstrap, OnModuleD
     await this.pending;
   }
 
-  async record(intent: CleanupIntent): Promise<string> {
-    const directory = receiptPath('.cleanup');
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    // Rend durables le journal et le répertoire du fichier proposé avant l'écriture SQL.
-    await syncReceiptStorage();
-    const id = randomUUID();
-    const name = `${id}.json`;
-    const staging = join(directory, `${id}.tmp`);
+  async begin(kind: OperationKind) {
+    const root = receiptPath('.cleanup');
+    const directory = await createLockedReceiptDirectory(root, `${kind}-`);
+    try {
+      // Le nom de l'opération désigne le reçu proposé avant la création de
+      // son répertoire définitif ou l'écriture du journal.
+      await syncReceiptStorage();
+      await syncReceiptPath(root);
+      return directory;
+    } catch (error) {
+      await directory.lock.close();
+      throw error;
+    }
+  }
+
+  async record(directory: string, intent: CleanupIntent): Promise<void> {
+    const staging = join(directory, 'intent.tmp');
     const handle = await open(staging, 'wx', 0o600);
     try {
-      try {
-        await handle.writeFile(JSON.stringify(intent));
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await rename(staging, join(directory, name));
-      await syncReceiptPath(directory);
-      return name;
+      await handle.writeFile(JSON.stringify(intent));
+      await handle.sync();
     } finally {
-      await discardUpload(staging);
+      await handle.close();
     }
+    // Le répertoire définitif doit survivre à l'arrêt avant que PostgreSQL
+    // puisse recevoir sa référence.
+    await syncReceiptStorage();
+    await rename(staging, join(directory, 'intent.json'));
+    await syncReceiptPath(directory);
   }
 
   async retryPending(): Promise<void> {
@@ -107,11 +122,11 @@ export class PurchaseReceiptCleanup implements OnApplicationBootstrap, OnModuleD
       this.logger.warn('Lecture des téléversements indisponible. La reprise sera retentée.');
     }
     try {
-      const entries = await ignoreMissing(readdir(receiptPath('.cleanup')));
-      for (const name of entries ?? []) {
-        if (name.endsWith('.json') && isUUID(name.slice(0, -5), '4')) {
-          await this.reconcile(name);
-        }
+      const entries = await ignoreMissing(
+        readdir(receiptPath('.cleanup'), { withFileTypes: true }),
+      );
+      for (const entry of entries ?? []) {
+        if (entry.isDirectory()) await this.reconcile(entry.name);
       }
     } catch {
       this.logger.warn('Lecture du journal des reçus indisponible. La reprise sera retentée.');
@@ -119,26 +134,65 @@ export class PurchaseReceiptCleanup implements OnApplicationBootstrap, OnModuleD
   }
 
   async reconcile(name: string): Promise<void> {
-    const directory = receiptPath('.cleanup');
-    const path = join(directory, name);
+    const operation = readOperationName(name);
+    if (!operation) return;
+    const root = receiptPath('.cleanup');
     try {
-      const contents = await ignoreMissing(readFile(path, 'utf8'));
-      if (contents === undefined) return;
-      const { purchaseId, previousId, proposedId } = parseIntent(contents);
-      await this.prisma.client.$transaction(async (tx) => {
-        // La même ligne était verrouillée avant de publier l'intention. La version
-        // lue ici est celle disponible après la fin de l'écriture initiale.
-        const current = await lockReceipt(tx, purchaseId);
-        if (!current) throw new Error('Dépense indisponible pour la réconciliation.');
-        for (const candidate of [previousId, proposedId]) {
-          if (candidate && candidate !== current.receiptId) await removeReceiptFile(candidate);
+      // Le verrou disque couvre les écritures qui peuvent continuer après
+      // l'expiration de la transaction PostgreSQL.
+      const directory = await tryLockReceiptDirectory(join(root, name));
+      if (!directory) return;
+      try {
+        const journal = join(directory.path, 'intent.json');
+        const contents = await ignoreMissing(readFile(journal, 'utf8'));
+        if (contents !== undefined) {
+          const intent = parseIntent(contents);
+          if (intent.proposedId !== (operation.kind === 'write' ? operation.id : null)) {
+            throw new Error('Le journal ne correspond pas à l’opération de reçu.');
+          }
+          await this.reconcileRecordedIntent(intent);
+        } else if (operation.kind === 'write') {
+          await this.removeUnjournaledDirectory(operation.id);
         }
-        await syncReceiptPath(receiptPath('.'));
-      }, receiptTransactionOptions);
-      await ignoreMissing(unlink(path));
-      await syncReceiptPath(directory);
+        await ignoreMissing(unlink(join(directory.path, 'intent.tmp')));
+        await ignoreMissing(unlink(journal));
+        await rmdir(directory.path);
+        await syncReceiptPath(root);
+      } finally {
+        await directory.lock.close();
+      }
     } catch {
       this.logger.warn('Réconciliation du reçu non confirmée. La reprise sera retentée.');
     }
+  }
+
+  private async reconcileRecordedIntent({ purchaseId, previousId, proposedId }: CleanupIntent) {
+    await this.prisma.client.$transaction(async (tx) => {
+      // Le verrou SQL attend la fin de l'écriture initiale, même si le
+      // client en a perdu la réponse après la libération du verrou disque.
+      const current = await lockReceipt(tx, purchaseId);
+      if (!current) throw new Error('Dépense indisponible pour la réconciliation.');
+      for (const candidate of [previousId, proposedId]) {
+        if (candidate && candidate !== current.receiptId) await removeReceiptFile(candidate);
+      }
+      await syncReceiptPath(receiptPath('.'));
+    }, receiptTransactionOptions);
+  }
+
+  private async removeUnjournaledDirectory(id: string) {
+    const path = receiptPath(id);
+    // Avant la publication du journal, le producteur n'a pu créer qu'un
+    // répertoire vide. Un journal déjà traité peut aussi avoir laissé sa case vide.
+    if (
+      (await ignoreMissing(lstat(path)))?.isDirectory() &&
+      (await ignoreMissing(readdir(path)))?.length === 0
+    ) {
+      const referenced = await this.prisma.client.purchase.findFirst({
+        where: { receiptId: id },
+        select: { id: true },
+      });
+      if (!referenced) await ignoreMissing(rmdir(path));
+    }
+    await syncReceiptPath(receiptPath('.'));
   }
 }

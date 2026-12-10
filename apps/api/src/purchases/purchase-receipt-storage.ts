@@ -29,8 +29,8 @@ export async function prepareReceiptDirectory(receiptId: string): Promise<void> 
 export async function publishReceipt(receiptId: string, tempPath: string): Promise<void> {
   const directory = receiptPath(receiptId);
   const file = join(directory, 'file');
-  // Le répertoire est créé avant le journal. Une reprise qui le retire empêche
-  // une publication tardive si la transaction d'origine a déjà expiré.
+  // Le producteur détient le verrou disque de l'opération jusqu'à la fin
+  // du déplacement et de sa synchronisation.
   await rename(tempPath, file);
   await syncReceiptPath(file);
   await syncReceiptPath(directory);
