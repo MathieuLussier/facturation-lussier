@@ -147,4 +147,28 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
     expect((await verified.body()).equals(file.buffer)).toBe(true);
     await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
   }
+
+  await edit();
+  await line(2).getByRole('button', { name: 'Dissocier le scan' }).click();
+  await save();
+  await page.reload();
+  await expect(row('B')).toContainText('B · 2026-12-07 · Bon 0142');
+  await expect(row('B')).toContainText('Pièce manquante');
+  await expect(row('A').getByRole('button', { name: fileA.name })).toBeVisible();
+  await edit();
+  await expect(line(2).getByLabel('Camion ou plaque')).toHaveValue('B');
+  await expect(line(2).getByLabel('Date des travaux')).toHaveValue('2026-12-07');
+  await expect(line(2).getByLabel('Numéro du bon')).toHaveValue('0142');
+  await expect(select(2)).toHaveValue('');
+  await expect(select(2).getByRole('option', { name: fileB.name })).toHaveJSProperty(
+    'disabled',
+    false,
+  );
+
+  await line(2).getByRole('button', { name: 'Supprimer le bon de cette ligne' }).click();
+  await save();
+  const removed = await load();
+  expect(removed.lines[1].id).toBe(saved.lines[1].id);
+  expect(removed.lines[1].workTicket).toBeUndefined();
+  expect(removed.attachments).toEqual(saved.attachments);
 });

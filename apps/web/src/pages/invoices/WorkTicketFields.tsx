@@ -24,6 +24,7 @@ export function WorkTicketFields({ index, ticket, attachments, usedIds, onChange
       </div>
     );
   }
+  const setAttachment = (id: string | undefined) => onChange({ ...ticket, attachmentId: id });
   return (
     <fieldset className="col-span-12 grid gap-3 rounded-lg border border-border p-3 sm:grid-cols-2">
       <legend className="px-1 text-sm font-medium">Bon de travail</legend>
@@ -53,7 +54,7 @@ export function WorkTicketFields({ index, ticket, attachments, usedIds, onChange
         <select
           value={ticket.attachmentId ?? ''}
           className="rounded-lg border border-border bg-surface px-3 py-2"
-          onChange={(e) => onChange({ ...ticket, attachmentId: e.target.value || undefined })}
+          onChange={(e) => setAttachment(e.target.value || undefined)}
         >
           <option value="">Aucune pièce associée</option>
           {ticket.attachmentId && !attachments.some((item) => item.id === ticket.attachmentId) && (
@@ -72,9 +73,19 @@ export function WorkTicketFields({ index, ticket, attachments, usedIds, onChange
           ))}
         </select>
       </label>
-      <div>
+      <div className="flex flex-wrap gap-2 sm:col-span-2">
+        {ticket.attachmentId && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setAttachment(undefined)}
+          >
+            Dissocier le scan
+          </Button>
+        )}
         <Button type="button" variant="secondary" size="sm" onClick={() => onChange(null)}>
-          Retirer le rattachement
+          Supprimer le bon de cette ligne
         </Button>
       </div>
     </fieldset>
