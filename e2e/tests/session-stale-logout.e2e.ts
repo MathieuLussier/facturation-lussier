@@ -5,87 +5,92 @@ const LOGOUT_URL = '**/api/auth/logout';
 const WARNING = 'La révocation de la session côté serveur reste à confirmer.';
 const isClients = (url: URL) => url.pathname === '/api/clients/directory';
 
-for (const confirmed of [true, false]) {
-  test(`la déconnexion de l’ancien onglet préserve la nouvelle session (${confirmed ? 'révocation confirmée' : 'hors ligne'})`, async ({
-    page,
-    context,
-  }) => {
-    await page.addInitScript(() => {
-      let delayed = false;
-      window.addEventListener('auth-test-delay', () => { delayed = true; });
-      window.addEventListener('storage', (event) => {
-        if (delayed && event.key === 'facturation.auth.logout') event.stopImmediatePropagation();
-      }, true);
-      document.addEventListener('visibilitychange', (event) => {
-        if (delayed) event.stopImmediatePropagation();
-      }, true);
+test('la déconnexion d’un ancien onglet préserve la nouvelle session', async ({ page, context }) => {
+  await context.addInitScript(() => {
+    let delayed = false;
+    window.addEventListener('auth-test-delay', () => { delayed = true; });
+    window.addEventListener('storage', (event) => {
+      if (delayed && event.key === 'facturation.auth.logout') event.stopImmediatePropagation();
+    }, true);
+    document.addEventListener('visibilitychange', (event) => {
+      if (delayed) event.stopImmediatePropagation();
+    }, true);
+  });
+
+  await login(page);
+  const offline = await context.newPage();
+  await offline.goto('/');
+  await expect(offline.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+  for (const olderTab of [page, offline]) {
+    await olderTab.evaluate(() => window.dispatchEvent(new Event('auth-test-delay')));
+  }
+
+  // Le navigateur émet une requête Clients ordinaire avant la déconnexion.
+  let releaseClients!: () => void;
+  const pendingClients = new Promise<void>((resolve) => { releaseClients = resolve; });
+  try {
+    await page.route(isClients, async (route) => {
+      await pendingClients;
+      await route.continue();
     });
-    await login(page);
-    await page.evaluate(() => window.dispatchEvent(new Event('auth-test-delay')));
+    const request = page.waitForRequest((request) => isClients(new URL(request.url())));
+    await page.getByRole('link', { name: 'Clients', exact: true }).first().click();
+    await request;
 
-    // Une requête ordinaire est mise en attente pour constater le résultat
-    // côté API. Le navigateur reste responsable de ses propres identifiants.
-    let releaseClients!: () => void;
-    const pendingClients = new Promise<void>((resolve) => { releaseClients = resolve; });
-    try {
-      if (confirmed) {
-        await page.route(isClients, async (route) => {
-          await pendingClients;
-          await route.continue();
-        });
-        const request = page.waitForRequest((request) => isClients(new URL(request.url())));
-        await page.getByRole('link', { name: 'Clients', exact: true }).first().click();
-        await request;
-      } else {
-        await page.route(LOGOUT_URL, (route) => route.abort('internetdisconnected'));
-      }
+    const newer = await context.newPage();
+    await login(newer);
+    const readMarkers = () => newer.evaluate(() => ({
+      shared: localStorage.getItem('facturation.auth.logout'),
+      tab: sessionStorage.getItem('facturation.auth.resume'),
+    }));
+    const refreshCookie = async () =>
+      (await context.cookies()).find((cookie) => cookie.name === 'refresh_token');
+    const markers = await readMarkers();
+    expect(markers.shared).toMatch(/:active$/);
+    const cookie = await refreshCookie();
+    expect(cookie).toBeDefined();
 
-      const newer = await context.newPage();
-      await login(newer);
-      const readMarkers = () => newer.evaluate(() => ({
-        shared: localStorage.getItem('facturation.auth.logout'),
-        tab: sessionStorage.getItem('facturation.auth.resume'),
-      }));
-      const refreshCookie = async () =>
-        (await context.cookies()).find((cookie) => cookie.name === 'refresh_token');
-      const markers = await readMarkers();
-      expect(markers.shared).toMatch(/:active$/);
-      const cookie = await refreshCookie();
-      expect(cookie).toBeDefined();
-      await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
-
-      const logoutResponse = confirmed ? page.waitForResponse(LOGOUT_URL) : null;
-      const logoutFailure = confirmed ? null : page.waitForEvent('requestfailed', (request) =>
+    await test.step('échec réseau dans le premier ancien onglet', async () => {
+      await expect(offline.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+      await offline.route(LOGOUT_URL, (route) => route.abort('internetdisconnected'));
+      const failure = offline.waitForEvent('requestfailed', (request) =>
         new URL(request.url()).pathname === '/api/auth/logout',
       );
-      await page.getByRole('button', { name: 'Déconnexion' }).click();
-      await expect(page).toHaveURL(/\/login$/);
-      await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
-
-      if (logoutResponse) {
-        const result = await logoutResponse;
-        expect(result.status()).toBe(204);
-        expect(await result.request().headerValue('cookie')).toBeNull();
-        await expect(page.getByRole('status')).toHaveCount(0);
-        const oldResponse = page.waitForResponse((response) => isClients(new URL(response.url())));
-        releaseClients();
-        expect((await oldResponse).status()).toBe(401);
-      } else {
-        await logoutFailure;
-        await expect(page.getByRole('status')).toContainText(WARNING);
-        await page.reload();
-        await expect(page.getByRole('status')).toContainText(WARNING);
-      }
-
+      await offline.getByRole('button', { name: 'Déconnexion' }).click();
+      await failure;
+      await expect(offline).toHaveURL(/\/login$/);
+      await expect(offline.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+      await expect(offline.getByRole('status')).toContainText(WARNING);
+      await offline.reload();
+      await expect(offline.getByRole('status')).toContainText(WARNING);
       expect(await readMarkers()).toEqual(markers);
       expect(await refreshCookie()).toEqual(cookie);
-      const newResponse = newer.waitForResponse((response) => isClients(new URL(response.url())));
-      await newer.getByRole('link', { name: 'Clients', exact: true }).first().click();
-      expect((await newResponse).status()).toBe(200);
-      await newer.reload();
-      await expect(newer.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
-    } finally {
+    });
+
+    await test.step('révocation confirmée depuis l’autre ancien onglet', async () => {
+      await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+      const logoutResponse = page.waitForResponse(LOGOUT_URL);
+      await page.getByRole('button', { name: 'Déconnexion' }).click();
+      const result = await logoutResponse;
+      expect(result.status()).toBe(204);
+      expect(await result.request().headerValue('cookie')).toBeNull();
+      await expect(page).toHaveURL(/\/login$/);
+      await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('status')).toHaveCount(0);
+
+      const oldResponse = page.waitForResponse((response) => isClients(new URL(response.url())));
       releaseClients();
-    }
-  });
-}
+      expect((await oldResponse).status()).toBe(401);
+      expect(await readMarkers()).toEqual(markers);
+      expect(await refreshCookie()).toEqual(cookie);
+    });
+
+    const newResponse = newer.waitForResponse((response) => isClients(new URL(response.url())));
+    await newer.getByRole('link', { name: 'Clients', exact: true }).first().click();
+    expect((await newResponse).status()).toBe(200);
+    await newer.reload();
+    await expect(newer.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+  } finally {
+    releaseClients();
+  }
+});
