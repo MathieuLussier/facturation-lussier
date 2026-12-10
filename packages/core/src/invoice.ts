@@ -35,7 +35,15 @@ export interface InvoiceWorkPeriod {
   lunchMinutes: number;
 }
 
+export interface InvoiceWorkTicket {
+  truck: string;
+  workDate: string;
+  number?: string;
+  attachmentId?: string;
+}
+
 export interface InvoiceLine {
+  workTicket?: InvoiceWorkTicket;
   id: string;
   description: string;
   /** Quantité (peut être décimale, ex. des heures). */
@@ -152,7 +160,7 @@ export interface UpdateInvoiceRequest {
   issueDate?: string;
   dueDate?: string | null;
   notes?: string | null;
-  lines?: CreateInvoiceLineInput[];
+  lines?: (CreateInvoiceLineInput & { id?: string; workTicket?: InvoiceWorkTicket | null })[];
 }
 
 export interface RecordInvoicePaymentRequest {

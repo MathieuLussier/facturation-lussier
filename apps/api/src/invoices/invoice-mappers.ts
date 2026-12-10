@@ -78,6 +78,14 @@ function toLine(l: DbLine): InvoiceLine {
   return {
     id: l.id,
     description: l.description,
+    ...(l.workTruck && l.workDate && {
+      workTicket: {
+        truck: l.workTruck,
+        workDate: l.workDate.toISOString().slice(0, 10),
+        ...(l.workTicketNumber && { number: l.workTicketNumber }),
+        ...(l.workAttachmentId && { attachmentId: l.workAttachmentId }),
+      },
+    }),
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,

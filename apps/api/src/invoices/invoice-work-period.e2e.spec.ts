@@ -156,6 +156,65 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(await read(created.id)).toEqual(created);
   });
 
+  it('préserve le numéro et la ligne si le scan disparaît ou si la facture est envoyée', async () => {
+    const invoice = (await create([manual, hourly]).expect(201)).body as Invoice;
+    const other = (await create([hourly]).expect(201)).body as Invoice;
+    const document = await db.invoiceAttachment.create({
+      data: {
+        invoiceId: invoice.id,
+        fileName: 'bon-0142.pdf',
+        storedName: randomUUID(),
+        mimeType: 'application/pdf',
+        sizeBytes: 100,
+      },
+    });
+    const ticket = {
+      truck: 'B',
+      workDate: '2026-12-07',
+      number: '0142',
+      attachmentId: document.id,
+    };
+    const id = invoice.lines[1].id;
+    const inputs = [
+      { ...hourly, id, workTicket: ticket },
+      { ...manual, id: invoice.lines[0].id },
+    ];
+    const linked = (await update(invoice, inputs).expect(200)).body as Invoice;
+    expect(linked.lines[0]).toMatchObject({ id, workTicket: ticket });
+    await update(linked, [manual, hourly]).expect(409);
+    await update(linked, [{ ...hourly, id: other.lines[0].id }]).expect(400);
+    // Même une écriture SQL directe est limitée à la facture de la pièce.
+    await expect(
+      db.invoiceLine.update({
+        where: { id: other.lines[0].id },
+        data: { workAttachmentId: document.id },
+      }),
+    ).rejects.toMatchObject({ code: 'P2003' });
+    expect(await read(linked.id)).toEqual(linked);
+
+    await db.invoice.update({ where: { id: linked.id }, data: { status: 'ENVOYEE' } });
+    const sent = await read(linked.id);
+    await update(sent, [{ ...hourly, id, workTicket: null }]).expect(409);
+    await update(sent, [manual]).expect(409);
+    const saved = (
+      await edit(sent, {
+        projectId,
+        notes: 'Note après envoi',
+        lines: [manual, { ...hourly, id }],
+      }).expect(200)
+    ).body as Invoice;
+    expect(saved.lines[1]).toMatchObject({ id, workTicket: ticket });
+
+    await db.invoiceAttachment.delete({ where: { id: document.id } });
+    const detached = await read(saved.id);
+    expect(detached.lines[1].id).toBe(id);
+    expect(detached.lines[1].workTicket).toEqual({
+      truck: 'B',
+      workDate: '2026-12-07',
+      number: '0142',
+    });
+  });
+
   it.each([{ withProject: false }, { withProject: true }])(
     'refuse une version périmée et conserve la facture enregistrée (%j)',
     async ({ withProject }) => {

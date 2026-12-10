@@ -25,6 +25,7 @@ import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
+import { resolveWorkTickets } from './invoice-work-tickets';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -406,7 +407,9 @@ export class InvoicesService {
         });
       }
 
-      const pricedLines = lines.map(priceInvoiceLine);
+      const projectId = data.projectId ?? null;
+      const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
+      const pricedLines = lines.map((line, i) => ({ ...priceInvoiceLine(line, i), ...tickets[i] }));
       const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
