@@ -32,6 +32,7 @@ import { AttachmentPreviewDialog } from '../components/AttachmentPreviewDialog';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
+import { WorkTicketDetail } from './invoices/WorkTicketDetail';
 import { InvoiceAttachments } from './invoices/InvoiceAttachments';
 import { InvoiceStatusBar } from './invoices/InvoiceStatusBar';
 import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
@@ -484,6 +485,7 @@ export function InvoiceDetailPage() {
               key={invoiceToEdit.id}
               embedded={{
                 invoice: invoiceToEdit,
+                attachments: invoice.attachments,
                 onSaved: finishEditing,
                 onCancel: () => closeEditing(invoiceToEdit.id),
                 onRereadRequired: () => markInvoiceStale(invoiceToEdit.id),
@@ -578,7 +580,18 @@ export function InvoiceDetailPage() {
                 <tbody className="divide-y divide-border">
                   {invoice.lines.map((l) => (
                     <tr key={l.id} className="text-fg">
-                      <td className="px-4 py-3">{l.description}</td>
+                      <td className="px-4 py-3">
+                        {l.description}
+                        {l.workTicket ? (
+                          <WorkTicketDetail
+                            ticket={l.workTicket}
+                            attachments={invoice.attachments ?? []}
+                            onPreview={previewAttachment}
+                          />
+                        ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
+                          <p className="mt-1 text-xs text-muted">Pièce manquante</p>
+                        ) : null}
+                      </td>
                       <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
                       <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
                       <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
