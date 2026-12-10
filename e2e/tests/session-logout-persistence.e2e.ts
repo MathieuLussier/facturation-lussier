@@ -1,7 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { ADMIN_EMAIL, login } from './helpers';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, login } from './helpers';
 
 test.use({ channel: 'chromium' });
+
+const LOGOUT_URL = '**/api/auth/logout';
+const WARNING = 'La révocation de la session côté serveur reste à confirmer.';
+const HISTORY_MARKER = 'facturation.auth.logoutUnconfirmed';
 
 test('exige une connexion explicite après une déconnexion dont le marqueur local échoue', async ({
   page,
@@ -25,7 +29,7 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
   });
 
   // Le cookie de la session n'est jamais modifié par le réseau durant la déconnexion.
-  await page.route('**/api/auth/logout', (route) => route.abort('internetdisconnected'));
+  await page.route(LOGOUT_URL, (route) => route.abort('internetdisconnected'));
   let renewals = 0;
   context.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/auth/refresh') renewals += 1;
@@ -39,27 +43,66 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
       const cookie = await refreshCookie();
       expect(cookie).toBeDefined();
       const originalRenewals = renewals;
+      const index = await page.evaluate(() => history.state.idx);
 
       await page.evaluate((detail) =>
         document.dispatchEvent(new CustomEvent('auth-test-storage-failure', { detail })), failTab);
       await page.getByRole('button', { name: 'Déconnexion' }).click();
       await expect(page).toHaveURL(/\/login$/);
-      const warning = 'La révocation de la session côté serveur reste à confirmer.';
-      await expect(page.getByRole('status')).toContainText(warning);
+      await expect(page.getByRole('status')).toContainText(WARNING);
+      expect(await page.evaluate(() => history.state.idx)).toBe(index);
       expect(await refreshCookie()).toEqual(cookie);
 
       // Les écritures redeviennent possibles dès le rechargement.
       await page.reload();
-      if (!failTab) await expect(page.getByRole('status')).toContainText(warning);
-      await page.goto('/clients');
+      await expect(page.getByRole('status')).toContainText(WARNING);
+      if (!failTab) await page.goto('/clients');
       await expect(page).toHaveURL(/\/login$/);
+      await expect(page.getByRole('status')).toContainText(WARNING);
       await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
       expect(renewals).toBe(originalRenewals);
       expect(await refreshCookie()).toEqual(cookie);
 
-      await login(page);
+      await page.locator('#email').fill(ADMIN_EMAIL);
+      await page.locator('#password').fill(ADMIN_PASSWORD);
+      await page.getByRole('button', { name: 'Se connecter' }).click();
       await expect(page.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
       await expect(page.getByRole('status')).toHaveCount(0);
+      expect(await page.evaluate((key) => history.state[key], HISTORY_MARKER)).toBeUndefined();
     });
   }
+
+  await test.step('la réponse de révocation efface le marqueur de secours', async () => {
+    await page.unroute(LOGOUT_URL);
+    let releaseLogout!: () => void;
+    const pendingLogout = new Promise<void>((resolve) => { releaseLogout = resolve; });
+    await page.route(LOGOUT_URL, async (route) => {
+      await pendingLogout;
+      await route.continue();
+    });
+
+    const originalRenewals = renewals;
+    await page.evaluate(() =>
+      document.dispatchEvent(new CustomEvent('auth-test-storage-failure', { detail: true })),
+    );
+    try {
+      await page.getByRole('button', { name: 'Déconnexion' }).click();
+      await expect(page).toHaveURL(/\/login$/);
+      await expect(page.getByRole('status')).toContainText(WARNING);
+      expect(await page.evaluate((key) => history.state[key], HISTORY_MARKER)).toBeDefined();
+
+      const response = page.waitForResponse(LOGOUT_URL);
+      releaseLogout();
+      expect((await response).status()).toBe(204);
+      await expect(page.getByRole('status')).toHaveCount(0);
+      expect(await page.evaluate((key) => history.state[key], HISTORY_MARKER)).toBeUndefined();
+
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+      await expect(page.getByRole('status')).toHaveCount(0);
+      expect(renewals).toBe(originalRenewals);
+    } finally {
+      releaseLogout();
+    }
+  });
 });
