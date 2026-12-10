@@ -93,7 +93,7 @@ function makePrisma() {
     groupBy: jest.fn(),
     aggregate: jest.fn(),
   };
-  const invoiceLine = { deleteMany: jest.fn() };
+  const invoiceLine = { deleteMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) };
   const reserveEmail = jest.fn().mockResolvedValue({ count: 1 });
   const invoiceAttachment = { findMany: jest.fn().mockResolvedValue([]) };
   const client = { findUnique: jest.fn() };

@@ -60,6 +60,7 @@ export type {
   Invoice,
   InvoiceLine,
   InvoiceWorkPeriod,
+  InvoiceWorkTicket,
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,
