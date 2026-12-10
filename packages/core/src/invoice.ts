@@ -37,7 +37,7 @@ export interface InvoiceWorkPeriod {
 
 export interface WorkTicketResult {
   id: string;
-  number: string;
+  number?: string;
   truck: string;
   workDate: string;
   project: string | null;

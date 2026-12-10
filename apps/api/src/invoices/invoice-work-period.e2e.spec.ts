@@ -157,7 +157,18 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
   });
 
   it('recherche les bons renseignés avec la session membre et limite les champs retournés', async () => {
-    const invoice = (await create([hourly, hourly, hourly, manual]).expect(201)).body as Invoice;
+    const invoice = (await create([hourly, hourly, hourly, manual, hourly]).expect(201))
+      .body as Invoice;
+    const scan = await db.invoiceAttachment.create({
+      data: {
+        invoiceId: invoice.id,
+        fileName: 'sans-numero.pdf',
+        storedName: randomUUID(),
+        mimeType: 'application/pdf',
+        sizeBytes: 100,
+      },
+      select: { id: true, fileName: true },
+    });
     const workDate = '2033-01-12';
     const lines = invoice.lines.map(({ id }, i) =>
       i === 3
@@ -165,7 +176,11 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
         : {
             ...hourly,
             id,
-            workTicket: { truck: 'Camion ' + i, workDate, number: i < 2 ? '0142' : '142' },
+            workTicket: {
+              truck: 'Camion ' + i,
+              workDate,
+              ...(i === 4 ? { attachmentId: scan.id } : { number: i < 2 ? '0142' : '142' }),
+            },
           },
     );
     await update(invoice, lines).expect(200);
@@ -190,10 +205,18 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       })),
     );
     const dated = await api().get(search).query({ workDate }).set({ authorization }).expect(200);
-    expect(dated.body.map((row: { number: string }) => row.number)).toEqual([
-      '0142',
-      '0142',
-      '142',
+    expect(dated.body).toEqual([
+      ...results,
+      { ...results[0], id: invoice.lines[2].id, truck: 'Camion 2', number: '142' },
+      {
+        id: invoice.lines[4].id,
+        truck: 'Camion 4',
+        workDate,
+        project: 'Chantier fictif horaire',
+        invoiceId: invoice.id,
+        reference: null,
+        attachment: scan,
+      },
     ]);
   });
 

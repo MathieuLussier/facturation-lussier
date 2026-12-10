@@ -96,6 +96,10 @@ test('retrouve et ouvre les bons par date travaillée et numéro imprimé', asyn
       await dialog.getByRole('button', { name: 'Fermer l’aperçu' }).click();
     }
     await db.invoiceLine.update({
+      where: { id: invoice.lines.find((line) => line.workTruck === 'A')!.id },
+      data: { workTicketNumber: null },
+    });
+    await db.invoiceLine.update({
       where: { id: invoice.lines.find((line) => line.workTruck === 'B')!.id },
       data: { workAttachmentId: null },
     });
@@ -111,6 +115,8 @@ test('retrouve et ouvre les bons par date travaillée et numéro imprimé', asyn
     await date.fill(workDate);
     await search();
     await expect(results).toHaveCount(3);
+    await expect(row('A').getByRole('cell', { name: 'Numéro non renseigné' })).toBeVisible();
+    await expect(row('B').getByRole('cell', { name: '0142' })).toBeVisible();
     await expect(row('B')).toContainText('Scan manquant');
     await expect(row('B').getByRole('button')).toHaveCount(0);
     await row('A').getByRole('button').click();

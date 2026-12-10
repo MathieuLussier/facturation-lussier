@@ -90,7 +90,7 @@ export class InvoicesService {
     }
     const rows = await this.prisma.client.invoiceLine.findMany({
       where: {
-        workTicketNumber: number ?? { not: null },
+        ...(number !== undefined && { workTicketNumber: number }),
         workDate: workDate ? new Date(workDate) : { not: null },
         workTruck: { not: null },
       },
@@ -107,7 +107,7 @@ export class InvoicesService {
     });
     return rows.map((row) => ({
       id: row.id,
-      number: row.workTicketNumber!,
+      ...(row.workTicketNumber !== null && { number: row.workTicketNumber }),
       truck: row.workTruck!,
       workDate: row.workDate!.toISOString().slice(0, 10),
       invoiceId: row.invoiceId,

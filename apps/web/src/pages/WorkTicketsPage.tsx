@@ -95,7 +95,7 @@ export function WorkTicketsPage() {
                 const attachment = row.attachment;
                 return (
                   <tr key={row.id} className="border-t border-border">
-                    <td className="p-2">{row.number}</td>
+                    <td className="p-2">{row.number ?? 'Numéro non renseigné'}</td>
                     <td className="p-2">{row.truck}</td>
                     <td className="p-2">{row.project ?? '—'}</td>
                     <td className="p-2">
