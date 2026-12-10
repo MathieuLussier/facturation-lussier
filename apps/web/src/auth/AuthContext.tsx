@@ -123,6 +123,10 @@ function readHistoryLogout(session: BrowserSession | null | undefined): HistoryL
   return null;
 }
 
+function historyLogoutMarkerFor(session: BrowserSession | null | undefined): HistoryLogoutMarker {
+  return session === undefined ? true : session?.generation ?? '';
+}
+
 function writeHistoryLogout(marker: HistoryLogoutMarker | null): void {
   try {
     const state = window.history.state;
@@ -181,6 +185,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const sharedSession = useRef(readBrowserSession());
   const historyLogout = useRef(readHistoryLogout(sharedSession.current));
+  const logoutAttempt = useRef<symbol | null>(null);
   const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(
     () => sharedSession.current?.logout === 'unconfirmed' || readTabSession() === 'unconfirmed' ||
       historyLogout.current !== null,
@@ -219,16 +224,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     const previous = sharedSession.current;
     sharedSession.current = current;
+    const ownLogoutUnconfirmed = logoutAttempt.current !== null;
     if (previous?.generation !== current?.generation) {
       authGeneration.current += 1;
       refreshBlocked.current = true;
       clearIdentity();
-      setHistoryLogout(null);
-      setLogoutUnconfirmed(current?.logout === 'unconfirmed');
+      setHistoryLogout(ownLogoutUnconfirmed ? historyLogoutMarkerFor(current) : null);
+      setLogoutUnconfirmed(ownLogoutUnconfirmed || current?.logout === 'unconfirmed');
       return false;
     }
     if (previous?.logout !== current?.logout) {
-      setLogoutUnconfirmed(current?.logout === 'unconfirmed');
+      setLogoutUnconfirmed(ownLogoutUnconfirmed || current?.logout === 'unconfirmed');
     }
     return true;
   }, [clearIdentity, setHistoryLogout]);
@@ -363,6 +369,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const markerPersisted = writeBrowserSession(session);
         if (markerPersisted) sharedSession.current = session;
         const tabGuardPersisted = writeTabSession('reconnect');
+        logoutAttempt.current = null;
         setHistoryLogout(null);
         setLogoutUnconfirmed(false);
         setAccessToken(tokens.accessToken);
@@ -384,39 +391,44 @@ export function AuthProvider({ children }: AuthProviderProps) {
   );
 
   const logout = useCallback(async (): Promise<void> => {
-    if (!checkSharedSession()) return;
     const accessToken = getAccessToken();
+    const sameSession = checkSharedSession();
+    const observedSession = sharedSession.current;
     const generation = ++authGeneration.current;
-    const session = newBrowserSession('unconfirmed');
-    const markerPersisted = writeBrowserSession(session);
-    if (markerPersisted) sharedSession.current = session;
-    const tabMarkerPersisted = !markerPersisted && writeTabSession('unconfirmed');
-    if (!markerPersisted && !tabMarkerPersisted) {
-      const previous = sharedSession.current;
-      setHistoryLogout(previous === undefined ? true : previous?.generation ?? '');
+    const attempt = Symbol();
+    logoutAttempt.current = attempt;
+    const tabMarkerPersisted = sameSession && writeTabSession('unconfirmed');
+    if (!tabMarkerPersisted) {
+      setHistoryLogout(historyLogoutMarkerFor(observedSession));
     }
     refreshBlocked.current = true;
     setLogoutUnconfirmed(true);
     clearIdentity();
 
     try {
-      const confirmed = await withSessionCookie(async () => {
-        // Sans Bearer, le cookie seul désigne la session. Une connexion
-        // déjà passée dans un autre onglet peut l'avoir remplacé.
-        if (!accessToken && markerPersisted &&
-            readBrowserSession()?.generation !== session.generation) return false;
-        await apiLogout(accessToken);
-        return true;
+      await withSessionCookie(async () => {
+        const current = readBrowserSession();
+        // Le cookie et le marqueur partagé ne concernent cette déconnexion
+        // que si la génération concorde sous le verrou inter-onglets.
+        const useCookie = Boolean(navigator.locks) && sameSession && generation === authGeneration.current &&
+          current !== undefined && observedSession !== undefined && current?.generation === observedSession?.generation;
+        if (!accessToken && !useCookie) return;
+
+        const session = useCookie ? newBrowserSession('unconfirmed') : null;
+        if (session && writeBrowserSession(session)) sharedSession.current = session;
+        await apiLogout(accessToken, { useCookie });
+        if (logoutAttempt.current !== attempt) return;
+
+        const latest = readBrowserSession();
+        if (session && latest?.generation === session.generation && latest.logout === 'unconfirmed') {
+          const revoked: BrowserSession = { ...session, logout: 'confirmed' };
+          if (writeBrowserSession(revoked)) sharedSession.current = revoked;
+        }
+        if (tabMarkerPersisted && readTabSession() === 'unconfirmed') writeTabSession('confirmed');
+        logoutAttempt.current = null;
+        setHistoryLogout(null);
+        setLogoutUnconfirmed(latest?.generation !== session?.generation && latest?.logout === 'unconfirmed');
       });
-      if (!confirmed || generation !== authGeneration.current || !checkSharedSession()) return;
-      const latest = readBrowserSession();
-      if (latest?.generation === session.generation && latest.logout === 'unconfirmed') {
-        const revoked: BrowserSession = { ...session, logout: 'confirmed' };
-        if (writeBrowserSession(revoked)) sharedSession.current = revoked;
-      }
-      if (tabMarkerPersisted && readTabSession() === 'unconfirmed') writeTabSession('confirmed');
-      setHistoryLogout(null);
-      setLogoutUnconfirmed(false);
     } catch {
       // Le retour de l'API est nécessaire pour confirmer la révocation.
     }

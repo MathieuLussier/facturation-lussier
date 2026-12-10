@@ -98,6 +98,17 @@ describe('logout', () => {
     await expect(logout('acces-fictif')).rejects.toThrow(TypeError);
     expect(fetchLogout).toHaveBeenCalledTimes(1);
   });
+
+  it('cible uniquement l’accès de l’ancien onglet, même si le serveur répond 401', async () => {
+    const fetchLogout = vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
+
+    await expect(logout('acces-ancien-fictif', { useCookie: false })).rejects.toMatchObject({ status: 401 });
+
+    expect(fetchLogout).toHaveBeenCalledExactlyOnceWith('/api/auth/logout', expect.objectContaining({
+      credentials: 'omit',
+      headers: { Authorization: 'Bearer acces-ancien-fictif' },
+    }));
+  });
 });
 
 // ---------------------------------------------------------------------------

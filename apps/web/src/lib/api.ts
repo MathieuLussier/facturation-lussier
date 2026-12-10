@@ -257,21 +257,22 @@ export async function refreshTokens(accessToken: string | null): Promise<AuthTok
 }
 
 /** Révocation serveur sans renouvellement automatique. */
-export async function logout(accessToken: string | null): Promise<void> {
+export async function logout(accessToken: string | null, { useCookie = true } = {}): Promise<void> {
   const options: RequestInit = {
     method: 'POST',
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
-    credentials: 'include',
+    credentials: useCookie ? 'include' : 'omit',
     redirect: 'error',
   };
   if (accessToken) {
     const response = await fetch(buildApiPath('/auth/logout'), options);
     if (response.status === 204) return;
-    if (response.status !== 401) {
+    if (!useCookie || response.status !== 401) {
       throw new ApiError(response.status, httpErrorMessage(response.status));
     }
   }
 
+  if (!useCookie) throw new ApiError(401, httpErrorMessage(401));
   const response = await fetch(buildApiPath('/auth/logout/session'), options);
   if (response.status !== 204) {
     throw new ApiError(response.status, httpErrorMessage(response.status));
