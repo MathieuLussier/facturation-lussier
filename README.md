@@ -17,6 +17,7 @@ multi-utilisateurs. Monorepo npm workspaces + Turbo.
 
 - **Node 24** (voir `.nvmrc`)
 - **Docker** (pour PostgreSQL en local)
+- **`flock` d’util-linux** pour les téléversements de reçus si l’API tourne hors de son conteneur Debian.
 
 ## Démarrage
 

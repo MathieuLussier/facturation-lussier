@@ -24,7 +24,7 @@ export async function writeUpload(filePath: string, contents: Buffer): Promise<v
   }
 }
 
-async function stageUpload(directory: string, req: Request, file: Express.Multer.File) {
+export async function stageUpload(directory: string, req: Request, file: Express.Multer.File) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, randomUUID());
   const handle = await open(path, 'wx', 0o600);

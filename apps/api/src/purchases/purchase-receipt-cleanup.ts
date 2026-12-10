@@ -11,6 +11,7 @@ import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises
 import { join } from 'node:path';
 import { PrismaService } from '../prisma/prisma.service';
 import { discardUpload } from '../uploads/upload-storage';
+import { removeAbandonedReceiptUploads } from './purchase-receipt-staging';
 import {
   ignoreMissing,
   receiptPath,
@@ -100,6 +101,11 @@ export class PurchaseReceiptCleanup implements OnApplicationBootstrap, OnModuleD
   }
 
   private async drain(): Promise<void> {
+    try {
+      await removeAbandonedReceiptUploads();
+    } catch {
+      this.logger.warn('Lecture des téléversements indisponible. La reprise sera retentée.');
+    }
     try {
       const entries = await ignoreMissing(readdir(receiptPath('.cleanup')));
       for (const name of entries ?? []) {

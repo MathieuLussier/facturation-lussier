@@ -19,10 +19,11 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import type { Response } from 'express';
-import { decodeOriginalName, discardUpload } from '../uploads/upload-storage';
+import { decodeOriginalName } from '../uploads/upload-storage';
 import { MAX_ATTACHMENT_BYTES, validateAttachmentUpload } from '../uploads/upload-validation';
 import { CreatePurchaseDto, ListPurchasesQuery, UpdatePurchaseDto } from './dto/purchase.dto';
-import { receiptDownloadPath, receiptUploadStorage } from './purchase-receipt-storage';
+import { finishReceiptUpload, receiptUploadStorage } from './purchase-receipt-staging';
+import { receiptDownloadPath } from './purchase-receipt-storage';
 import { PurchasesService } from './purchases.service';
 
 @ApiTags('Purchases')
@@ -74,7 +75,7 @@ export class PurchasesController {
         tempPath: file.path,
       });
     } finally {
-      await discardUpload(file.path);
+      await finishReceiptUpload(file.path);
     }
   }
 

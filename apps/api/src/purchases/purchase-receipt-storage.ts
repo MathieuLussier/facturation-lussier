@@ -1,12 +1,9 @@
 import { lstat, mkdir, open, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { privateUploadStorage } from '../uploads/upload-storage';
 
 export function receiptPath(receiptId: string): string {
   return join(process.cwd(), 'storage', 'purchase-receipts', receiptId);
 }
-
-export const receiptUploadStorage = privateUploadStorage(() => receiptPath('.incoming'));
 
 export async function ignoreMissing<T>(operation: Promise<T>): Promise<T | undefined> {
   try {
