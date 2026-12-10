@@ -1,5 +1,8 @@
 BEGIN;
 
+-- Stabiliser la source avant la copie et jusqu’à la validation des contraintes.
+LOCK TABLE "refresh_tokens" IN ACCESS EXCLUSIVE MODE;
+
 CREATE TABLE "auth_sessions" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
