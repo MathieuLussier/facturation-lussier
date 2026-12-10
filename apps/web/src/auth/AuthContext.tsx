@@ -31,6 +31,7 @@ export interface AuthContextValue {
   user: AuthUser | null;
   status: AuthStatus;
   logoutUnconfirmed: boolean;
+  automaticRenewalAvailable: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -50,6 +51,7 @@ interface AuthProviderProps {
 }
 
 const SESSION_KEY = 'facturation.auth.logout';
+const SESSION_COOKIE_LOCK = 'facturation.auth.cookie';
 type LogoutMarker = 'unconfirmed' | 'confirmed';
 type BrowserSession = { generation: string; logout: LogoutMarker | null };
 
@@ -87,12 +89,12 @@ function writeBrowserSession(session: BrowserSession): boolean {
   }
 }
 
-// Les onglets partagent le cookie. Sur les navigateurs qui offrent Web Locks,
-// le suivant attend que la réponse ait renouvelé le cookie avant son appel.
+// La file locale ne sert qu'aux actions explicites de connexion et de
+// déconnexion. Le renouvellement exige le verrou partagé entre onglets.
 let sessionCookieQueue: Promise<void> = Promise.resolve();
 
 async function withSessionCookie<T>(run: () => Promise<T>): Promise<T> {
-  if (navigator.locks) return await navigator.locks.request('facturation.auth.cookie', run);
+  if (navigator.locks) return await navigator.locks.request(SESSION_COOKIE_LOCK, run);
   const queued = sessionCookieQueue.then(run);
   sessionCookieQueue = queued.then(() => undefined, () => undefined);
   return queued;
@@ -143,6 +145,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (refreshTimerRef.current) {
       clearTimeout(refreshTimerRef.current);
     }
+    if (!navigator.locks) return;
     refreshTimerRef.current = setTimeout(() => {
       void performRefreshRef.current?.();
     }, refreshDelayMs(expiresInSec));
@@ -150,6 +153,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const performRefresh = useCallback(async (): Promise<string | null> => {
     if (!checkSharedSession() || refreshBlocked.current) {
+      return null;
+    }
+    const locks = navigator.locks;
+    if (!locks) {
+      clearIdentity();
       return null;
     }
     if (inFlightRefreshRef.current) {
@@ -160,7 +168,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const isCurrent = () =>
       generation === authGeneration.current && checkSharedSession() && !refreshBlocked.current;
 
-    const run = withSessionCookie(async () => {
+    const run = Promise.resolve(locks.request(SESSION_COOKIE_LOCK, async () => {
       if (!isCurrent()) return null;
       const tokens = await refreshTokens(getAccessToken());
       if (!isCurrent()) return null;
@@ -171,10 +179,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setAccessToken(tokens.accessToken);
       scheduleRefresh(tokens.expiresInSec);
       return tokens.accessToken;
-    });
+    }));
     inFlightRefreshRef.current = run;
     try {
       return await run;
+    } catch {
+      if (isCurrent()) clearIdentity();
+      return null;
     } finally {
       inFlightRefreshRef.current = null;
     }
@@ -214,7 +225,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     };
 
-    void silentRefresh();
+    if (navigator.locks) {
+      void silentRefresh();
+    } else {
+      clearIdentity();
+    }
 
     return () => {
       mounted = false;
@@ -292,7 +307,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   }, [checkSharedSession, clearIdentity]);
 
-  const value: AuthContextValue = { user, status, logoutUnconfirmed, login, logout };
+  const value: AuthContextValue = {
+    user,
+    status,
+    logoutUnconfirmed,
+    automaticRenewalAvailable: Boolean(navigator.locks),
+    login,
+    logout,
+  };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
