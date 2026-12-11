@@ -156,6 +156,70 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(await read(created.id)).toEqual(created);
   });
 
+  it('recherche les bons renseignés avec la session membre et limite les champs retournés', async () => {
+    const invoice = (await create([hourly, hourly, hourly, manual, hourly]).expect(201))
+      .body as Invoice;
+    const scan = await db.invoiceAttachment.create({
+      data: {
+        invoiceId: invoice.id,
+        fileName: 'sans-numero.pdf',
+        storedName: randomUUID(),
+        mimeType: 'application/pdf',
+        sizeBytes: 100,
+      },
+      select: { id: true, fileName: true },
+    });
+    const workDate = '2033-01-12';
+    const lines = invoice.lines.map(({ id }, i) =>
+      i === 3
+        ? { ...manual, id }
+        : {
+            ...hourly,
+            id,
+            workTicket: {
+              truck: 'Camion ' + i,
+              workDate,
+              ...(i === 4 ? { attachmentId: scan.id } : { number: i < 2 ? '0142' : '142' }),
+            },
+          },
+    );
+    await update(invoice, lines).expect(200);
+    const search = '/invoices/work-tickets';
+    await api().get(search).query({ number: '0142' }).expect(401);
+    for (const query of [{}, { workDate: '2033-02-30' }, { number: '0142', workDate }]) {
+      await api().get(search).query(query).set({ authorization }).expect(400);
+    }
+    const results = (
+      await api().get(search).query({ number: '0142' }).set({ authorization }).expect(200)
+    ).body;
+    expect(results).toEqual(
+      invoice.lines.slice(0, 2).map(({ id }, i) => ({
+        id,
+        truck: 'Camion ' + i,
+        workDate,
+        number: '0142',
+        project: 'Chantier fictif horaire',
+        invoiceId: invoice.id,
+        reference: null,
+        attachment: null,
+      })),
+    );
+    const dated = await api().get(search).query({ workDate }).set({ authorization }).expect(200);
+    expect(dated.body).toEqual([
+      ...results,
+      { ...results[0], id: invoice.lines[2].id, truck: 'Camion 2', number: '142' },
+      {
+        id: invoice.lines[4].id,
+        truck: 'Camion 4',
+        workDate,
+        project: 'Chantier fictif horaire',
+        invoiceId: invoice.id,
+        reference: null,
+        attachment: scan,
+      },
+    ]);
+  });
+
   it('préserve le numéro et la ligne si le scan disparaît ou si la facture est envoyée', async () => {
     const invoice = (await create([manual, hourly]).expect(201)).body as Invoice;
     const other = (await create([hourly]).expect(201)).body as Invoice;

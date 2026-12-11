@@ -12,6 +12,7 @@ import { UsersPage } from './pages/UsersPage';
 import { ClientsPage } from './pages/ClientsPage';
 import { ClientDetailPage } from './pages/ClientDetailPage';
 import { IssuerPage } from './pages/IssuerPage';
+import { WorkTicketsPage } from './pages/WorkTicketsPage';
 import { InvoicesPage } from './pages/InvoicesPage';
 import { InvoiceFormPage } from './pages/InvoiceFormPage';
 import { InvoiceDetailPage } from './pages/InvoiceDetailPage';
@@ -49,6 +50,7 @@ const app = (
             }
           >
             <Route path="/produits" element={<ProductsPage />} />
+            <Route path="/bons-de-travail" element={<WorkTicketsPage />} />
             <Route path="/invoices" element={<InvoicesPage />} />
             <Route path="/invoices/:id" element={<InvoiceDetailPage />} />
             <Route

@@ -35,6 +35,17 @@ export interface InvoiceWorkPeriod {
   lunchMinutes: number;
 }
 
+export interface WorkTicketResult {
+  id: string;
+  number?: string;
+  truck: string;
+  workDate: string;
+  project: string | null;
+  invoiceId: string;
+  reference: string | null;
+  attachment: { id: string; fileName: string } | null;
+}
+
 export interface InvoiceWorkTicket {
   truck: string;
   workDate: string;

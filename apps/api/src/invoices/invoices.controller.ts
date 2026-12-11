@@ -24,6 +24,7 @@ import { InvoicesService } from './invoices.service';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
+import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
@@ -43,6 +44,12 @@ export class InvoicesController {
   @Get()
   list(@Query() query: ListInvoicesQuery): Promise<Paginated<Invoice>> {
     return this.invoices.list(query);
+  }
+
+  @Get('work-tickets')
+  @Header('Cache-Control', 'private, no-store')
+  searchWorkTickets(@Query() query: SearchWorkTicketsQuery) {
+    return this.invoices.searchWorkTickets(query);
   }
 
   // Doit rester AVANT @Get(':id') sinon « stats » serait capturé comme un id.

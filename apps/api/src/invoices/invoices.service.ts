@@ -13,6 +13,7 @@ import {
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
   type Invoice,
+  type WorkTicketResult,
   type InvoiceStats,
   type InvoiceStatus,
   type Paginated,
@@ -76,6 +77,45 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 @Injectable()
 export class InvoicesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async searchWorkTickets({
+    number,
+    workDate,
+  }: {
+    number?: string;
+    workDate?: string;
+  }): Promise<WorkTicketResult[]> {
+    if (Boolean(number) === Boolean(workDate)) {
+      throw new BadRequestException('Choisissez un numéro de bon ou une date des travaux.');
+    }
+    const rows = await this.prisma.client.invoiceLine.findMany({
+      where: {
+        ...(number !== undefined && { workTicketNumber: number }),
+        workDate: workDate ? new Date(workDate) : { not: null },
+        workTruck: { not: null },
+      },
+      select: {
+        id: true,
+        workTicketNumber: true,
+        workTruck: true,
+        workDate: true,
+        invoiceId: true,
+        invoice: { select: { reference: true, project: { select: { name: true } } } },
+        workAttachment: { select: { id: true, fileName: true } },
+      },
+      orderBy: [{ workDate: 'desc' }, { workTruck: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      ...(row.workTicketNumber !== null && { number: row.workTicketNumber }),
+      truck: row.workTruck!,
+      workDate: row.workDate!.toISOString().slice(0, 10),
+      invoiceId: row.invoiceId,
+      reference: row.invoice.reference,
+      project: row.invoice.project?.name ?? null,
+      attachment: row.workAttachment,
+    }));
+  }
 
   private listWhere(params: ListParams) {
     const where = {
