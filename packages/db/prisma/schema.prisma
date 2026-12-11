@@ -266,8 +266,14 @@ model InvoiceLine {
   startTime      String?
   endTime        String?
   lunchMinutes   Int?
+  workTruck      String?
+  workDate       DateTime? @db.Date
+  workTicketNumber String?
+  workAttachmentId String?
+  workAttachment InvoiceAttachment? @relation(fields: [workAttachmentId, invoiceId], references: [id, invoiceId], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([invoiceId])
+  @@unique([workAttachmentId, invoiceId])
   @@map("invoice_lines")
 }
 
@@ -276,6 +282,7 @@ model InvoiceAttachment {
   id         String   @id @default(cuid())
   invoiceId  String
   invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  workLine   InvoiceLine?
   /** Nom affiché, éditable par l'utilisateur. */
   fileName   String
   /** Nom du fichier sur disque (unique, non exposé). */
@@ -285,6 +292,7 @@ model InvoiceAttachment {
   createdAt  DateTime @default(now())
 
   @@index([invoiceId])
+  @@unique([id, invoiceId])
   @@map("invoice_attachments")
 }
 

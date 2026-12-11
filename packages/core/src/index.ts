@@ -1,6 +1,6 @@
 export { createHealth } from './health';
 export type { Health } from './health';
-export { quebecCivilDay } from './invoice-dates';
+export { isInvoiceOverdue, quebecCivilDay } from './invoice-dates';
 
 export type {
   Role,
@@ -60,6 +60,8 @@ export type {
   Invoice,
   InvoiceLine,
   InvoiceWorkPeriod,
+  WorkTicketResult,
+  InvoiceWorkTicket,
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,

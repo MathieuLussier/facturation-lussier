@@ -8,11 +8,11 @@ import {
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
-  quebecCivilDay,
   validateInvoiceWorkPeriod,
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
   type Invoice,
+  type WorkTicketResult,
   type InvoiceStats,
   type InvoiceStatus,
   type Paginated,
@@ -25,6 +25,7 @@ import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
+import { resolveWorkTickets } from './invoice-work-tickets';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -76,17 +77,58 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 export class InvoicesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private overdueWhere(now: Date) {
+    return {
+      status: 'ENVOYEE' as const,
+      totalCents: { gt: 0 },
+      dueDate: { lt: startOfTodayUtc(now) },
+    };
+  }
+
+  async searchWorkTickets({
+    number,
+    workDate,
+  }: {
+    number?: string;
+    workDate?: string;
+  }): Promise<WorkTicketResult[]> {
+    if (Boolean(number) === Boolean(workDate)) {
+      throw new BadRequestException('Choisissez un numéro de bon ou une date des travaux.');
+    }
+    const rows = await this.prisma.client.invoiceLine.findMany({
+      where: {
+        ...(number !== undefined && { workTicketNumber: number }),
+        workDate: workDate ? new Date(workDate) : { not: null },
+        workTruck: { not: null },
+      },
+      select: {
+        id: true,
+        workTicketNumber: true,
+        workTruck: true,
+        workDate: true,
+        invoiceId: true,
+        invoice: { select: { reference: true, project: { select: { name: true } } } },
+        workAttachment: { select: { id: true, fileName: true } },
+      },
+      orderBy: [{ workDate: 'desc' }, { workTruck: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      ...(row.workTicketNumber !== null && { number: row.workTicketNumber }),
+      truck: row.workTruck!,
+      workDate: row.workDate!.toISOString().slice(0, 10),
+      invoiceId: row.invoiceId,
+      reference: row.invoice.reference,
+      project: row.invoice.project?.name ?? null,
+      attachment: row.workAttachment,
+    }));
+  }
+
   private listWhere(params: ListParams) {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
-      ...(params.overdue
-        ? {
-            status: 'ENVOYEE' as const,
-            totalCents: { gt: 0 },
-            dueDate: { lt: quebecCivilDay(new Date()) },
-          }
-        : {}),
+      ...(params.overdue ? this.overdueWhere(new Date()) : {}),
     };
 
     return where;
@@ -179,7 +221,7 @@ export class InvoicesService {
       db.invoice.aggregate({
         _sum: { totalCents: true },
         _count: { _all: true },
-        where: { status: 'ENVOYEE', dueDate: { lt: startOfTodayUtc() } },
+        where: { ...this.overdueWhere(now), archivedAt: null },
       }),
       db.invoice.aggregate({
         _sum: { totalCents: true },
@@ -406,7 +448,9 @@ export class InvoicesService {
         });
       }
 
-      const pricedLines = lines.map(priceInvoiceLine);
+      const projectId = data.projectId ?? null;
+      const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
+      const pricedLines = lines.map((line, i) => ({ ...priceInvoiceLine(line, i), ...tickets[i] }));
       const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
