@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Invoice } from '@facturation/core';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 const invoicePath = '/invoices/fiction';
 const successTime = '2026-12-04T14:00:00.000Z';
@@ -44,11 +45,12 @@ const draft: Invoice = {
 };
 
 async function mockInvoiceApi(page: Page, outcomes: Array<'SUCCEEDED' | 'FAILED'>) {
+  await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
   let invoice = { ...draft };
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/refresh') {
-      return route.fulfill({ json: { accessToken: 'jeton-fictif', expiresInSec: 3600 } });
+      return route.fulfill({ json: { accessToken: 'jeton-fictif', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     }
     if (path === '/api/auth/me') {
       return route.fulfill({

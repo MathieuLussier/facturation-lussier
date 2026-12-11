@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { draftInvoice as invoice } from './invoice-fixtures';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 // Le Chromium complet embarque le visualiseur PDF, y compris en mode headless.
 test.use({ channel: 'chromium' });
@@ -55,7 +56,9 @@ async function openInvoice(
   const sends: unknown[] = [];
   const external: string[] = [];
   const endpoint = `/api/invoices/${invoice.id}`;
-  const origin = new URL(test.info().project.use.baseURL!).origin;
+  const baseURL = test.info().project.use.baseURL!;
+  await mockBrowserResume(page.context(), baseURL);
+  const origin = new URL(baseURL).origin;
   const detail = {
     ...invoice,
     ...(sent && { status: 'ENVOYEE', reference: 'FAC-FICTIVE-34' }),
@@ -73,7 +76,7 @@ async function openInvoice(
     const path = url.pathname;
     if (!path.startsWith('/api/')) return route.continue();
     if (path === '/api/auth/refresh' && req.method() === 'POST') {
-      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600 } });
+      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     }
     if (path === '/api/auth/me' && req.method() === 'GET') {
       return route.fulfill({

@@ -82,11 +82,12 @@ export class AuthController {
     }
 
     const previousAccessToken = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
-    if (req.get('Authorization') && !previousAccessToken) {
-      throw new UnauthorizedException('Accès précédent invalide');
-    }
-
-    const { tokens, refreshToken } = await this.authService.refresh(rawToken, previousAccessToken ?? undefined);
+    const resumeProof = req.get('X-Session-Resume');
+    const proof = previousAccessToken && !resumeProof ? { accessToken: previousAccessToken }
+      : resumeProof && !req.get('Authorization') ? { resumeProof }
+        : null;
+    if (!proof) throw new UnauthorizedException('Preuve de renouvellement manquante ou invalide');
+    const { tokens, refreshToken } = await this.authService.refresh(rawToken, proof);
 
     this.setRefreshCookie(res, refreshToken);
 

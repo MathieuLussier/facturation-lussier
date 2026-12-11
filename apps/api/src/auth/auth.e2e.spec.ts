@@ -212,7 +212,7 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
 
   describe('POST /auth/refresh', () => {
-    it('200 + nouvel accessToken avec cookie refresh valide', async () => {
+    it('exige la preuve de reprise et la conserve lors de la rotation du cookie', async () => {
       const loginRes = await request(app.getHttpServer())
         .post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
@@ -221,13 +221,21 @@ describe('Auth e2e', () => {
       const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
       expect(refreshCookieValue).not.toBeNull();
 
+      const renew = () => request(app.getHttpServer()).post('/auth/refresh')
+        .set('Cookie', `refresh_token=${refreshCookieValue}`);
+      expect((await renew().expect(401)).headers['set-cookie']).toBeUndefined();
+      expect((await renew().set('X-Session-Resume', 'preuve-fictive-invalide').expect(401)).headers['set-cookie'])
+        .toBeUndefined();
+
       const refreshRes = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes.body).toHaveProperty('accessToken');
       expect(refreshRes.body).toHaveProperty('expiresInSec');
+      expect(refreshRes.body.resumeProof).toBe(loginRes.body.resumeProof);
 
       // Rotation : un nouveau cookie refresh doit etre emis
       const newCookie = extractCookie(refreshRes, 'refresh_token');
@@ -244,6 +252,7 @@ describe('Auth e2e', () => {
       await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', 'refresh_token=totally-invalid-token')
+        .set('X-Session-Resume', 'a'.repeat(43))
         .expect(401);
     });
 
@@ -269,6 +278,7 @@ describe('Auth e2e', () => {
       const refreshRes = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes.body).toHaveProperty('accessToken');
@@ -280,6 +290,7 @@ describe('Auth e2e', () => {
       const refreshRes2 = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookie2}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes2.body).toHaveProperty('accessToken');
@@ -290,15 +301,15 @@ describe('Auth e2e', () => {
       const signIn = () => http.post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
         .expect(200);
-      const renew = (cookie: string | null) => http.post('/auth/refresh')
-        .set('Cookie', `refresh_token=${cookie}`);
+      const renew = (cookie: string | null, proof: string) => http.post('/auth/refresh')
+        .set('Cookie', `refresh_token=${cookie}`).set('X-Session-Resume', proof);
       const me = (token: string) => http.get('/auth/me').set('Authorization', `Bearer ${token}`);
 
       const [firstSession, independentSession] = await Promise.all([signIn(), signIn()]);
       const cookie = extractCookie(firstSession, 'refresh_token');
       expect(cookie).toBeTruthy();
 
-      const responses = await Promise.all([renew(cookie), renew(cookie)]);
+      const responses = await Promise.all([renew(cookie, firstSession.body.resumeProof), renew(cookie, firstSession.body.resumeProof)]);
       expect(responses.map((res) => res.status).sort()).toEqual([200, 401]);
       const [success] = responses.filter((res) => res.status === 200);
       const rotatedCookie = extractCookie(success, 'refresh_token');
@@ -307,9 +318,9 @@ describe('Auth e2e', () => {
 
       await me(firstSession.body.accessToken).expect(401);
       await me(success.body.accessToken).expect(401);
-      await renew(rotatedCookie).expect(401);
+      await renew(rotatedCookie, firstSession.body.resumeProof).expect(401);
       await me(independentSession.body.accessToken).expect(200);
-      await renew(extractCookie(independentSession, 'refresh_token')).expect(200);
+      await renew(extractCookie(independentSession, 'refresh_token'), independentSession.body.resumeProof).expect(200);
     });
   });
 
@@ -353,6 +364,7 @@ describe('Auth e2e', () => {
       await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(401);
     });
   });
@@ -368,7 +380,7 @@ describe('Auth e2e', () => {
       const accessToken = response.body.accessToken as string;
       const refresh = extractCookie(response, 'refresh_token');
       expect(refresh).toBeTruthy();
-      return { accessToken, cookie: `refresh_token=${refresh}` };
+      return { accessToken, resumeProof: response.body.resumeProof as string, cookie: `refresh_token=${refresh}` };
     }
 
     function expiredAccess(accessToken: string): string {
@@ -393,8 +405,10 @@ describe('Auth e2e', () => {
         expect.arrayContaining([expect.stringMatching(/^refresh_token=;.*Max-Age=0/i)]),
       );
       await http.get('/auth/me').set('Authorization', `Bearer ${target.accessToken}`).expect(401);
-      await http.post('/auth/refresh').set('Cookie', target.cookie).expect(401);
-      await http.post('/auth/refresh').set('Cookie', other.cookie).expect(200);
+      await http.post('/auth/refresh').set('Cookie', target.cookie)
+        .set('X-Session-Resume', target.resumeProof).expect(401);
+      await http.post('/auth/refresh').set('Cookie', other.cookie)
+        .set('X-Session-Resume', other.resumeProof).expect(200);
     });
 
     it('conserve le cookie d’une reconnexion issue d’une autre session', async () => {
@@ -408,16 +422,20 @@ describe('Auth e2e', () => {
       const bearerLogout = await http.post('/auth/logout').set('Cookie', current.cookie)
         .set('Authorization', `Bearer ${previous.accessToken}`).expect(204);
       expect(bearerLogout.headers['set-cookie']).toBeUndefined();
-      await http.post('/auth/refresh').set('Cookie', current.cookie).expect(200);
+      await http.post('/auth/refresh').set('Cookie', current.cookie)
+        .set('X-Session-Resume', current.resumeProof).expect(200);
     });
 
-    it('renouvelle seulement si le cookie correspond à l’accès précédent', async () => {
+    it('renouvelle seulement si le cookie correspond à la preuve ou à l’accès précédent', async () => {
       const http = request(app.getHttpServer());
       const [previous, current] = await Promise.all([loginSession(), loginSession()]);
       const renew = (accessToken: string) => http.post('/auth/refresh')
         .set('Cookie', current.cookie).set('Authorization', `Bearer ${expiredAccess(accessToken)}`);
 
       await renew(previous.accessToken).expect(401);
+      const mismatched = await http.post('/auth/refresh').set('Cookie', current.cookie)
+        .set('X-Session-Resume', previous.resumeProof).expect(401);
+      expect(mismatched.headers['set-cookie']).toBeUndefined();
       await renew(current.accessToken).expect(200);
     });
 
@@ -430,13 +448,15 @@ describe('Auth e2e', () => {
       await http.post('/auth/logout/session').set('Origin', origin).expect(401);
       await http.post('/auth/logout/session')
         .set('Origin', origin).set('Cookie', 'refresh_token=invalide').expect(401);
-      await http.post('/auth/refresh').set('Cookie', session.cookie).expect(200);
+      await http.post('/auth/refresh').set('Cookie', session.cookie)
+        .set('X-Session-Resume', session.resumeProof).expect(200);
     });
 
     it('révoque aussi le successeur si le renouvellement précède la révocation', async () => {
       const http = request(app.getHttpServer());
       const session = await loginSession();
-      const renew = (cookie: string) => http.post('/auth/refresh').set('Cookie', cookie);
+      const renew = (cookie: string) => http.post('/auth/refresh').set('Cookie', cookie)
+        .set('X-Session-Resume', session.resumeProof);
       const rotation = await renew(session.cookie).expect(200);
       const successor = extractCookie(rotation, 'refresh_token');
       expect(successor).toBeTruthy();
@@ -520,6 +540,7 @@ describe('Auth e2e', () => {
       await me(session.body.accessToken).expect(401);
       await http.post('/auth/refresh')
         .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`)
+        .set('X-Session-Resume', session.body.resumeProof)
         .expect(401);
     }
     await me(admin.body.accessToken).expect(200);

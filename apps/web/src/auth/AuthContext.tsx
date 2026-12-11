@@ -58,7 +58,8 @@ const HISTORY_LOGOUT_KEY = 'facturation.auth.logoutUnconfirmed';
 const SESSION_COOKIE_LOCK = 'facturation.auth.cookie';
 type LogoutMarker = 'unconfirmed' | 'confirmed';
 type TabSessionMarker = LogoutMarker | 'reconnect' | `resume:${string}`;
-type BrowserSession = { generation: string; logout: LogoutMarker | null };
+type BrowserResume = { generation: string; resumeProof: string };
+type BrowserSession = { generation: string; logout: LogoutMarker | null; resumeProof: string | null };
 type TabIdentity = { user: AuthUser; browserSession: BrowserSession | null | undefined };
 
 // La génération ne change qu'à la connexion ou à la déconnexion. Elle ne
@@ -67,11 +68,15 @@ function readBrowserSession(): BrowserSession | null | undefined {
   try {
     const stored = window.localStorage.getItem(SESSION_KEY);
     if (stored === 'unconfirmed' || stored === 'confirmed') {
-      return { generation: 'legacy', logout: stored };
+      return { generation: 'legacy', logout: stored, resumeProof: null };
     }
-    const [generation, status] = stored?.split(':') ?? [];
+    const [generation, status, proof] = stored?.split(':') ?? [];
     if (generation && (status === 'active' || status === 'unconfirmed' || status === 'confirmed')) {
-      return { generation, logout: status === 'active' ? null : status };
+      return {
+        generation,
+        logout: status === 'active' ? null : status,
+        resumeProof: status === 'active' && proof && /^[A-Za-z0-9_-]{43}$/.test(proof) ? proof : null,
+      };
     }
     return null;
   } catch {
@@ -79,16 +84,17 @@ function readBrowserSession(): BrowserSession | null | undefined {
   }
 }
 
-function newBrowserSession(logout: LogoutMarker | null): BrowserSession {
+function newBrowserSession(logout: LogoutMarker | null, resumeProof: string | null = null): BrowserSession {
   const generation = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
     value.toString(16).padStart(8, '0'),
   ).join('');
-  return { generation, logout };
+  return { generation, logout, resumeProof };
 }
 
 function writeBrowserSession(session: BrowserSession): boolean {
   try {
-    const marker = `${session.generation}:${session.logout ?? 'active'}`;
+    const status = `${session.generation}:${session.logout ?? 'active'}`;
+    const marker = session.resumeProof ? `${status}:${session.resumeProof}` : status;
     window.localStorage.setItem(SESSION_KEY, marker);
     return window.localStorage.getItem(SESSION_KEY) === marker;
   } catch {
@@ -137,27 +143,26 @@ function isLogoutMarker(marker: string | null | undefined): marker is LogoutMark
 }
 
 function resumeGenerationFor(session: BrowserSession | null | undefined): string | null {
-  if (session === undefined || session?.logout) return null;
-  return session?.generation ?? 'legacy-active';
+  return session?.resumeProof && !session.logout ? session.generation : null;
 }
 
 // Tant que la page vit, son marqueur exige une reconnexion. Seul un départ
 // authentifié laisse une autorisation à usage unique au document suivant.
-function consumeStartupPermission(): boolean {
+function consumeStartupPermission(): BrowserResume | null {
   const tabMarker = readTabSession();
   const session = readBrowserSession();
   if (
     tabMarker === undefined || isLogoutMarker(tabMarker) || !writeTabSession('reconnect') ||
-    session === undefined
+    !session?.resumeProof || session.logout
   ) {
-    return false;
+    return null;
   }
   const navigation = performance.getEntriesByType('navigation')[0] as
     PerformanceNavigationTiming | undefined;
-  const freshTab = tabMarker === null &&
-    (navigation?.type === 'navigate' || (!navigation && session === null));
-  const generation = resumeGenerationFor(session);
-  return freshTab || (generation !== null && tabMarker === `resume:${generation}`);
+  const freshTab = tabMarker === null && navigation?.type === 'navigate';
+  return freshTab || tabMarker === `resume:${session.generation}`
+    ? { generation: session.generation, resumeProof: session.resumeProof }
+    : null;
 }
 
 // La file locale ne sert qu'aux actions explicites de connexion et de
@@ -187,7 +192,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     () => readTabSession() === 'unconfirmed' || historyLogout.current,
   );
   const refreshBlocked = useRef(Boolean(sharedSession.current?.logout) || isLogoutMarker(readTabSession()));
-  const startupPermission = useRef<boolean | null>(null);
+  const startupPermission = useRef<BrowserResume | null | undefined>(undefined);
   const reloadGeneration = useRef<string | null>(null);
   const authGeneration = useRef(0);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -256,7 +261,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }, refreshDelayMs(expiresInSec));
   }, []);
 
-  const performRefresh = useCallback(async (): Promise<string | null> => {
+  const performRefresh = useCallback(async (resume?: BrowserResume): Promise<string | null> => {
     if (!checkSharedSession() || refreshBlocked.current) {
       return null;
     }
@@ -275,7 +280,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     const run = Promise.resolve(locks.request(SESSION_COOKIE_LOCK, async () => {
       if (!isCurrent()) return null;
-      const tokens = await refreshTokens(getAccessToken());
+      const accessToken = getAccessToken();
+      if (resume) {
+        const current = readBrowserSession();
+        if (current?.generation !== resume.generation || current.resumeProof !== resume.resumeProof) return null;
+      }
+      const proof = resume ? { resumeProof: resume.resumeProof } : accessToken ? { accessToken } : null;
+      if (!proof) return null;
+      const tokens = await refreshTokens(proof);
       if (!isCurrent()) return null;
       if (!tokens) {
         clearIdentity();
@@ -321,8 +333,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     window.addEventListener('pageshow', checkSharedSession);
     document.addEventListener('visibilitychange', checkSharedSession);
 
-    const silentRefresh = async () => {
-      const newToken = await performRefresh();
+    const silentRefresh = async (resume: BrowserResume) => {
+      const newToken = await performRefresh(resume);
       if (!isCurrent()) return;
       if (!newToken) {
         clearIdentity();
@@ -338,9 +350,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     };
 
-    startupPermission.current ??= consumeStartupPermission() && !historyLogout.current;
+    if (startupPermission.current === undefined) {
+      const resume = consumeStartupPermission();
+      startupPermission.current = historyLogout.current ? null : resume;
+    }
     if (navigator.locks && startupPermission.current) {
-      void silentRefresh();
+      void silentRefresh(startupPermission.current);
     } else {
       refreshBlocked.current = true;
       clearIdentity();
@@ -371,7 +386,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const tokens = await apiLogin({ email, password });
         if (!isCurrent()) return;
 
-        const session = newBrowserSession(null);
+        const session = newBrowserSession(null, tokens.resumeProof);
         const markerPersisted = writeBrowserSession(session);
         if (markerPersisted) sharedSession.current = session;
         const tabGuardPersisted = writeTabSession('reconnect');

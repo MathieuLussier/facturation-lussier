@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { JwtService } from '@nestjs/jwt';
 import { expect, test } from '@playwright/test';
 import { PrismaClient } from '@prisma/client';
-import { ADMIN_EMAIL, ADMIN_PASSWORD, login } from './helpers';
+import { ADMIN_EMAIL, ADMIN_PASSWORD, MOCK_RESUME_PROOF, login } from './helpers';
 
 test.use({ channel: 'chromium' });
 
@@ -44,7 +44,7 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
   // révocation confirmée utilisent ensuite l’API de la suite.
   await page.route('**/api/auth/login', (route) => route.fulfill({
     headers: { 'Set-Cookie': 'refresh_token=session-fictive; Path=/; HttpOnly; SameSite=Lax' },
-    json: { accessToken: 'acces-fictif-persistence', expiresInSec: 3600 },
+    json: { accessToken: 'acces-fictif-persistence', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF },
   }), { times: 1 });
   await page.route('**/api/auth/me', (route) => route.fulfill({
     json: { id: 'compte-fictif-persistence', email: ADMIN_EMAIL, name: 'Compte fictif', role: 'ADMIN' },

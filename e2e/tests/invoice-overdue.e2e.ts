@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Invoice } from '@facturation/core';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 const yesterdayInQuebec = '2026-12-02T00:00:00.000Z';
 const todayInQuebec = '2026-12-03T00:00:00.000Z';
@@ -35,6 +36,7 @@ function invoice(number: number, overrides: Partial<Invoice> = {}): Invoice {
 test.use({ channel: 'chromium', timezoneId: 'Europe/Paris' });
 
 test('vérifie les actions de statut et de rappel dans la liste et le détail', async ({ page }) => {
+  await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
   // À cet instant, nous sommes le 4 décembre dans le navigateur et le 3 au Québec.
   await page.clock.setFixedTime(new Date('2026-12-04T04:30:00.000Z'));
   const overdue = invoice(1);
@@ -60,7 +62,7 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
     const request = route.request();
     const url = new URL(request.url());
     if (url.pathname === '/api/auth/refresh' && request.method() === 'POST') {
-      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600 } });
+      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     }
     if (url.pathname === '/api/auth/me' && request.method() === 'GET') {
       return route.fulfill({
@@ -204,6 +206,7 @@ test('rafraîchit la liste et les trois indications du détail après minuit à 
   page,
   context,
 }) => {
+  await mockBrowserResume(context, test.info().project.use.baseURL!);
   const due = '2026-12-05';
   const sent = invoice(1, { dueDate: due + 'T00:00:00.000Z' });
   const ineligible = invoice(2, { dueDate: sent.dueDate, totalCents: 0 });
@@ -211,7 +214,7 @@ test('rafraîchit la liste et les trois indications du détail après minuit à 
   await context.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/refresh')
-      return route.fulfill({ json: { accessToken: 'test', expiresInSec: 3600 } });
+      return route.fulfill({ json: { accessToken: 'test', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     if (path === '/api/auth/me')
       return route.fulfill({ json: { id: 'test', role: 'ADMIN', name: 'Test' } });
     if (path === '/api/invoices/stats')

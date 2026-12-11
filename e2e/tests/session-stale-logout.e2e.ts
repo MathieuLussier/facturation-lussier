@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { PrismaClient } from '@prisma/client';
+import { hash } from 'bcrypt';
 import { ADMIN_EMAIL, login } from './helpers';
 
 const LOGOUT_URL = '**/api/auth/logout';
@@ -51,7 +54,7 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
     const refreshCookie = async () =>
       (await context.cookies()).find((cookie) => cookie.name === 'refresh_token');
     const markers = await readMarkers();
-    expect(markers.shared).toMatch(/:active$/);
+    expect(markers.shared).toMatch(/:active:[A-Za-z0-9_-]{43}$/);
     const cookie = await refreshCookie();
     expect(cookie).toBeDefined();
 
@@ -118,6 +121,65 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
     await newer.reload();
     await expect(newer.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
     expect(unexpectedLogoutRequests).toBe(0);
+
+    await test.step('un stockage d’onglet indisponible exige de se connecter', async () => {
+      const unavailable = await context.newPage();
+      let renewals = 0;
+      await unavailable.route('**/api/auth/refresh', (route) => { renewals += 1; return route.abort(); });
+      await unavailable.addInitScript(() => {
+        Object.defineProperty(window, 'sessionStorage', {
+          get: () => { throw new DOMException('Stockage fictif indisponible', 'SecurityError'); },
+        });
+      });
+      await unavailable.goto('/clients');
+      await expect(unavailable).toHaveURL(/\/login$/);
+      await expect(unavailable.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+      expect(renewals).toBe(0);
+      await unavailable.close();
+    });
+
+    await test.step('une connexion dont le marqueur reste ancien ne peut pas changer l’identité d’un autre onglet', async () => {
+      const db = new PrismaClient();
+      const id = randomUUID();
+      const email = `${id}@example.test`;
+      const password = 'Connexion-fictive-48!';
+      try {
+        await db.user.create({ data: { id, email, name: 'Compte fictif indépendant', passwordHash: await hash(password, 4) } });
+        const replacement = await context.newPage();
+        await replacement.addInitScript((key) => {
+          sessionStorage.setItem('facturation.auth.resume', 'reconnect');
+          const setItem = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (name, value) {
+            if (this === localStorage && name === key) {
+              document.documentElement.dataset.sharedWriteDenied = 'true';
+              throw new DOMException('Écriture fictive refusée', 'QuotaExceededError');
+            }
+            return setItem.call(this, name, value);
+          };
+        }, SHARED_MARKER);
+        await replacement.goto('/login');
+        await replacement.locator('#email').fill(email);
+        await replacement.locator('#password').fill(password);
+        await replacement.getByRole('button', { name: 'Se connecter' }).click();
+        await expect(replacement.getByText(email, { exact: true })).toBeVisible();
+        await expect(replacement.locator('html')).toHaveAttribute('data-shared-write-denied', 'true');
+        expect((await readMarkers()).shared).toEqual(markers.shared);
+
+        const resumed = newer.waitForResponse('**/api/auth/refresh');
+        await newer.reload();
+        expect((await resumed).status()).toBe(401);
+        await expect(newer).toHaveURL(/\/login$/);
+        await expect(newer.getByText(email, { exact: true })).toHaveCount(0);
+        await expect(newer.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+
+        const stillAuthorized = replacement.waitForResponse((response) => isClients(new URL(response.url())));
+        await replacement.getByRole('link', { name: 'Clients', exact: true }).first().click();
+        expect((await stillAuthorized).status()).toBe(200);
+      } finally {
+        await db.user.deleteMany({ where: { id } });
+        await db.$disconnect();
+      }
+    });
   } finally {
     releaseClients();
   }

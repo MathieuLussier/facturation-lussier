@@ -236,7 +236,7 @@ export async function login(credentials: LoginRequest): Promise<AuthTokens> {
  * Le Bearer déjà connu lie le renouvellement à la session de l’onglet.
  * Retourne les tokens si succès, null si 401.
  */
-export async function refreshTokens(accessToken: string | null): Promise<AuthTokens | null> {
+export async function refreshTokens(proof: { accessToken: string } | { resumeProof: string }): Promise<AuthTokens | null> {
   const url = buildApiPath('/auth/refresh');
   try {
     const response = await fetch(url, {
@@ -244,7 +244,7 @@ export async function refreshTokens(accessToken: string | null): Promise<AuthTok
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        ...('accessToken' in proof ? { Authorization: `Bearer ${proof.accessToken}` } : { 'X-Session-Resume': proof.resumeProof }),
       },
     });
     if (response.status === 200) {

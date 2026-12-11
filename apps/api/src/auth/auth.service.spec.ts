@@ -310,13 +310,13 @@ describe('AuthService', () => {
     };
 
     beforeEach(() => {
-      (jwtService.verify as jest.Mock).mockReturnValue({ sub: session.userId });
+      (jwtService.verify as jest.Mock).mockReturnValue({ sub: session.userId, sid: storedToken.sessionId });
     });
 
     it('consomme le jeton et émet son successeur dans la même session', async () => {
       (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(storedToken);
 
-      await expect(service.refresh('refresh-fictif')).resolves.toHaveProperty('refreshToken');
+      await expect(service.refresh('refresh-fictif', { accessToken: 'acces-fictif' })).resolves.toHaveProperty('refreshToken');
       expect(prisma.client.refreshToken.update).toHaveBeenCalledWith({
         where: { id: storedToken.id },
         data: { consumedAt: expect.any(Date) },
@@ -332,7 +332,7 @@ describe('AuthService', () => {
         consumedAt: new Date(),
       });
 
-      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif', { accessToken: 'acces-fictif' })).rejects.toThrow(UnauthorizedException);
       expect(prisma.client.authSession.updateMany).toHaveBeenCalledWith({
         where: { id: storedToken.sessionId, userId: session.userId, revokedAt: null },
         data: { revokedAt: expect.any(Date) },
@@ -348,7 +348,7 @@ describe('AuthService', () => {
     ])('refuse un renouvellement %s', async (_label, row) => {
       (prisma.client.refreshToken.findUnique as jest.Mock).mockResolvedValue(row);
 
-      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif', { accessToken: 'acces-fictif' })).rejects.toThrow(UnauthorizedException);
       expect(prisma.client.authSession.updateMany).not.toHaveBeenCalled();
       expect(prisma.client.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -356,7 +356,7 @@ describe('AuthService', () => {
     it('refuse un JWT invalide avant toute transaction', async () => {
       (jwtService.verify as jest.Mock).mockImplementation(() => { throw new Error('invalid'); });
 
-      await expect(service.refresh('refresh-fictif')).rejects.toThrow(UnauthorizedException);
+      await expect(service.refresh('refresh-fictif', { accessToken: 'acces-fictif' })).rejects.toThrow(UnauthorizedException);
       expect(prisma.client.$transaction).not.toHaveBeenCalled();
     });
   });

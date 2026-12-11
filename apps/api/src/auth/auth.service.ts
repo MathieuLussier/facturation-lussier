@@ -19,6 +19,8 @@ interface TokenPair {
   refreshToken: string;
 }
 
+type RefreshProof = { accessToken: string } | { resumeProof: string };
+
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
@@ -110,22 +112,20 @@ export class AuthService {
     });
   }
 
-  async refresh(rawRefreshToken: string, previousAccessToken?: string): Promise<TokenPair> {
+  async refresh(rawRefreshToken: string, proof: RefreshProof): Promise<TokenPair> {
     const userId = this.verifyRefreshSubject(rawRefreshToken);
-    const previousSession = previousAccessToken
-      ? this.verifyPreviousAccessSession(previousAccessToken, userId)
-      : undefined;
+    const previousSession = 'accessToken' in proof
+      ? this.verifyPreviousAccessSession(proof.accessToken, userId)
+      : null;
 
     const pair = await this.prisma.client.$transaction(async (tx) => {
       await this.lockUser(tx, userId);
       const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
-      if (
-        !stored ||
-        stored.session.revokedAt ||
-        (previousSession && previousSession !== stored.sessionId)
-      ) {
-        return null;
-      }
+      if (!stored || stored.session.revokedAt) return null;
+      const matches = 'resumeProof' in proof
+        ? this.matchesResumeProof(stored.sessionId, proof.resumeProof)
+        : previousSession === stored.sessionId;
+      if (!matches) return null;
 
       const now = new Date();
       if (stored.consumedAt) {
@@ -209,6 +209,18 @@ export class AuthService {
     throw new UnauthorizedException('Session du cookie non confirmée');
   }
 
+  private resumeProof(sessionId: string): string {
+    return crypto.createHmac('sha256', this.accessSecret)
+      .update('facturation:session-resume:v1\0')
+      .update(sessionId)
+      .digest('base64url');
+  }
+
+  private matchesResumeProof(sessionId: string, proof: string): boolean {
+    if (proof.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(proof)) return false;
+    return crypto.timingSafeEqual(Buffer.from(this.resumeProof(sessionId)), Buffer.from(proof));
+  }
+
   private async findUnexpiredRefreshToken(
     tx: Prisma.TransactionClient,
     token: string,
@@ -270,7 +282,10 @@ export class AuthService {
       },
     });
 
-    return { tokens: { accessToken, expiresInSec: this.accessTtl }, refreshToken };
+    return {
+      tokens: { accessToken, expiresInSec: this.accessTtl, resumeProof: this.resumeProof(sessionId) },
+      refreshToken,
+    };
   }
 
   // ---------------------------------------------------------------------------
