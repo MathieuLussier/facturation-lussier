@@ -99,7 +99,7 @@ Le rôle d’initialisation `postgres` est réservé à l’administration. `fac
 
 **Mise à niveau vers `20261208150000_auth_sessions`.** Vérifier la sauvegarde de la base et arrêter toutes les instances de l’ancienne API avant de lancer `migrate`. La migration modifie le schéma utilisé par cette API. Avant de démarrer la nouvelle API, vérifier que `migrate` a réussi. En cas d’échec, vérifier que la transaction a été annulée et que l’ancien schéma est intact avant de relancer l’ancienne API. Après validation de la transaction, un retour à l’ancienne API exige la restauration de la sauvegarde antérieure à la migration.
 
-Au premier rechargement, un onglet ouvert avant la mise à niveau qui n’a pas de marqueur de reprise demande une connexion explicite. Un cookie historique encore valide atteste uniquement de la session côté serveur. Une déconnexion effectuée hors ligne peut laisser le même état côté serveur. La reprise se fait depuis le formulaire de connexion de l’onglet. Une reprise silencieuse lors d’une future transition exigerait une preuve enregistrée avant la mise à niveau, propre à l’onglet et vérifiable par le serveur.
+Au premier rechargement après la mise à niveau, un onglet de l’ancienne version dépourvu de preuve de continuité affiche le formulaire de connexion, même si son cookie historique est encore valide. Une connexion explicite est requise une fois pour cette transition. Aux rechargements suivants, la reprise de la nouvelle session est possible tant que le navigateur conserve son état de reprise et que l’API vérifie la preuve de continuité pour la session du cookie.
 
 Pour démarrer l’application dans la pile choisie, utiliser les commandes suivantes.
 
