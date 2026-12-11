@@ -1,4 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { JwtService } from '@nestjs/jwt';
 import { expect, test } from '@playwright/test';
+import { PrismaClient } from '@prisma/client';
 import { ADMIN_EMAIL, ADMIN_PASSWORD, login } from './helpers';
 
 test.use({ channel: 'chromium' });
@@ -140,4 +143,92 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
       releaseLogout();
     }
   });
+});
+
+test('un cookie historique sans marqueur de reprise exige une connexion explicite au rechargement', async ({
+  page,
+  context,
+}) => {
+  const secret = process.env.JWT_REFRESH_SECRET;
+  if (!secret) throw new Error('La fixture requiert le secret de renouvellement de la suite.');
+
+  const db = new PrismaClient();
+  const userId = randomUUID();
+  const legacyId = randomUUID();
+  const email = `session-historique-${userId}@example.test`;
+  const expiresAt = new Date(Date.now() + 60 * 60_000);
+  const cookie = new JwtService().sign({ sub: userId, jti: randomUUID() }, { secret, expiresIn: '1h' });
+
+  try {
+    // État produit par la migration pour une ligne historique encore active.
+    await db.user.create({
+      data: {
+        id: userId,
+        email,
+        name: 'Session historique fictive',
+        passwordHash: 'fixture-sans-mot-de-passe',
+        authSessions: {
+          create: {
+            id: legacyId,
+            expiresAt,
+            refreshTokens: {
+              create: { id: legacyId, expiresAt, tokenHash: createHash('sha256').update(cookie).digest('hex') },
+            },
+          },
+        },
+      },
+    });
+
+    // Un document inerte représente l’onglet déjà ouvert. Le premier rendu de
+    // l’application corrigée se fait au rechargement de la route protégée.
+    await page.route('**/clients', (route) => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html><title>Onglet historique fictif</title>',
+    }), { times: 1 });
+    await page.goto('/clients');
+    await context.addCookies([{
+      name: 'refresh_token', value: cookie, url: page.url(), httpOnly: true, sameSite: 'Lax',
+      expires: Math.floor(expiresAt.getTime() / 1000),
+    }]);
+    const refreshUrl = new URL('/api/auth/refresh', page.url()).href;
+    expect((await context.cookies(refreshUrl)).some((stored) => stored.name === 'refresh_token')).toBe(true);
+    expect(await page.evaluate(() => sessionStorage.getItem('facturation.auth.resume'))).toBeNull();
+    expect(await page.evaluate((key) => localStorage.getItem(key), SHARED_MARKER)).toBeNull();
+
+    let renewals = 0;
+    await page.route('**/api/auth/refresh', (route) => {
+      renewals += 1;
+      return route.abort();
+    });
+
+    await test.step('le premier rechargement et le suivant restent déconnectés', async () => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await page.reload();
+        await expect(page).toHaveURL(/\/login$/);
+        await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+        await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+      }
+    });
+
+    await test.step('la lecture et l’écriture des deux stockages sont indisponibles', async () => {
+      await page.addInitScript(() => {
+        for (const storage of ['localStorage', 'sessionStorage']) {
+          Object.defineProperty(window, storage, {
+            get: () => { throw new DOMException('Stockage de test indisponible', 'SecurityError'); },
+          });
+        }
+      });
+      await page.reload();
+      await expect(page).toHaveURL(/\/login$/);
+      await expect(page.getByRole('button', { name: 'Se connecter' })).toBeVisible();
+      await expect(page.getByText(email, { exact: true })).toHaveCount(0);
+    });
+
+    expect(renewals).toBe(0);
+    const token = await db.refreshToken.findUnique({ where: { id: legacyId }, include: { session: true } });
+    expect(token?.consumedAt).toBeNull();
+    expect(token?.session.revokedAt).toBeNull();
+  } finally {
+    await db.user.deleteMany({ where: { id: userId } });
+    await db.$disconnect();
+  }
 });
