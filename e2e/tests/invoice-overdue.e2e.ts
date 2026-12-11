@@ -199,3 +199,65 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   expect(cancellations).toBe(2);
   expect(unexpectedRequests).toEqual([]);
 });
+
+test('rafraîchit la liste et les trois indications du détail après minuit à Montréal', async ({
+  page,
+  context,
+}) => {
+  const due = '2026-12-05';
+  const sent = invoice(1, { dueDate: due + 'T00:00:00.000Z' });
+  const ineligible = invoice(2, { dueDate: sent.dueDate, totalCents: 0 });
+  let overdueCount = 0;
+  await context.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/auth/refresh')
+      return route.fulfill({ json: { accessToken: 'test', expiresInSec: 3600 } });
+    if (path === '/api/auth/me')
+      return route.fulfill({ json: { id: 'test', role: 'ADMIN', name: 'Test' } });
+    if (path === '/api/invoices/stats')
+      return route.fulfill({
+        json: {
+          overdueCount,
+          overdueCents: overdueCount * sent.totalCents,
+          countByStatus: {},
+          recent: [],
+        },
+      });
+    if (path === '/api/invoices')
+      return route.fulfill({
+        json: { items: [sent, ineligible], total: 2, page: 1, pageSize: 500 },
+      });
+    if (path === '/api/invoices/' + sent.id) return route.fulfill({ json: sent });
+    return route.abort();
+  });
+  const detail = await context.newPage();
+  await page.clock.setFixedTime(new Date('2026-12-06T04:59Z'));
+  const dashboard = await context.newPage();
+  await dashboard.goto('/');
+  await expect(dashboard.getByText('0 facture(s)')).toBeVisible();
+  await page.goto('/invoices');
+  await detail.goto('/invoices/' + sent.id);
+  const row = page.getByRole('row').filter({ hasText: sent.reference! });
+  const dueCell = detail.locator('dd').filter({ hasText: due });
+  const ribbon = detail.getByText('EN RETARD', { exact: true });
+  const badge = detail.getByText('En retard', { exact: true });
+  await expect(row.getByText("aujourd'hui")).toBeVisible();
+  await expect(dueCell).toBeVisible();
+  await expect(dueCell).not.toHaveClass(/text-danger/);
+  await expect(ribbon).toHaveCount(0);
+  await expect(badge).toHaveCount(0);
+  await page.clock.setFixedTime(new Date('2026-12-06T05:00Z'));
+  overdueCount = 1;
+  await expect(dashboard.getByText('0 facture(s)')).toBeVisible();
+  await expect(row.getByText("aujourd'hui")).toBeVisible();
+  await expect(ribbon).toHaveCount(0);
+  await dashboard.reload();
+  await expect(dashboard.getByText('1 facture(s)')).toBeVisible();
+  await page.reload();
+  await detail.reload();
+  await expect(row.getByText('En retard', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table').getByText('En retard', { exact: true })).toHaveCount(1);
+  await expect(dueCell).toHaveClass(/text-danger/);
+  await expect(ribbon).toBeVisible();
+  await expect(badge).toBeVisible();
+});

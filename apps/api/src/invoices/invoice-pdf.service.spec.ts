@@ -99,6 +99,26 @@ function firstPageTextRows(pdf: Buffer): string[][] {
 }
 
 describe('InvoicePdfService', () => {
+  it.each([
+    ['2026-12-05', '2026-12-06T04:59Z', false],
+    ['2026-12-05', '2026-12-06T05:00Z', true],
+    ['2026-07-01', '2026-07-02T03:59Z', false],
+    ['2026-07-01', '2026-07-02T04:00Z', true],
+  ] as const)('affiche l’échéance %s et le bandeau à %s', async (day, instant, overdue) => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      jest.setSystemTime(new Date(instant));
+      const pdf = await new InvoicePdfService().generate(
+        { ...invoice, dueDate: day + 'T00:00:00.000Z' }, null,
+      );
+      const rows = firstPageTextRows(pdf).flat();
+      expect(rows).toContain('Échéance : ' + day);
+      expect(rows.includes('PAIEMENT EN RETARD')).toBe(overdue);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('génère un buffer PDF valide', async () => {
     const buf = await new InvoicePdfService().generate(invoice, issuer);
     expect(buf.length).toBeGreaterThan(500);

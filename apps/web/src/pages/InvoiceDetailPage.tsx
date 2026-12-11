@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
   formatBillableMinutes,
+  isInvoiceOverdue,
+  quebecCivilDay,
   formatCents,
   validateInvoiceWorkPeriod,
   type Invoice,
@@ -49,17 +51,11 @@ function formatLineQuantity(line: InvoiceLine): string | number {
     : line.quantity;
 }
 
-/** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
-function isOverdue(invoice: Invoice): boolean {
-  if (invoice.status !== 'ENVOYEE' || !invoice.dueDate) return false;
-  return new Date(invoice.dueDate) < new Date();
-}
-
 /** Ruban d'angle (façon Odoo) selon l'état de la facture. */
-function ribbonFor(invoice: Invoice): { label: string; cls: string } | null {
+function ribbonFor(invoice: Invoice, overdue: boolean): { label: string; cls: string } | null {
   if (invoice.status === 'PAYEE') return { label: 'PAYÉ', cls: 'bg-success' };
   if (invoice.status === 'ANNULEE') return { label: 'ANNULÉ', cls: 'bg-danger' };
-  if (isOverdue(invoice)) return { label: 'EN RETARD', cls: 'bg-warning' };
+  if (overdue) return { label: 'EN RETARD', cls: 'bg-warning' };
   return null;
 }
 
@@ -360,7 +356,8 @@ export function InvoiceDetailPage() {
     }
     setSendModal({ open: true, mode });
   };
-  const ribbon = invoice ? ribbonFor(invoice) : null;
+  const overdue = !!invoice && isInvoiceOverdue(invoice, quebecCivilDay(new Date()));
+  const ribbon = invoice ? ribbonFor(invoice, overdue) : null;
   const client = invoice?.client;
   const cityLine = client
     ? [client.city, client.province, client.postalCode].filter(Boolean).join(' ')
@@ -447,7 +444,7 @@ export function InvoiceDetailPage() {
         <div className="flex justify-end">
           <InvoiceStatusBar
             status={invoice.status}
-            overdue={isOverdue(invoice)}
+            overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
         </div>
@@ -541,7 +538,7 @@ export function InvoiceDetailPage() {
                 {invoice.dueDate && (
                   <div className="flex justify-between gap-4">
                     <dt className="text-muted">Date d'échéance</dt>
-                    <dd className={`text-right ${isOverdue(invoice) ? 'font-medium text-danger' : 'text-fg'}`}>
+                    <dd className={`text-right ${overdue ? 'font-medium text-danger' : 'text-fg'}`}>
                       {invoice.dueDate.slice(0, 10)}
                     </dd>
                   </div>

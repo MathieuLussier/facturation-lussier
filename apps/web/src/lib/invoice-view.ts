@@ -1,4 +1,4 @@
-import type { Invoice, InvoiceStatus } from '@facturation/core';
+import { isInvoiceOverdue, type Invoice, type InvoiceStatus } from '@facturation/core';
 import { INVOICE_STATUS_LABEL } from './invoice-status';
 
 /**
@@ -27,9 +27,10 @@ export interface DueLabelResult {
  * Le jour civil de référence et l'échéance sont représentés à minuit UTC.
  */
 export function relativeDueLabel(
-  { dueDate, status, totalCents }: Pick<Invoice, 'dueDate' | 'status' | 'totalCents'>,
+  invoice: Pick<Invoice, 'dueDate' | 'status' | 'totalCents'>,
   civilDay: Date,
 ): DueLabelResult {
+  const { dueDate } = invoice;
   if (dueDate === null) {
     return { text: '—', overdue: false };
   }
@@ -51,7 +52,7 @@ export function relativeDueLabel(
   const n = Math.abs(diffDays);
   return {
     text: `il y a ${n} jour${n > 1 ? 's' : ''}`,
-    overdue: status === 'ENVOYEE' && totalCents > 0,
+    overdue: isInvoiceOverdue(invoice, civilDay),
   };
 }
 
