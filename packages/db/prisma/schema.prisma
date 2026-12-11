@@ -172,6 +172,7 @@ model Invoice {
   attachments   InvoiceAttachment[]
   emailTrace    InvoiceEmailTrace?
   emailReservation InvoiceEmailReservation?
+  statusHistory InvoiceStatusHistory[]
   createdById   String?
   createdBy     User?         @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now())
@@ -181,6 +182,22 @@ model Invoice {
   @@index([projectId])
   @@index([archivedAt])
   @@map("invoices")
+}
+
+model InvoiceStatusHistory {
+  id             String        @id @default(cuid())
+  invoiceId      String
+  invoice        Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  previousStatus InvoiceStatus
+  newStatus      InvoiceStatus
+  // Identité vérifiée au moment de la transition, conservée si le compte change.
+  actorId        String
+  actorName      String
+  transitionedAt DateTime     @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  note           String?
+
+  @@index([invoiceId, transitionedAt])
+  @@map("invoice_status_history")
 }
 
 enum InvoiceEmailOutcome {
@@ -239,8 +256,14 @@ model InvoiceLine {
   startTime      String?
   endTime        String?
   lunchMinutes   Int?
+  workTruck      String?
+  workDate       DateTime? @db.Date
+  workTicketNumber String?
+  workAttachmentId String?
+  workAttachment InvoiceAttachment? @relation(fields: [workAttachmentId, invoiceId], references: [id, invoiceId], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([invoiceId])
+  @@unique([workAttachmentId, invoiceId])
   @@map("invoice_lines")
 }
 
@@ -249,6 +272,7 @@ model InvoiceAttachment {
   id         String   @id @default(cuid())
   invoiceId  String
   invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  workLine   InvoiceLine?
   /** Nom affiché, éditable par l'utilisateur. */
   fileName   String
   /** Nom du fichier sur disque (unique, non exposé). */
@@ -258,6 +282,7 @@ model InvoiceAttachment {
   createdAt  DateTime @default(now())
 
   @@index([invoiceId])
+  @@unique([id, invoiceId])
   @@map("invoice_attachments")
 }
 

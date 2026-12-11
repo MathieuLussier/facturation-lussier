@@ -5,6 +5,8 @@ import type {
   InvoiceAttachment as DbAttachment,
   InvoiceEmailTrace as DbEmailTrace,
   InvoiceLine as DbLine,
+  InvoiceStatusHistory as DbStatusHistory,
+  Prisma,
   Project as DbProject,
 } from '@prisma/client';
 import type {
@@ -15,6 +17,7 @@ import type {
   InvoiceEmailTrace,
   InvoiceLine,
   InvoiceStatus,
+  InvoiceStatusHistoryEntry,
   PaymentMethod,
   Project,
   ProjectStatus,
@@ -30,6 +33,7 @@ export type InvoiceRow = DbInvoice & {
   project?: DbProjectWithContacts | null;
   billingContact?: DbContact | null;
   emailTrace?: DbEmailTrace | null;
+  statusHistory?: DbStatusHistory[];
 };
 
 /** `include` complet à joindre pour reconstruire une facture de détail. */
@@ -41,6 +45,13 @@ export const INCLUDE_FULL = {
   billingContact: true,
   emailTrace: true,
 };
+
+export const INCLUDE_DETAIL = {
+  ...INCLUDE_FULL,
+  statusHistory: {
+    orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
+  },
+} satisfies Prisma.InvoiceInclude;
 
 function toClient(c: DbClient): Client {
   return {
@@ -67,6 +78,14 @@ function toLine(l: DbLine): InvoiceLine {
   return {
     id: l.id,
     description: l.description,
+    ...(l.workTruck && l.workDate && {
+      workTicket: {
+        truck: l.workTruck,
+        workDate: l.workDate.toISOString().slice(0, 10),
+        ...(l.workTicketNumber && { number: l.workTicketNumber }),
+        ...(l.workAttachmentId && { attachmentId: l.workAttachmentId }),
+      },
+    }),
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
@@ -84,6 +103,18 @@ function toEmailTrace(trace: DbEmailTrace): InvoiceEmailTrace {
     outcome: trace.outcome,
     errorMessage: trace.errorMessage,
     lastSuccessAt: trace.lastSuccessAt?.toISOString() ?? null,
+  };
+}
+
+function toStatusHistoryEntry(entry: DbStatusHistory): InvoiceStatusHistoryEntry {
+  return {
+    id: entry.id,
+    previousStatus: entry.previousStatus,
+    newStatus: entry.newStatus,
+    actorId: entry.actorId,
+    actorName: entry.actorName,
+    transitionedAt: entry.transitionedAt.toISOString(),
+    note: entry.note,
   };
 }
 
@@ -156,6 +187,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
+    statusHistory: row.statusHistory?.map(toStatusHistoryEntry),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     deletable: row.status === 'BROUILLON',
     editable: row.status === 'BROUILLON' || row.status === 'ENVOYEE',

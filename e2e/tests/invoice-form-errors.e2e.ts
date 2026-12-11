@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIResponse, type Page } from '@playwright/test';
-import type { AuthTokens, Client, Invoice, Paginated, Project } from '@facturation/core';
-import { login } from './helpers';
+import { expect, type APIResponse, type Page, type Request } from '@playwright/test';
+import type { Client, Invoice, Paginated, Project } from '@facturation/core';
+import { testWithAuthenticatedSession } from './helpers';
+
+const test = testWithAuthenticatedSession();
 
 const internalDetail = 'Détail interne fictif de la facture';
 const cases = [
@@ -25,11 +27,7 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
   return response.json();
 }
 
-async function setupProject(page: Page) {
-  const loginResponse = page.waitForResponse('**/api/auth/login');
-  await login(page);
-  const tokens: AuthTokens = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${tokens.accessToken}` };
+async function setupProject(page: Page, headers: { Authorization: string }) {
   const post = <T>(path: string, data: object) =>
     read<T>(page.request.post(`/api/${path}`, { headers, data }));
 
@@ -40,7 +38,7 @@ async function setupProject(page: Page) {
     companyId: client.id,
     name: 'Projet fictif',
   });
-  return { tokens, headers, post, client, project };
+  return { post, client, project };
 }
 
 function invoicesLink(page: Page) {
@@ -64,9 +62,9 @@ function pngFile(name: string) {
 }
 
 test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la reprise', async ({
-  page,
+  authenticatedSession: { page, headers },
 }) => {
-  const { tokens, headers, post, client, project } = await setupProject(page);
+  const { post, client, project } = await setupProject(page, headers);
   const draft = await post<Invoice>('invoices', {
     clientId: client.id,
     projectId: project.id,
@@ -91,9 +89,10 @@ test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la re
   await expect(readHeading).toBeVisible();
   await expect(attachment).toBeVisible();
   const documentRequests: string[] = [];
-  page.on('request', (request) => {
+  const recordDocument = (request: Request) => {
     if (request.resourceType() === 'document') documentRequests.push(request.url());
-  });
+  };
+  page.on('request', recordDocument);
 
   const notes = page.getByLabel('Notes', { exact: true });
   const description = page.locator('#line-desc-0');
@@ -166,26 +165,31 @@ test('édite sur la fiche et conserve la saisie et le bon joint jusqu’à la re
   await expect(page.getByText('Notes fictives à conserver', { exact: true })).toBeVisible();
   await expect(attachment).toBeVisible();
   await expect(page).toHaveURL(invoicePath);
+  page.off('request', recordDocument);
   expect(documentRequests).toEqual([]);
   const saved = await read<Invoice>(page.request.get(`/api${invoicePath}`, { headers }));
   expect(saved.notes).toBe('Notes fictives à conserver');
   expect(saved.lines[0]?.description).toBe('Ligne fictive à conserver');
   expect(saved.attachments).toEqual(stored);
 
-  // Le lien direct recharge le document. Réutiliser le jeton valide obtenu au login
-  // pour isoler ce chargement de la limite de refresh partagée par le lot Chromium.
-  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: tokens }), { times: 1 });
+  // Le lien direct recharge le document et doit retrouver la session réelle.
   const legacyEditPath = `${invoicePath}/edit`;
-  const authenticatedSession = page.waitForResponse('**/api/auth/me');
-  await page.goto(legacyEditPath);
-  expect((await authenticatedSession).status()).toBe(200);
+  const [refresh, me] = await Promise.all([
+    page.waitForResponse('**/api/auth/refresh'),
+    page.waitForResponse('**/api/auth/me'),
+    page.goto(legacyEditPath),
+  ]);
+  expect(refresh.status()).toBe(200);
+  expect(me.status()).toBe(200);
   await expect(page).toHaveURL(legacyEditPath);
   await expect(page.getByRole('heading', { name: 'Modifier la facture', exact: true })).toBeVisible();
   await expect(notes).toHaveValue(saved.notes ?? '');
 });
 
-test('crée un brouillon puis vérifie les actions d’une facture non modifiable', async ({ page }) => {
-  const { client, project } = await setupProject(page);
+test('crée un brouillon puis vérifie les actions d’une facture non modifiable', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const { client, project } = await setupProject(page, headers);
   await invoicesLink(page).click();
   await page.getByRole('link', { name: 'Nouvelle facture', exact: true }).click();
   await page.getByLabel('Client *', { exact: true }).selectOption(client.id);
@@ -231,9 +235,9 @@ test('crée un brouillon puis vérifie les actions d’une facture non modifiabl
 });
 
 test('invite à vérifier le brouillon et ses pièces après la perte d’une réponse réussie', async ({
-  page,
+  authenticatedSession: { page, headers },
 }) => {
-  const { headers, client, project } = await setupProject(page);
+  const { client, project } = await setupProject(page, headers);
   const invoices = invoicesLink(page);
   await invoices.click();
   await page.getByRole('link', { name: 'Nouvelle facture' }).click();

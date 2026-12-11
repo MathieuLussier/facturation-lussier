@@ -522,6 +522,7 @@ it('affiche une fiche de lecture ordinaire sans les relations facultatives', asy
   renderInvoice();
   await screen.findByRole('heading', { name: 'FAC-FICTIVE' });
   expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
+  expect(screen.getByText('Aucun changement de statut enregistré.')).toBeDefined();
   expect(fakeFetch).toHaveBeenCalledTimes(1);
 });
 

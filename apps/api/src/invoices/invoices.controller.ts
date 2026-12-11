@@ -24,6 +24,7 @@ import { InvoicesService } from './invoices.service';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
+import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
@@ -45,6 +46,12 @@ export class InvoicesController {
     return this.invoices.list(query);
   }
 
+  @Get('work-tickets')
+  @Header('Cache-Control', 'private, no-store')
+  searchWorkTickets(@Query() query: SearchWorkTicketsQuery) {
+    return this.invoices.searchWorkTickets(query);
+  }
+
   // Doit rester AVANT @Get(':id') sinon « stats » serait capturé comme un id.
   @Get('stats')
   stats(): Promise<InvoiceStats> {
@@ -61,7 +68,7 @@ export class InvoicesController {
 
   @Get(':id')
   findOne(@Param('id') id: string): Promise<Invoice> {
-    return this.invoices.findById(id);
+    return this.invoices.findById(id, { includeStatusHistory: true });
   }
 
   @Get(':id/pdf')
@@ -88,8 +95,12 @@ export class InvoicesController {
   @Post(':id/send')
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
-  send(@Param('id') id: string, @Body() dto: SendInvoiceDto): Promise<SendInvoiceResponse> {
-    return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail);
+  send(
+    @Param('id') id: string,
+    @Body() dto: SendInvoiceDto,
+    @CurrentUser() user: AuthUser,
+  ): Promise<SendInvoiceResponse> {
+    return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail, user);
   }
 
   @Post(':id/remind')
@@ -105,13 +116,17 @@ export class InvoicesController {
   }
 
   @Patch(':id/payment')
-  recordPayment(@Param('id') id: string, @Body() dto: RecordInvoicePaymentDto): Promise<Invoice> {
-    return this.invoices.recordPayment(id, dto);
+  recordPayment(
+    @Param('id') id: string,
+    @Body() dto: RecordInvoicePaymentDto,
+    @CurrentUser() user: AuthUser,
+  ): Promise<Invoice> {
+    return this.invoices.recordPayment(id, dto, user);
   }
 
   @Patch(':id/cancel')
-  cancel(@Param('id') id: string): Promise<Invoice> {
-    return this.invoices.cancel(id);
+  cancel(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<Invoice> {
+    return this.invoices.cancel(id, user);
   }
 
   @Patch(':id/archive')

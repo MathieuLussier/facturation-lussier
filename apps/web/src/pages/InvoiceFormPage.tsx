@@ -13,6 +13,8 @@ import {
   type CreateInvoiceRequest,
   type Invoice,
   type InvoiceWorkPeriod,
+  type InvoiceWorkTicket,
+  type UpdateInvoiceRequest,
   type Product,
   type Project,
 } from '@facturation/core';
@@ -22,11 +24,14 @@ import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
+import { WorkTicketFields } from './invoices/WorkTicketFields';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
 type LinePrice = { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' };
 
 interface LineDraft {
+  id?: string;
+  workTicket?: InvoiceWorkTicket | null;
   description: string;
   quantity: string;
   isHourly: boolean;
@@ -55,6 +60,8 @@ const SELECT_CLASS =
 
 function savedLineDraft(line: Invoice['lines'][number]): LineDraft {
   return {
+    id: line.id,
+    workTicket: line.workTicket,
     description: line.description,
     quantity: String(line.quantity),
     isHourly: Boolean(line.workPeriod),
@@ -132,6 +139,7 @@ type InvoiceFormProps =
       id?: never;
       embedded: {
         invoice: Invoice;
+        attachments?: Invoice['attachments'];
         onSaved: (invoice: Invoice) => void;
         onCancel: () => void;
         onRereadRequired: () => void;
@@ -239,6 +247,14 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const selectedClient = clientOptions.find((client) => client.id === clientId);
   const selectedProject = projectOptions.find((project) => project.id === projectId);
   const invoiceReady = !isEdit || invoice !== null;
+  const attachments = embedded?.attachments ?? invoice?.attachments ?? [];
+  const savedWorkTickets = invoice?.lines.some((line) => line.workTicket);
+  const hasWorkTickets = savedWorkTickets || lines.some((line) => line.workTicket);
+  const canEditTickets =
+    invoice?.status === 'BROUILLON' && Boolean(projectId && projectId === invoice.projectId);
+  const usedAttachmentIds = new Set(
+    lines.flatMap((line) => line.workTicket?.attachmentId ? [line.workTicket.attachmentId] : []),
+  );
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
   const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
@@ -409,7 +425,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     if (!canSubmit || !selectedClient || (isEdit && !invoice)) return;
     setError('');
     setShowWorkPeriodErrors(true);
-    const invoiceLines: CreateInvoiceRequest['lines'] = [];
+    const invoiceLines: NonNullable<UpdateInvoiceRequest['lines']> = [];
     if (!headerOnlyInvoice) {
       if (lines.some((l) => !l.description.trim())) {
         setError('Chaque ligne doit avoir une description.');
@@ -426,7 +442,24 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           setError(`Corrigez la plage horaire de la ligne ${index + 1}.`);
           return;
         }
+        const ticket = line.workTicket;
+        if (ticket && (!ticket.truck.trim() || !ticket.workDate)) {
+          setError(`Ligne ${index + 1} — indiquez le camion et la date des travaux.`);
+          return;
+        }
+        if (
+          invoice?.status === 'BROUILLON' &&
+          ticket?.attachmentId &&
+          !attachments.some((a) => a.id === ticket.attachmentId)
+        ) {
+          setError(`Ligne ${index + 1} — choisissez une pièce encore jointe à cette facture.`);
+          return;
+        }
         invoiceLines.push({
+          ...(hasWorkTickets && line.id && { id: line.id }),
+          ...(invoice?.status === 'BROUILLON' && (ticket || savedWorkTickets) && {
+            workTicket: ticket ?? null,
+          }),
           description: line.description.trim(),
           quantity: period ? period.billableMinutes / 60 : parseQty(line.quantity),
           unitPriceCents: dollarsToCents(unitPrice),
@@ -528,7 +561,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   setBillingContactId('');
                   onProjectChange('');
                 }}
-                disabled={submitting || !invoiceReady || !clients}
+                disabled={submitting || !invoiceReady || !clients || hasWorkTickets}
                 className={SELECT_CLASS}
               >
                 <option value="">— Sélectionner un client —</option>
@@ -548,7 +581,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 id="inv-project"
                 value={projectId}
                 onChange={(e) => onProjectChange(e.target.value)}
-                disabled={submitting || !invoiceReady || !selectedClient || !projects}
+                disabled={submitting || !invoiceReady || !selectedClient || !projects || hasWorkTickets}
                 className={SELECT_CLASS}
               >
                 <option value="">— Sélectionner un projet —</option>
@@ -560,6 +593,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               </select>
             </div>
 
+            {hasWorkTickets && (
+              <p className="text-sm text-muted sm:col-span-2">
+                Le client et le chantier sont liés aux bons de travail de cette facture.
+              </p>
+            )}
             <div className="flex flex-col gap-1">
               <label htmlFor="inv-contact" className="text-sm font-medium text-fg">
                 Contact de facturation
@@ -750,7 +788,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   <button
                     type="button"
                     onClick={() => removeLine(i)}
-                    disabled={displayedLines.length <= 1}
+                    disabled={
+                      displayedLines.length <= 1 || (invoice?.status === 'ENVOYEE' && Boolean(l.workTicket))
+                    }
                     aria-label="Retirer la ligne"
                     className="text-muted hover:text-danger disabled:opacity-30"
                   >
@@ -786,6 +826,15 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       </p>
                     )}
                   </div>
+                )}
+                {canEditTickets && (
+                  <WorkTicketFields
+                    index={i}
+                    ticket={l.workTicket}
+                    attachments={attachments}
+                    usedIds={usedAttachmentIds}
+                    onChange={(workTicket) => setLine(i, { workTicket })}
+                  />
                 )}
               </div>
             ))}

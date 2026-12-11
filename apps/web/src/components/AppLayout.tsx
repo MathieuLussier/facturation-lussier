@@ -2,6 +2,7 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { Button } from '@facturation/ui';
 import {
   Building2,
+  ClipboardList,
   FilePlus2,
   FileText,
   LayoutDashboard,
@@ -27,6 +28,7 @@ const BASE_NAV: NavItem[] = [
   { to: '/', label: 'Accueil', icon: LayoutDashboard, end: true },
   { to: '/clients', label: 'Clients', icon: Users },
   { to: '/invoices', label: 'Factures', icon: FileText },
+  { to: '/bons-de-travail', label: 'Bons de travail', icon: ClipboardList },
   { to: '/produits', label: 'Produits', icon: Package },
   { to: '/achats', label: 'Achats', icon: Receipt },
 ];
