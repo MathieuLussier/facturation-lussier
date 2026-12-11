@@ -182,6 +182,7 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
   const client = await db.client.create({
     data: { companyName: 'Entreprise fictive ' + randomUUID() },
   });
+  let attachmentPath: string | undefined;
   try {
     const project = (name: string) => db.project.create({ data: { name, companyId: client.id } });
     const site = await project('Chantier fictif');
@@ -219,7 +220,17 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
     await create('ENVOYEE', site.id, null);
     const draft = await create('BROUILLON', site.id, 'Camion C');
     const line = draft.lines[0];
-    await db.invoiceLine.update({ where: { id: line.id }, data: { workTicketNumber: null } });
+    await db.invoiceLine.update({
+      where: { id: line.id },
+      data: { startTime: '08:00', endTime: '16:00', lunchMinutes: 0, workTicketNumber: null },
+    });
+    const [attachment] = await read<InvoiceAttachment[]>(
+      page.request.post(`/api/invoices/${draft.id}/attachments`, {
+        headers,
+        multipart: { file: await scan('C') },
+      }),
+    );
+    attachmentPath = `/api/invoices/${draft.id}/attachments/${attachment.id}`;
     const endpoint = '/api/invoices/work-tickets/billed';
     const params = { projectId: site.id, number: '00449' };
     expect((await page.request.get(endpoint, { params })).status()).toBe(401);
@@ -252,7 +263,24 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
       .filter({ hasText: 'Brouillon' });
     await draftRow.click();
     await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    const start = page.getByLabel('Début', { exact: true });
+    const end = page.getByLabel('Fin', { exact: true });
+    const lunch = page.getByLabel('Lunch (minutes)');
+    const piece = page.getByLabel('Pièce jointe du bon');
     const number = page.getByLabel('Numéro du bon');
+    const writes: string[] = [];
+    const invoices = /\/api\/invoices(?:[/?]|$)/;
+    const context = page.context();
+    await context.route(invoices, (route) => {
+      const request = route.request();
+      if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return route.fallback();
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+      return route.abort();
+    });
+    await start.fill('07:00');
+    await end.fill('15:00');
+    await lunch.fill('31');
+    await piece.selectOption({ label: attachment.fileName });
     const warning = page.getByRole('status').filter({ hasText: 'déjà été facturé' });
     let release!: () => void;
     const hold = new Promise<void>((resolve) => {
@@ -288,9 +316,17 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
     const original = await popup;
     await expect(original.getByRole('heading', { name: sent.reference! })).toBeVisible();
     await original.close();
-    expect(
-      (await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).workTicketNumber,
-    ).toBeNull();
+    await expect(start).toHaveValue('07:00');
+    await expect(end).toHaveValue('15:00');
+    await expect(lunch).toHaveValue('31');
+    await expect(number).toHaveValue('00449');
+    await expect(piece).toHaveValue(attachment.id);
+    expect(writes).toEqual([]);
+    expect(await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+      startTime: '08:00', endTime: '16:00', lunchMinutes: 0,
+      workTicketNumber: null, workAttachmentId: null,
+    });
+    await context.unroute(invoices);
     await number.fill('');
     await expect(warning).toHaveCount(0);
     await number.fill('00449');
@@ -304,6 +340,7 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
       (await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).workTicketNumber,
     ).toBe('00449');
   } finally {
+    if (attachmentPath) await page.request.delete(attachmentPath, { headers });
     await db.invoice.deleteMany({ where: { clientId: client.id } });
     await db.project.deleteMany({ where: { companyId: client.id } });
     await db.client.delete({ where: { id: client.id } });
