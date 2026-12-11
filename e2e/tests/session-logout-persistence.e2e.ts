@@ -4,6 +4,7 @@ import { ADMIN_EMAIL, ADMIN_PASSWORD, login } from './helpers';
 test.use({ channel: 'chromium' });
 
 const LOGOUT_URL = '**/api/auth/logout';
+const HOME_STATS_URL = '**/api/invoices/stats';
 const WARNING = 'La révocation de la session côté serveur reste à confirmer.';
 const HISTORY_MARKER = 'facturation.auth.logoutUnconfirmed';
 const SHARED_MARKER = 'facturation.auth.logout';
@@ -36,6 +37,16 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
     if (new URL(request.url()).pathname === '/api/auth/refresh') renewals += 1;
   });
 
+  // La première déconnexion est simulée hors ligne. Les reconnexions et la
+  // révocation confirmée utilisent ensuite l’API de la suite.
+  await page.route('**/api/auth/login', (route) => route.fulfill({
+    headers: { 'Set-Cookie': 'refresh_token=session-fictive; Path=/; HttpOnly; SameSite=Lax' },
+    json: { accessToken: 'acces-fictif-persistence', expiresInSec: 3600 },
+  }), { times: 1 });
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    json: { id: 'compte-fictif-persistence', email: ADMIN_EMAIL, name: 'Compte fictif', role: 'ADMIN' },
+  }), { times: 1 });
+  await page.route(HOME_STATS_URL, (route) => route.fulfill({ json: { countByStatus: {}, recent: [] } }));
   await login(page);
   const otherTab = await context.newPage();
   await otherTab.route('**/login', (route) => route.fulfill({
@@ -86,6 +97,7 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
       expect(renewals).toBe(originalRenewals);
       expect(await refreshCookie()).toEqual(cookie);
 
+      if (!failTab) await page.unroute(HOME_STATS_URL);
       await page.locator('#email').fill(ADMIN_EMAIL);
       await page.locator('#password').fill(ADMIN_PASSWORD);
       await page.getByRole('button', { name: 'Se connecter' }).click();

@@ -59,6 +59,7 @@ const SESSION_COOKIE_LOCK = 'facturation.auth.cookie';
 type LogoutMarker = 'unconfirmed' | 'confirmed';
 type TabSessionMarker = LogoutMarker | 'reconnect' | `resume:${string}`;
 type BrowserSession = { generation: string; logout: LogoutMarker | null };
+type TabIdentity = { user: AuthUser; browserSession: BrowserSession | null | undefined };
 
 // La génération ne change qu'à la connexion ou à la déconnexion. Elle ne
 // contient aucune identité et reste disponible si un événement arrive en retard.
@@ -172,7 +173,8 @@ async function withSessionCookie<T>(run: () => Promise<T>): Promise<T> {
 
 export function AuthProvider({ children }: AuthProviderProps) {
   const location = useLocation();
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [identity, setIdentity] = useState<TabIdentity | null>(null);
+  const activeIdentity = useRef<TabIdentity | null>(null);
   const [status, setStatus] = useState<AuthStatus>('loading');
   const sharedSession = useRef(readBrowserSession());
   const historyLogout = useRef(readHistoryLogout());
@@ -208,13 +210,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (location.pathname === '/login') writeHistoryLogout(historyLogout.current);
   }, [location]);
 
+  const authenticateIdentity = useCallback((user: AuthUser, browserSession: TabIdentity['browserSession']) => {
+    const next = { user, browserSession };
+    activeIdentity.current = next;
+    setIdentity(next);
+    setStatus('authenticated');
+  }, []);
+
   const clearIdentity = useCallback(() => {
     if (refreshTimerRef.current) {
       clearTimeout(refreshTimerRef.current);
     }
     reloadGeneration.current = null;
+    activeIdentity.current = null;
     clearAccessSession();
-    setUser(null);
+    setIdentity(null);
     setStatus('unauthenticated');
   }, []);
 
@@ -322,8 +332,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const userData = await me();
         if (!isCurrent()) return;
         reloadGeneration.current = resumeGenerationFor(sharedSession.current);
-        setUser(userData);
-        setStatus('authenticated');
+        authenticateIdentity(userData, sharedSession.current);
       } catch {
         if (isCurrent()) clearIdentity();
       }
@@ -347,7 +356,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [checkSharedSession, clearIdentity, performRefresh]);
+  }, [authenticateIdentity, checkSharedSession, clearIdentity, performRefresh]);
 
   const login = useCallback(
     (email: string, password: string): Promise<void> => {
@@ -374,8 +383,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!isCurrent()) return;
           refreshBlocked.current = false;
           if (markerPersisted && tabGuardPersisted) reloadGeneration.current = session.generation;
-          setUser(userData);
-          setStatus('authenticated');
+          authenticateIdentity(userData, markerPersisted ? session : undefined);
           scheduleRefresh(tokens.expiresInSec);
         } catch (error) {
           if (isCurrent()) clearIdentity();
@@ -383,13 +391,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
       });
     },
-    [checkSharedSession, clearIdentity, clearTabLogoutWarning, scheduleRefresh],
+    [authenticateIdentity, checkSharedSession, clearIdentity, clearTabLogoutWarning, scheduleRefresh],
   );
 
   const logout = useCallback(async (): Promise<void> => {
+    // Le bouton peut encore afficher une identité déjà invalidée par un autre onglet.
+    if (!identity || activeIdentity.current !== identity) return;
     const accessToken = getAccessToken();
     const sameSession = checkSharedSession();
-    const observedSession = sharedSession.current;
+    const identitySession = identity.browserSession;
     const generation = ++authGeneration.current;
     const attempt = Symbol();
     logoutAttempt.current = attempt;
@@ -407,7 +417,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // Le cookie et le marqueur partagé ne concernent cette déconnexion
         // que si la génération concorde sous le verrou inter-onglets.
         const useCookie = Boolean(navigator.locks) && sameSession && generation === authGeneration.current &&
-          current !== undefined && observedSession !== undefined && current?.generation === observedSession?.generation;
+          current !== undefined && identitySession !== undefined && current?.generation === identitySession?.generation;
         if (!accessToken && !useCookie) return;
 
         const session = useCookie ? newBrowserSession('unconfirmed') : null;
@@ -427,10 +437,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } catch {
       // Le retour de l'API est nécessaire pour confirmer la révocation.
     }
-  }, [checkSharedSession, clearIdentity, clearTabLogoutWarning, setHistoryLogout]);
+  }, [checkSharedSession, clearIdentity, clearTabLogoutWarning, identity, setHistoryLogout]);
 
   const value: AuthContextValue = {
-    user,
+    user: identity?.user ?? null,
     status,
     logoutUnconfirmed: tabLogoutUnconfirmed || sharedLogoutUnconfirmed,
     automaticRenewalAvailable: Boolean(navigator.locks),

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { ADMIN_EMAIL, login } from './helpers';
 
 const LOGOUT_URL = '**/api/auth/logout';
+const SHARED_MARKER = 'facturation.auth.logout';
 const WARNING = 'La révocation de la session côté serveur reste à confirmer.';
 const isClients = (url: URL) => url.pathname === '/api/clients/directory';
 
@@ -9,6 +10,7 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
   await context.addInitScript(() => {
     let delayed = false;
     window.addEventListener('auth-test-delay', () => { delayed = true; });
+    window.addEventListener('auth-test-resume', () => { delayed = false; });
     window.addEventListener('storage', (event) => {
       if (delayed && event.key === 'facturation.auth.logout') event.stopImmediatePropagation();
     }, true);
@@ -21,7 +23,10 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
   const offline = await context.newPage();
   await offline.goto('/');
   await expect(offline.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
-  for (const olderTab of [page, offline]) {
+  const invalidated = await context.newPage();
+  await invalidated.goto('/');
+  await expect(invalidated.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+  for (const olderTab of [page, offline, invalidated]) {
     await olderTab.evaluate(() => window.dispatchEvent(new Event('auth-test-delay')));
   }
 
@@ -49,6 +54,28 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
     expect(markers.shared).toMatch(/:active$/);
     const cookie = await refreshCookie();
     expect(cookie).toBeDefined();
+
+    let unexpectedLogoutRequests = 0;
+    await test.step('clic sur le bouton encore affiché après invalidation de son identité', async () => {
+      await invalidated.route(/\/api\/auth\/logout(?:\/session)?$/, (route) => {
+        unexpectedLogoutRequests += 1;
+        return route.abort();
+      });
+      const clickDelivered = await invalidated.getByRole('button', { name: 'Déconnexion' }).evaluate((button, key) => {
+        let clicked = false;
+        button.addEventListener('click', () => { clicked = true; }, { once: true });
+        window.dispatchEvent(new Event('auth-test-resume'));
+        window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
+        // Le clic suit la notification dans le même tour, avant le retrait du bouton.
+        if (button.isConnected) (button as HTMLButtonElement).click();
+        return clicked;
+      }, SHARED_MARKER);
+      expect(clickDelivered).toBe(true);
+      await expect(invalidated).toHaveURL(/\/login$/);
+      await expect(invalidated.getByText(ADMIN_EMAIL, { exact: true })).toHaveCount(0);
+      expect(await readMarkers()).toEqual(markers);
+      expect(await refreshCookie()).toEqual(cookie);
+    });
 
     await test.step('échec réseau dans le premier ancien onglet', async () => {
       await expect(offline.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
@@ -90,6 +117,7 @@ test('la déconnexion d’un ancien onglet préserve la nouvelle session', async
     expect((await newResponse).status()).toBe(200);
     await newer.reload();
     await expect(newer.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
+    expect(unexpectedLogoutRequests).toBe(0);
   } finally {
     releaseClients();
   }
