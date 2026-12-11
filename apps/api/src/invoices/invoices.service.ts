@@ -26,6 +26,7 @@ import { accountingCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
+import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import { resolveWorkTickets } from './invoice-work-tickets';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
@@ -77,6 +78,39 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 @Injectable()
 export class InvoicesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async billedWorkTickets({ projectId, number, lineId }: BilledWorkTicketsQuery) {
+    const rows = await this.prisma.client.invoiceLine.findMany({
+      where: {
+        invoice: { projectId, status: { in: ['ENVOYEE', 'PAYEE'] }, reference: { not: null } },
+        workTicketNumber: number,
+        workDate: { not: null },
+        workTruck: { not: null },
+        ...(lineId && { id: { not: lineId } }),
+      },
+      select: {
+        id: true,
+        invoiceId: true,
+        invoice: { select: { reference: true } },
+        workDate: true,
+        workTruck: true,
+      },
+      orderBy: [{ workDate: 'desc' }, { id: 'asc' }],
+    });
+    return rows.flatMap(({ id, invoiceId, invoice, workDate, workTruck }) =>
+      invoice.reference?.trim() && workDate && workTruck?.trim()
+        ? [
+            {
+              id,
+              invoiceId,
+              reference: invoice.reference,
+              workDate: workDate.toISOString().slice(0, 10),
+              truck: workTruck,
+            },
+          ]
+        : [],
+    );
+  }
 
   async searchWorkTickets({
     number,

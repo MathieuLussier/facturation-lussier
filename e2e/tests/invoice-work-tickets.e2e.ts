@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type APIResponse } from '@playwright/test';
+import { PrismaClient, type InvoiceStatus } from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import type { Client, Invoice, InvoiceAttachment, Project } from '@facturation/core';
 import { testWithAuthenticatedSession } from './helpers';
@@ -171,6 +172,180 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
   expect(removed.lines[1].id).toBe(saved.lines[1].id);
   expect(removed.lines[1].workTicket).toBeUndefined();
   expect(removed.attachments).toEqual(saved.attachments);
+});
+
+test('avertit à la saisie et conserve deux carnets sur le même chantier', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const db = new PrismaClient();
+  const client = await db.client.create({
+    data: { companyName: 'Entreprise fictive ' + randomUUID() },
+  });
+  let attachmentPath: string | undefined;
+  try {
+    const project = (name: string) => db.project.create({ data: { name, companyId: client.id } });
+    const site = await project('Chantier fictif');
+    const other = await project('Autre chantier fictif');
+    const create = (
+      status: InvoiceStatus,
+      projectId = site.id,
+      truck: string | null = 'Camion A',
+    ) =>
+      db.invoice.create({
+        data: {
+          status,
+          projectId,
+          clientId: client.id,
+          issueDate: new Date('2032-01-10'),
+          reference: status === 'BROUILLON' ? null : 'TEST-' + randomUUID(),
+          lines: {
+            create: {
+              quantity: 1,
+              description: 'Transport fictif',
+              unitPriceCents: 100,
+              amountCents: 100,
+              workDate: new Date('2032-01-08'),
+              workTruck: truck,
+              workTicketNumber: '00449',
+            },
+          },
+        },
+        include: { lines: true },
+      });
+    const sent = await create('ENVOYEE');
+    const paid = await create('PAYEE', site.id, 'Camion B');
+    await create('ANNULEE');
+    await create('ENVOYEE', other.id);
+    await create('ENVOYEE', site.id, null);
+    const draft = await create('BROUILLON', site.id, 'Camion C');
+    const line = draft.lines[0];
+    await db.invoiceLine.update({
+      where: { id: line.id },
+      data: { startTime: '08:00', endTime: '16:00', lunchMinutes: 0, workTicketNumber: null },
+    });
+    const [attachment] = await read<InvoiceAttachment[]>(
+      page.request.post(`/api/invoices/${draft.id}/attachments`, {
+        headers,
+        multipart: { file: await scan('C') },
+      }),
+    );
+    attachmentPath = `/api/invoices/${draft.id}/attachments/${attachment.id}`;
+    const endpoint = '/api/invoices/work-tickets/billed';
+    const params = { projectId: site.id, number: '00449' };
+    expect((await page.request.get(endpoint, { params })).status()).toBe(401);
+    const lookup = async (overrides: Record<string, string> = {}) => {
+      const result = await page.request.get(endpoint, {
+        headers,
+        params: { ...params, ...overrides },
+      });
+      await expect(result).toBeOK();
+      return result.json();
+    };
+    expect(await lookup({ lineId: paid.lines[0].id })).toEqual([
+      {
+        id: sent.lines[0].id,
+        invoiceId: sent.id,
+        reference: sent.reference,
+        workDate: '2032-01-08',
+        truck: 'Camion A',
+      },
+    ]);
+    expect(await lookup({ number: '449' })).toEqual([]);
+    await page
+      .getByRole('navigation')
+      .first()
+      .getByRole('link', { name: 'Factures', exact: true })
+      .click();
+    const draftRow = page
+      .getByRole('row')
+      .filter({ hasText: client.companyName })
+      .filter({ hasText: 'Brouillon' });
+    await draftRow.click();
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    const start = page.getByLabel('Début', { exact: true });
+    const end = page.getByLabel('Fin', { exact: true });
+    const lunch = page.getByLabel('Lunch (minutes)');
+    const piece = page.getByLabel('Pièce jointe du bon');
+    const number = page.getByLabel('Numéro du bon');
+    const writes: string[] = [];
+    const invoices = /\/api\/invoices(?:[/?]|$)/;
+    const context = page.context();
+    await context.route(invoices, (route) => {
+      const request = route.request();
+      if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return route.fallback();
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+      return route.abort();
+    });
+    await start.fill('07:00');
+    await end.fill('15:00');
+    await lunch.fill('31');
+    await piece.selectOption({ label: attachment.fileName });
+    const warning = page.getByRole('status').filter({ hasText: 'déjà été facturé' });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pattern = '**/work-tickets/billed?**';
+    await page.route(
+      pattern,
+      async (route) => {
+        const response = await route.fetch();
+        await hold;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    const started = page.waitForRequest((r) => r.url().includes(endpoint));
+    await number.fill('00449');
+    await started;
+    await number.fill('449');
+    const oldResponse = page.waitForResponse(
+      (r) => new URL(r.url()).searchParams.get('number') === '00449',
+    );
+    release();
+    await oldResponse;
+    await expect(warning).toHaveCount(0);
+    await number.fill('00449');
+    await expect(warning.getByRole('link')).toHaveCount(2);
+    await expect(warning).toContainText('Camion A');
+    await expect(warning).toContainText('Camion B');
+    await expect(warning).toContainText('2032-01-08');
+    const popup = page.waitForEvent('popup');
+    await warning.getByRole('link', { name: sent.reference! }).click();
+    const original = await popup;
+    await expect(original.getByRole('heading', { name: sent.reference! })).toBeVisible();
+    await original.close();
+    await expect(start).toHaveValue('07:00');
+    await expect(end).toHaveValue('15:00');
+    await expect(lunch).toHaveValue('31');
+    await expect(number).toHaveValue('00449');
+    await expect(piece).toHaveValue(attachment.id);
+    expect(writes).toEqual([]);
+    expect(await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+      startTime: '08:00', endTime: '16:00', lunchMinutes: 0,
+      workTicketNumber: null, workAttachmentId: null,
+    });
+    await context.unroute(invoices);
+    await number.fill('');
+    await expect(warning).toHaveCount(0);
+    await number.fill('00449');
+    await expect(warning).toBeVisible();
+    const saved = page.waitForResponse((r) =>
+      new URL(r.url()).pathname === '/api/invoices/' + draft.id && r.request().method() === 'PATCH',
+    );
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    expect(
+      (await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).workTicketNumber,
+    ).toBe('00449');
+  } finally {
+    if (attachmentPath) await page.request.delete(attachmentPath, { headers });
+    await db.invoice.deleteMany({ where: { clientId: client.id } });
+    await db.project.deleteMany({ where: { companyId: client.id } });
+    await db.client.delete({ where: { id: client.id } });
+    await db.$disconnect();
+  }
 });
 
 test('vérifie les bons de la sélection avant le premier envoi', async ({
