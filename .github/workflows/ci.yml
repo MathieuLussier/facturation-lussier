@@ -146,6 +146,20 @@ jobs:
         run: |
           npm run -w @facturation/web dev &
           api_pid=
+          purchase_specs='(purchase-receipts|purchases)\.e2e\.ts'
+          run_e2e() {
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost:4001/health >/dev/null 2>&1 &&
+                 curl -fsS http://localhost:4000 >/dev/null 2>&1; then
+                break
+              fi
+              sleep 2
+            done
+            curl -fsS http://localhost:4001/health >/dev/null
+            curl -fsS http://localhost:4000 >/dev/null
+            npm run test:e2e -- --retries=0 --trace=retain-on-failure "$@"
+            stop_api
+          }
           stop_api() {
             if [ -n "$api_pid" ]; then
               kill "$api_pid" 2>/dev/null || true
@@ -159,18 +173,12 @@ jobs:
           for shard in 1/2 2/2; do
             (cd apps/api && API_PORT=4001 exec node dist/main.js) &
             api_pid=$!
-            for i in $(seq 1 30); do
-              if curl -fsS http://localhost:4001/health >/dev/null 2>&1 &&
-                 curl -fsS http://localhost:4000 >/dev/null 2>&1; then
-                break
-              fi
-              sleep 2
-            done
-            curl -fsS http://localhost:4001/health >/dev/null
-            curl -fsS http://localhost:4000 >/dev/null
-            npm run test:e2e -- --shard="$shard"
-            stop_api
+            run_e2e --shard="$shard" --grep-invert "$purchase_specs"
           done
+          # Les rechargements d'Achats utilisent leur propre instance de l'API.
+          (cd apps/api && API_PORT=4001 exec node dist/main.js) &
+          api_pid=$!
+          run_e2e --grep "$purchase_specs"
 
       - name: Upload Playwright report on failure
         if: failure()
