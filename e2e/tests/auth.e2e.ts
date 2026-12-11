@@ -4,13 +4,7 @@ import { ADMIN_EMAIL, login } from './helpers';
 
 const UNKNOWN_EMAIL = 'compte-inexistant@example.invalid';
 
-// Le démarrage de ces scénarios se fait dans un contexte neuf, sans cookie.
-async function stubInitialMissingSession(page: Page) {
-  await page.route('**/api/auth/refresh', (route) => route.fulfill({ status: 401 }), { times: 1 });
-}
-
 async function fillLogin(page: Page, email = UNKNOWN_EMAIL) {
-  await stubInitialMissingSession(page);
   await page.goto('/login');
   await page.locator('#email').fill(email);
   await page.locator('#password').fill('mauvais-mot-de-passe');
@@ -85,7 +79,6 @@ test('les onglets écartent l’ancienne identité et les requêtes après recon
     }, true);
   });
 
-  await stubInitialMissingSession(page);
   const loginResponse = page.waitForResponse('**/api/auth/login');
   await login(page);
   const { accessToken } = await (await loginResponse).json();
@@ -168,7 +161,6 @@ test('les onglets écartent l’ancienne identité et les requêtes après recon
 });
 
 test('une déconnexion hors ligne reste locale après rechargement', async ({ page }) => {
-  await stubInitialMissingSession(page);
   await login(page);
   await page.route('**/api/auth/logout', (route) => route.abort('internetdisconnected'));
 
@@ -187,7 +179,6 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
   browser,
   baseURL,
 }) => {
-  await stubInitialMissingSession(page);
   const loginResponse = page.waitForResponse('**/api/auth/login');
   await login(page);
   const { accessToken } = await (await loginResponse).json();
@@ -203,7 +194,6 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
   const memberContext = await browser.newContext({ baseURL });
   try {
     const member = await memberContext.newPage();
-    await stubInitialMissingSession(member);
     await member.goto('/login');
     await member.locator('#email').fill(email);
     await member.locator('#password').fill(password);
@@ -221,7 +211,9 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
     expect((await resetResponse).status()).toBe(204);
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
+    const renewal = member.waitForResponse('**/api/auth/refresh');
     await member.reload();
+    expect((await renewal).status()).toBe(401);
     await expect(member).toHaveURL(/\/login/);
     await expect(page).toHaveURL(/\/users/);
   } finally {
