@@ -295,8 +295,11 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
     await expect(warning).toHaveCount(0);
     await number.fill('00449');
     await expect(warning).toBeVisible();
+    const saved = page.waitForResponse((r) =>
+      new URL(r.url()).pathname === '/api/invoices/' + draft.id && r.request().method() === 'PATCH',
+    );
     await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
-    await expect(page).toHaveURL('/invoices/' + draft.id);
+    expect((await saved).status()).toBe(200);
     expect(
       (await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).workTicketNumber,
     ).toBe('00449');
