@@ -4,7 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,6 +118,48 @@ describe('Reprise des téléversements de reçus', () => {
     const response = await upload(id).attach('file', previousFile, 'recu-fictif.png').expect(200);
     return { id, receiptId: (response.body as { id: string }).id };
   }
+
+  it('synchronise la racine vide et le reçu publié avant la première référence SQL', async () => {
+    expect(await readdir(directory)).toEqual([]);
+    const completed: string[] = [];
+    const open = fs.open.bind(fs);
+    jest.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+      const handle = await open(path, flags, mode);
+      if (typeof path === 'string') {
+        const sync = handle.sync.bind(handle);
+        jest.spyOn(handle, 'sync').mockImplementation(async () => {
+          await sync();
+          completed.push(path);
+        });
+      }
+      return handle;
+    });
+
+    const transaction = prisma.client.$transaction.bind(prisma.client);
+    jest.spyOn(prisma.client, '$transaction').mockImplementationOnce((run, options) =>
+      transaction(async (tx) => {
+        const update = tx.purchase.update.bind(tx.purchase);
+        jest.spyOn(tx.purchase, 'update').mockImplementationOnce((input) => {
+          completed.push('SQL');
+          return update(input);
+        });
+        return run(tx);
+      }, options),
+    );
+
+    const purchase = await purchaseWithReceipt();
+    const sql = completed.indexOf('SQL');
+    expect(sql).toBeGreaterThanOrEqual(0);
+    const beforeSql = completed.slice(0, sql);
+    const storageChain = [receiptPath('.'), join(directory, 'storage'), directory];
+    expect(beforeSql.filter((path) => storageChain.includes(path)).slice(-3)).toEqual(storageChain);
+    const publishedFile = beforeSql.indexOf(receiptPath(join(purchase.receiptId, 'file')));
+    expect(publishedFile).toBeGreaterThan(beforeSql.lastIndexOf(directory));
+    expect(beforeSql.indexOf(receiptPath(purchase.receiptId))).toBeGreaterThan(publishedFile);
+    expect((await download(purchase.id, purchase.receiptId).expect(200)).body).toEqual(
+      previousFile,
+    );
+  });
 
   it.each(['avant le journal', 'pendant son écriture', 'après le journal'])(
     'retire au redémarrage les résidus abandonnés %s',

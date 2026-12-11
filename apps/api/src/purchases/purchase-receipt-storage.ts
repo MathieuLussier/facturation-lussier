@@ -56,6 +56,9 @@ export async function removeReceiptFile(receiptId: string): Promise<void> {
 
 export async function syncReceiptStorage(): Promise<void> {
   const root = receiptPath('.');
+  const storage = dirname(root);
   await syncReceiptPath(root);
-  await syncReceiptPath(dirname(root));
+  await syncReceiptPath(storage);
+  // Le premier téléversement peut avoir créé storage avec un mkdir récursif.
+  await syncReceiptPath(dirname(storage));
 }
