@@ -1,20 +1,26 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useLayoutEffect, useState, type FormEvent } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { passwordResetLengthError } from '@facturation/core';
 import { Button, Card, Input } from '@facturation/ui';
 import { buildApiPath } from '../lib/api';
 
 export function PasswordResetPage({ confirm }: { confirm: boolean }) {
-  const [token] = useState(() => window.location.hash.slice(1));
+  const location = useLocation();
+  const token = confirm ? location.hash.slice(1) : '';
+
+  useLayoutEffect(() => {
+    if (confirm && window.location.hash) {
+      window.history.replaceState(window.history.state, '', location.pathname + location.search);
+    }
+  }, [confirm, location]);
+
+  return <PasswordResetForm key={JSON.stringify([confirm, location.key, token])} confirm={confirm} token={token} />;
+}
+
+function PasswordResetForm({ confirm, token }: { confirm: boolean; token: string }) {
   const [done, setDone] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (confirm && window.location.hash) {
-      window.history.replaceState(window.history.state, '', window.location.pathname);
-    }
-  }, [confirm]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

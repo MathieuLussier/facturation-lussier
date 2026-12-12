@@ -243,3 +243,33 @@ for (const [format, valid] of [['ASCII', 'a'.repeat(72)], ['Unicode', 'é'.repea
     expect(submissions).toBe(1);
   });
 }
+
+test('réinitialisation : un second lien dans le même onglet rétablit le formulaire', async ({ page }) => {
+  const received: string[] = [];
+  await page.route('**/api/auth/password-reset/confirm', async (route) => {
+    received.push(route.request().postDataJSON().token);
+    await route.fulfill({ status: 204 });
+  });
+  const first = 'premier-lien-fictif';
+  const second = 'second-lien-fictif';
+  await page.goto('/reinitialisation#' + first);
+  const password = page.getByLabel(/Nouveau mot de passe/);
+  const submit = page.getByRole('button', { name: 'Confirmer le changement' });
+  const success = page.getByText('Mot de passe modifié. Connectez-vous de nouveau.');
+  await expect(page).toHaveURL(/\/reinitialisation$/);
+  await password.fill('Premier-fictif');
+  await submit.click();
+  await expect(success).toBeVisible();
+
+  const documentBefore = await page.evaluateHandle(() => document);
+  await page.goto('/reinitialisation#' + second);
+  expect(await documentBefore.evaluate((before) => before === document)).toBe(true);
+  await expect(page).toHaveURL(/\/reinitialisation$/);
+  await expect(success).toBeHidden();
+  await expect(password).toHaveValue('');
+  expect(received).toEqual([first]);
+  await password.fill('Second-fictif');
+  await submit.click();
+  await expect(success).toBeVisible();
+  expect(received).toEqual([first, second]);
+});
