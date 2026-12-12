@@ -41,7 +41,13 @@ const invoice: Invoice = {
   qstCents: 998,
   totalCents: 11498,
   lines: [
-    { id: 'l1', description: 'Consultation', quantity: 2, unitPriceCents: 5000, amountCents: 10000 },
+    {
+      id: 'l1',
+      description: 'Consultation',
+      quantity: 2,
+      unitPriceCents: 5000,
+      amountCents: 10000,
+    },
   ],
   archivedAt: null,
   createdAt: '2026-02-01T00:00:00.000Z',
@@ -65,37 +71,40 @@ const issuer: IssuerProfile = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-/** Regroupe le texte dessiné par PDFKit sur la même ligne de base dans la première page. */
-function firstPageTextRows(pdf: Buffer): string[][] {
+// Les coordonnées PDF partent du bas. Trier par position vérifie l'alignement
+// visible, indépendamment de l'ordre dans lequel les cellules ont été dessinées.
+function pageTextRows(pdf: Buffer) {
   const source = pdf.toString('latin1');
-  const contentsId = /^\/Contents (\d+) 0 R$/m.exec(source)?.[1];
-  const streamHeader =
-    contentsId &&
-    new RegExp(
-      `^${contentsId} 0 obj\n<<\n/Length (\\d+)\n/Filter /FlateDecode\n>>\nstream\n`,
+  return Array.from(source.matchAll(/^\/Contents (\d+) 0 R$/gm), ([, contentsId]) => {
+    const streamHeader = new RegExp(
+      `^${contentsId} 0 obj\\n<<\\n/Length (\\d+)\\n/Filter /FlateDecode\\n>>\\nstream\\n`,
       'm',
     ).exec(source);
-  if (!streamHeader) throw new Error('Flux de la première page introuvable');
-
-  const start = streamHeader.index + streamHeader[0].length;
-  const content = inflateSync(pdf.subarray(start, start + Number(streamHeader[1]))).toString(
-    'latin1',
-  );
-  const rows = new Map<string, string[]>();
-  const textRuns = content.matchAll(
-    /^1 0 0 1 [\d.]+ ([\d.]+) Tm\n\/F\d+ [\d.]+ Tf\n\[(.*)\] TJ$/gm,
-  );
-  for (const [, baseline, textArray] of textRuns) {
-    if (baseline === undefined || textArray === undefined) continue;
-    const cell = [...textArray.matchAll(/<([\da-f]+)>/gi)]
-      .map((part) => Buffer.from(part[1] ?? '', 'hex').toString('latin1'))
-      .join('')
-      .replaceAll('\u00a0', ' ');
-    const row = rows.get(baseline) ?? [];
-    row.push(cell);
-    rows.set(baseline, row);
-  }
-  return [...rows.values()];
+    if (!streamHeader) throw new Error('Flux de page introuvable');
+    const start = streamHeader.index + streamHeader[0].length;
+    const content = inflateSync(pdf.subarray(start, start + Number(streamHeader[1]))).toString(
+      'latin1',
+    );
+    const rows = new Map<number, { x: number; text: string }[]>();
+    for (const [, x, y, array] of content.matchAll(
+      /^1 0 0 1 ([\d.]+) ([\d.]+) Tm\n\/F\d+ [\d.]+ Tf\n\[(.*)\] TJ$/gm,
+    )) {
+      const text = [...array!.matchAll(/<([\da-f]+)>/gi)]
+        .map((part) => Buffer.from(part[1]!, 'hex').toString('latin1'))
+        .join('')
+        .replaceAll('\u00a0', ' ');
+      const baseline = Number(y);
+      const cells = rows.get(baseline) ?? [];
+      cells.push({ x: Number(x), text });
+      rows.set(baseline, cells);
+    }
+    return [...rows]
+      .sort(([a], [b]) => b - a)
+      .map(([baseline, cells]) => ({
+        baseline,
+        cells: cells.sort((a, b) => a.x - b.x).map(({ text }) => text),
+      }));
+  });
 }
 
 describe('InvoicePdfService', () => {
@@ -150,14 +159,86 @@ describe('InvoicePdfService', () => {
       qstCents: 10882,
       totalCents: 125428,
     };
-    const rows = firstPageTextRows(await new InvoicePdfService().generate(mixedInvoice, issuer));
+    const [page] = pageTextRows(await new InvoicePdfService().generate(mixedInvoice, issuer));
+    const rows = page!.map(({ cells }) => cells);
     const firstLine = rows.findIndex((row) => row[0] === 'Intervention horaire');
     expect(firstLine).toBeGreaterThanOrEqual(0);
-    expect(rows.slice(firstLine, firstLine + 3)).toEqual([
+    expect(rows.slice(firstLine, firstLine + 2)).toEqual([
       ['Intervention horaire', '7 h 29', '132,75 $', '993,41 $'],
       ['Transport à la tonne', '12.5', '7,80 $', '97,50 $'],
-      ['Sous-total', '1 090,91 $'],
     ]);
+    expect(rows.slice(firstLine + 2)).toContainEqual(['Sous-total', '1 090,91 $']);
+  });
+
+  it('place les deux inscriptions une seule fois dans les remarques, et conserve les montants enregistrés', async () => {
+    const pages = pageTextRows(await new InvoicePdfService().generate(invoice, issuer));
+    expect(pages).toHaveLength(1);
+    const cells = pages.flat().flatMap((row) => row.cells);
+    const text = cells.join(' ');
+    expect(text).toMatch(
+      /Remarques.*No TPS : 123456789RT0001.*No TVQ : 1234567890TQ0001.*Notes : Merci/,
+    );
+    expect(cells).toContain('Consultation');
+    expect(text.indexOf('Consultation')).toBeLessThan(text.indexOf('Remarques'));
+    for (const total of [
+      ['Sous-total', '100,00 $'],
+      ['TPS (5 %)', '5,00 $'],
+      ['TVQ (9,975 %)', '9,98 $'],
+      ['Total', '114,98 $'],
+    ]) {
+      expect(pages[0]!.map((row) => row.cells)).toContainEqual(total);
+    }
+    for (const number of [issuer.gstNumber!, issuer.qstNumber!]) {
+      expect(text.split(number)).toHaveLength(2);
+    }
+  });
+
+  it('saute sous la description la plus haute et répète les colonnes après un saut de page', async () => {
+    const lines = Array.from({ length: 48 }, (_, index) => ({
+      ...invoice.lines[0]!,
+      description: `Service ${index + 1} - camion fictif, livraison au chantier de démonstration avec le bon B${index + 1}.`,
+    }));
+    const pages = pageTextRows(
+      await new InvoicePdfService().generate({ ...invoice, lines }, issuer),
+    );
+    expect(pages.length).toBeGreaterThan(1);
+    const observed: string[] = [];
+    for (const [index, rows] of pages.entries()) {
+      expect(rows.at(-1)?.cells).toEqual([`Page ${index + 1} / ${pages.length}`]);
+      const header = rows.findIndex((row) => row.cells[0] === 'Description');
+      rows.forEach(({ cells, baseline }, pos) => {
+        if (!cells[0]?.startsWith('Service ')) return;
+        expect(header).toBeGreaterThanOrEqual(0);
+        expect(header).toBeLessThan(pos);
+        expect(cells.slice(1)).toEqual(['2', '50,00 $', '100,00 $']);
+        const end = rows[pos + 1]!;
+        observed.push(cells[0].trimEnd() + ' ' + end.cells.join(' '));
+        expect(baseline - end.baseline).toBeGreaterThanOrEqual(9);
+        expect(end.baseline - rows[pos + 2]!.baseline).toBeGreaterThanOrEqual(9);
+      });
+    }
+    expect(observed).toEqual(lines.map((line) => line.description));
+  });
+
+  it('laisse une très longue description et les notes se poursuivre sur les pages suivantes', async () => {
+    const description = Array.from({ length: 90 }, (_, i) => `D${i}`).join('\n');
+    const notes = Array.from({ length: 100 }, (_, i) => `Note ${i}`).join('\n');
+    const lines = [{ ...invoice.lines[0]!, description }, ...invoice.lines];
+    const pages = pageTextRows(
+      await new InvoicePdfService().generate(
+        { ...invoice, lines, notes },
+        { ...issuer, gstNumber: null },
+      ),
+    );
+    const cells = pages.flat().flatMap((row) => row.cells);
+    expect(cells.filter((cell) => /^D\d+$/.test(cell))).toEqual(description.split('\n'));
+    expect(cells.indexOf('D89')).toBeLessThan(cells.indexOf('Consultation'));
+    expect(cells).toContain(`No TVQ : ${issuer.qstNumber}`);
+    expect(cells.join(' ')).not.toContain('No TPS');
+    expect(cells.filter((cell) => cell.startsWith('Note ') || cell.startsWith('Notes :'))).toEqual(
+      `Notes : ${notes}`.split('\n'),
+    );
+    expect(cells.at(-1)).toBe(`Page ${pages.length} / ${pages.length}`);
   });
 
   it('fonctionne même sans profil émetteur', async () => {

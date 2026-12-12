@@ -48,9 +48,9 @@ function resolveLogoPath(issuer: IssuerProfile | null): string | null {
 
 @Injectable()
 export class InvoicePdfService {
-  /** Génère le PDF d'une facture (en-tête émetteur + TPS/TVQ, lignes, totaux). */
+  /** Génère le PDF d'une facture (émetteur, lignes, totaux et remarques). */
   generate(invoice: Invoice, issuer: IssuerProfile | null): Promise<Buffer> {
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
+    const doc = new PDFDocument({ size: 'A4', margin: 50, bufferPages: true });
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
     const done = new Promise<Buffer>((resolve, reject) => {
@@ -70,22 +70,26 @@ export class InvoicePdfService {
     }
 
     // En-tête de l'émetteur
-    doc.font('Helvetica-Bold').fontSize(18).text(issuer?.legalName ?? 'Lussier Facturation');
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(18)
+      .text(issuer?.legalName ?? 'Lussier Facturation');
     doc.font('Helvetica').fontSize(9).fillColor('#555555');
     const issuerLines = [
       issuer?.addressLine,
       [issuer?.city, issuer?.province, issuer?.postalCode].filter(Boolean).join(', ') || null,
       issuer?.email,
       issuer?.phone,
-      issuer?.gstNumber ? `No TPS : ${issuer.gstNumber}` : null,
-      issuer?.qstNumber ? `No TVQ : ${issuer.qstNumber}` : null,
     ].filter((l): l is string => Boolean(l));
     issuerLines.forEach((l) => doc.text(l));
     doc.fillColor('#000000');
 
     // Titre (référence officielle « FAC-AAAA-NNNN » ou « BROUILLON » si non finalisée)
     doc.moveDown(1.2);
-    doc.font('Helvetica-Bold').fontSize(16).text(`FACTURE ${invoice.reference ?? 'BROUILLON'}`);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(16)
+      .text(`FACTURE ${invoice.reference ?? 'BROUILLON'}`);
     doc.font('Helvetica').fontSize(9).fillColor('#555555');
     doc.text(`Statut : ${STATUS_LABEL[invoice.status]}`);
     doc.text(`Date d'émission : ${invoice.issueDate.slice(0, 10)}`);
@@ -137,32 +141,78 @@ export class InvoicePdfService {
 
     // Lignes
     doc.moveDown(1.2);
-    const headerY = doc.y;
-    doc.font('Helvetica-Bold').fontSize(9).fillColor('#555555');
-    doc.text('Description', 50, headerY, { width: 270 });
-    doc.text('Qté', 330, headerY, { width: 50, align: 'right' });
-    doc.text('Prix unit.', 390, headerY, { width: 70, align: 'right' });
-    doc.text('Montant', 470, headerY, { width: 80, align: 'right' });
-    doc.moveTo(50, headerY + 14).lineTo(550, headerY + 14).strokeColor('#cccccc').stroke();
-    doc.font('Helvetica').fillColor('#000000');
+    const descriptionWidth = 270;
+    const numberColumns = [
+      { label: 'Qté', x: 330, width: 50 },
+      { label: 'Prix unit.', x: 390, width: 70 },
+      { label: 'Montant', x: 470, width: 80 },
+    ] as const;
+    const pageBottom = doc.page.height - doc.page.margins.bottom;
+    const headerHeight = 20;
+    const drawHeader = () => {
+      const y = doc.y;
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#555555');
+      doc.text('Description', 50, y, { width: descriptionWidth });
+      for (const { label, x, width } of numberColumns) {
+        doc.text(label, x, y, { width, align: 'right' });
+      }
+      doc
+        .moveTo(50, y + 14)
+        .lineTo(550, y + 14)
+        .strokeColor('#cccccc')
+        .stroke();
+      doc.font('Helvetica').fillColor('#000000');
+      doc.y = y + headerHeight;
+    };
 
-    let y = headerY + 20;
-    invoice.lines.forEach((l) => {
+    let needsHeader = true;
+    for (const l of invoice.lines) {
       const period = l.workPeriod && validateInvoiceWorkPeriod(l.workPeriod);
       const quantity =
         period && 'billableMinutes' in period
           ? formatBillableMinutes(period.billableMinutes)
           : String(l.quantity);
-      doc.fontSize(9);
-      doc.text(l.description, 50, y, { width: 270 });
-      doc.text(quantity, 330, y, { width: 50, align: 'right' });
-      doc.text(formatCents(l.unitPriceCents), 390, y, { width: 70, align: 'right' });
-      doc.text(formatCents(l.amountCents), 470, y, { width: 80, align: 'right' });
-      y = doc.y + 6;
-    });
+      const numbers = [quantity, formatCents(l.unitPriceCents), formatCents(l.amountCents)];
+      doc.font('Helvetica').fontSize(9);
+      const cells = numberColumns.map((column, index) => ({ ...column, text: numbers[index]! }));
+      const numberHeight = Math.max(
+        ...cells.map(({ text, width }) => doc.heightOfString(text, { width })),
+      );
+      const rowHeight = Math.max(
+        numberHeight,
+        doc.heightOfString(l.description, { width: descriptionWidth }),
+      );
+      // Une description peut dépasser une page à elle seule (retours de ligne explicites).
+      const freshRowSpace = pageBottom - doc.page.margins.top - headerHeight;
+      const needed = rowHeight > freshRowSpace ? numberHeight : rowHeight;
+      if (doc.y + (needsHeader ? headerHeight : 0) + needed > pageBottom) {
+        doc.addPage();
+        needsHeader = true;
+      }
+      if (needsHeader) {
+        drawHeader();
+        needsHeader = false;
+      }
+      const y = doc.y;
+      const page = doc.page;
+      // Tracer les nombres au début du service avant de laisser couler la description.
+      for (const { text, x, width } of cells) {
+        doc.text(text, x, y, { width, align: 'right' });
+      }
+      doc.text(l.description, 50, y, { width: descriptionWidth });
+      doc.y = (doc.page === page ? y + rowHeight : doc.y) + 2;
+    }
 
-    // Totaux
-    doc.moveTo(330, y + 2).lineTo(550, y + 2).strokeColor('#cccccc').stroke();
+    // Garder ensemble le trait et les quatre lignes de totaux.
+    doc.font('Helvetica').fontSize(10);
+    if (doc.y + 10 + 4 * (doc.currentLineHeight(true) + 4) > pageBottom) doc.addPage();
+    const summaryTop = doc.y + 10;
+    let y = doc.y;
+    doc
+      .moveTo(330, y + 2)
+      .lineTo(550, y + 2)
+      .strokeColor('#cccccc')
+      .stroke();
     y += 10;
     const totalLine = (label: string, value: string, bold = false): void => {
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(10);
@@ -175,18 +225,48 @@ export class InvoicePdfService {
     totalLine('TVQ (9,975 %)', formatCents(invoice.qstCents));
     totalLine('Total', formatCents(invoice.totalCents), true);
 
-    if (invoice.notes) {
-      doc.font('Helvetica').fillColor('#555555').fontSize(9);
-      doc.text(`Notes : ${invoice.notes}`, 50, y + 20, { width: 500 });
+    const remarks = [
+      issuer?.gstNumber && `No TPS : ${issuer.gstNumber}`,
+      issuer?.qstNumber && `No TVQ : ${issuer.qstNumber}`,
+      invoice.notes && `Notes : ${invoice.notes}`,
+    ].filter((line): line is string => Boolean(line));
+    if (remarks.length) {
+      const text = remarks.join('\n');
+      doc.font('Helvetica').fontSize(9).fillColor('#555555');
+      const titleHeight = doc.currentLineHeight(true);
+      // Les remarques courtes occupent l'espace libre à gauche des totaux.
+      // Les notes longues disposent de toute la largeur et peuvent continuer sur une autre page.
+      const besideTotals =
+        titleHeight + doc.heightOfString(text, { width: descriptionWidth }) <= y - summaryTop;
+      const width = besideTotals ? descriptionWidth : 500;
+      doc.y = besideTotals ? summaryTop : y + 8;
+      if (doc.y + 2 * titleHeight > pageBottom) doc.addPage();
+      doc.font('Helvetica-Bold').text('Remarques', 50, doc.y, { width });
+      doc.font('Helvetica').text(text, 50, doc.y, { width });
+      if (besideTotals) doc.y = Math.max(doc.y, y);
     }
 
-    // Mentions légales (Québec) — pied de page
     const legal =
       'Montants en dollars canadiens (CAD). Facture assujettie à la TPS (5 %) et à la TVQ (9,975 %).' +
-      (issuer?.legalName ? ` Veuillez libeller votre paiement à l'ordre de ${issuer.legalName}.` : '');
-    doc.font('Helvetica').fontSize(8).fillColor('#999999');
-    doc.text(legal, 50, doc.page.height - 70, { width: 500, align: 'center' });
-    doc.fillColor('#000000');
+      (issuer?.legalName
+        ? ` Veuillez libeller votre paiement à l'ordre de ${issuer.legalName}.`
+        : '');
+    doc.font('Helvetica').fontSize(8).fillColor('#777777');
+    const legalHeight = doc.heightOfString(legal, { width: 500 });
+    if (doc.y + 8 + legalHeight > pageBottom) doc.addPage();
+    doc.text(legal, 50, Math.max(doc.y, pageBottom - legalHeight - 1), {
+      width: 500,
+      align: 'center',
+    });
+
+    const { count } = doc.bufferedPageRange();
+    for (let index = 0; index < count; index++) {
+      doc.switchToPage(index);
+      const pagination = `Page ${index + 1} / ${count}`;
+      doc.text(pagination, (doc.page.width - doc.widthOfString(pagination)) / 2, pageBottom + 10, {
+        lineBreak: false,
+      });
+    }
 
     doc.end();
     return done;
