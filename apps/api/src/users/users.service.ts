@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@facturation/db';
 import type { AuthUser } from '@facturation/core';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -43,8 +44,8 @@ export class UsersService {
    * Garantit qu'il restera au moins un ADMIN actif APRÈS l'opération visant
    * `targetId` (suppression, désactivation ou rétrogradation).
    */
-  private async ensureNotLastActiveAdmin(targetId: string): Promise<void> {
-    const otherActiveAdmins = await this.prisma.client.user.count({
+  private async ensureNotLastActiveAdmin(targetId: string, db: Prisma.TransactionClient = this.prisma.client): Promise<void> {
+    const otherActiveAdmins = await db.user.count({
       where: { role: 'ADMIN', isActive: true, id: { not: targetId } },
     });
 
@@ -89,48 +90,54 @@ export class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto, actorId: string): Promise<AuthUser> {
-    const existing = await this.prisma.client.user.findUnique({ where: { id } });
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      await this.authService.lockUser(tx, id);
+      const existing = await tx.user.findUnique({ where: { id } });
 
-    if (!existing) {
-      throw new NotFoundException(`Utilisateur introuvable : ${id}`);
-    }
-
-    // Auto-protection : on ne peut pas se désactiver soi-même.
-    if (dto.isActive === false && id === actorId) {
-      throw new BadRequestException('Vous ne pouvez pas désactiver votre propre compte.');
-    }
-
-    // Dernier admin : ni désactiver ni rétrograder le dernier ADMIN actif.
-    const wouldLoseAdmin =
-      existing.role === 'ADMIN' &&
-      existing.isActive &&
-      (dto.isActive === false || (dto.role !== undefined && dto.role !== 'ADMIN'));
-    if (wouldLoseAdmin) {
-      await this.ensureNotLastActiveAdmin(id);
-    }
-
-    // Unicité du courriel.
-    if (dto.email && dto.email.toLowerCase() !== existing.email) {
-      const conflict = await this.prisma.client.user.findUnique({
-        where: { email: dto.email.toLowerCase() },
-      });
-
-      if (conflict) {
-        throw new ConflictException('Un utilisateur avec cet email existe déjà');
+      if (!existing) {
+        throw new NotFoundException(`Utilisateur introuvable : ${id}`);
       }
-    }
 
-    const updated = await this.prisma.client.user.update({
-      where: { id },
-      data: {
-        ...(dto.email !== undefined && { email: dto.email.toLowerCase() }),
-        ...((dto.isActive === false || (dto.email && dto.email.toLowerCase() !== existing.email)) &&
-          { resetTokenHash: null, resetExpiresAt: null }),
-        ...(dto.name !== undefined && { name: dto.name }),
-        ...(dto.role !== undefined && { role: dto.role }),
-        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
-      },
-      include: ADMIN_INCLUDE,
+      // Auto-protection : on ne peut pas se désactiver soi-même.
+      if (dto.isActive === false && id === actorId) {
+        throw new BadRequestException('Vous ne pouvez pas désactiver votre propre compte.');
+      }
+
+      // Dernier admin : ni désactiver ni rétrograder le dernier ADMIN actif.
+      const wouldLoseAdmin =
+        existing.role === 'ADMIN' &&
+        existing.isActive &&
+        (dto.isActive === false || (dto.role !== undefined && dto.role !== 'ADMIN'));
+      if (wouldLoseAdmin) {
+        await this.ensureNotLastActiveAdmin(id, tx);
+      }
+
+      const email = dto.email?.toLowerCase();
+      const emailChanged = email !== undefined && email !== existing.email;
+
+      // Unicité du courriel.
+      if (emailChanged) {
+        const conflict = await tx.user.findUnique({
+          where: { email },
+        });
+
+        if (conflict) {
+          throw new ConflictException('Un utilisateur avec cet email existe déjà');
+        }
+      }
+
+      return tx.user.update({
+        where: { id },
+        data: {
+          ...(email !== undefined && { email }),
+          ...((dto.isActive === false || emailChanged) &&
+            { resetTokenHash: null, resetExpiresAt: null }),
+          ...(dto.name !== undefined && { name: dto.name }),
+          ...(dto.role !== undefined && { role: dto.role }),
+          ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        },
+        include: ADMIN_INCLUDE,
+      });
     });
 
     // Révoquer les sessions en cours si on vient de désactiver le compte.

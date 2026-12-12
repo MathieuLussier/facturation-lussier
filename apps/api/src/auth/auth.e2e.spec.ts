@@ -190,6 +190,46 @@ describe('Auth e2e', () => {
     }
   });
 
+  it('préserve le lien pour la même adresse et l’efface au changement ou à la désactivation', async () => {
+    const email = `edition-${Date.now()}@example.invalid`;
+    const newEmail = `nouvelle-${email}`;
+    const user = await authService.createUser({ email, name: 'Édition', password: 'Initial-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      const admin = await api.post('/auth/login').send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }).expect(200);
+      const edit = (fields: object) => api.patch(`/users/${user.id}`)
+        .set('Authorization', `Bearer ${admin.body.accessToken}`).send(fields).expect(200);
+      const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address }).expect(204);
+      const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: 'Modifie-fictif' });
+      const reservation = () => db.user.findUniqueOrThrow({
+        where: { id: user.id }, select: { resetTokenHash: true, resetExpiresAt: true },
+      });
+      const cleared = { resetTokenHash: null, resetExpiresAt: null };
+      await ask(email);
+      const initial = await reservation();
+      expect(initial.resetExpiresAt).toBeInstanceOf(Date);
+      await edit({ email: email.toUpperCase(), name: 'Nouveau nom' });
+      expect(await reservation()).toEqual(initial);
+      await confirm(mail.mock.calls[0][1]).expect(204);
+
+      await ask(email);
+      await edit({ email: newEmail });
+      expect(await reservation()).toEqual(cleared);
+      await confirm(mail.mock.calls[1][1]).expect(400);
+
+      await ask(newEmail);
+      await edit({ isActive: false });
+      expect(await reservation()).toEqual(cleared);
+      await edit({ isActive: true });
+      await confirm(mail.mock.calls[2][1]).expect(400);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
   describe('POST /auth/login', () => {
     it('200 + accessToken + cookie refresh httpOnly avec identifiants valides', async () => {
       const res = await request(app.getHttpServer())

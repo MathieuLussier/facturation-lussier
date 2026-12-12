@@ -252,7 +252,7 @@ export class AuthService {
 
   // Le même verrou sérialise la connexion, la rotation et la révocation avec
   // l'UPDATE utilisateur de la réinitialisation du mot de passe.
-  private async lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  async lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
     await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
   }
 
