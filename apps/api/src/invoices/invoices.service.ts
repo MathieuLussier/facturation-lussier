@@ -8,7 +8,6 @@ import {
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
-  quebecCivilDay,
   validateInvoiceWorkPeriod,
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
@@ -78,6 +77,14 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
 @Injectable()
 export class InvoicesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private overdueWhere(now: Date) {
+    return {
+      status: 'ENVOYEE' as const,
+      totalCents: { gt: 0 },
+      dueDate: { lt: startOfTodayUtc(now) },
+    };
+  }
 
   async billedWorkTickets({ projectId, number, lineId }: BilledWorkTicketsQuery) {
     const rows = await this.prisma.client.invoiceLine.findMany({
@@ -155,13 +162,7 @@ export class InvoicesService {
     const where = {
       ...(params.archivedOnly ? { archivedAt: { not: null } } : { archivedAt: null }),
       ...(params.status ? { status: params.status } : {}),
-      ...(params.overdue
-        ? {
-            status: 'ENVOYEE' as const,
-            totalCents: { gt: 0 },
-            dueDate: { lt: quebecCivilDay(new Date()) },
-          }
-        : {}),
+      ...(params.overdue ? this.overdueWhere(new Date()) : {}),
     };
 
     return where;
@@ -254,7 +255,7 @@ export class InvoicesService {
       db.invoice.aggregate({
         _sum: { totalCents: true },
         _count: { _all: true },
-        where: { status: 'ENVOYEE', dueDate: { lt: startOfTodayUtc() } },
+        where: { ...this.overdueWhere(now), archivedAt: null },
       }),
       db.invoice.aggregate({
         _sum: { totalCents: true },

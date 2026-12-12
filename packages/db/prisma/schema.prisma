@@ -33,7 +33,7 @@ model User {
   isActive     Boolean        @default(true)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
-  refreshTokens   RefreshToken[]
+  authSessions    AuthSession[]
   createdClients  Client[]
   createdInvoices Invoice[]
 
@@ -41,21 +41,31 @@ model User {
 }
 
 // ---------------------------------------------------------------------------
-// Tokens de rafraîchissement (stockés hachés, avec rotation + révocation)
+// Sessions et renouvellements à usage unique
 // ---------------------------------------------------------------------------
 
-model RefreshToken {
-  id        String    @id @default(cuid())
-  userId    String
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+model AuthSession {
+  id            String         @id @default(cuid())
+  userId        String
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
 
-  // Filtré par userId à chaque login (purge des tokens expirés) et à chaque
-  // révocation de sessions (updateMany where userId). Sans index → scan séquentiel.
   @@index([userId])
+  @@map("auth_sessions")
+}
+
+model RefreshToken {
+  id         String      @id @default(cuid())
+  sessionId  String
+  tokenHash  String      @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime    @default(now())
+  session    AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
   @@map("refresh_tokens")
 }
 

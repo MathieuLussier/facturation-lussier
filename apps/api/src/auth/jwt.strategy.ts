@@ -5,21 +5,10 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { AuthUser } from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
 
-interface JwtPayload {
-  sub: string;
-  email: string;
-  name: string;
-  role: string;
-  isActive: boolean;
+export interface AuthenticatedSession extends AuthUser {
+  sessionId: string;
 }
 
-/**
- * Stratégie Passport JWT.
- * Extrait le Bearer token, valide la signature, puis REVALIDE l'utilisateur en
- * base : un compte désactivé ou rétrogradé perd l'accès immédiatement, sans
- * attendre l'expiration du token (le rôle/isActif embarqués pourraient être
- * périmés). Le rôle et l'état actif retournés proviennent de la base.
- */
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
@@ -38,22 +27,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  async validate(payload: JwtPayload): Promise<AuthUser> {
-    const user = await this.prisma.client.user.findUnique({
-      where: { id: payload.sub },
-      select: { id: true, email: true, name: true, role: true, isActive: true },
-    });
-
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Compte désactivé ou introuvable');
+  async validate(payload: { sub?: string; sid?: string }): Promise<AuthenticatedSession> {
+    // Les accès historiques sans session doivent être renouvelés via le cookie.
+    if (
+      typeof payload.sid !== 'string' || !payload.sid ||
+      typeof payload.sub !== 'string' || !payload.sub
+    ) {
+      throw new UnauthorizedException('Session manquante');
     }
 
-    return {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role as AuthUser['role'],
-      isActive: user.isActive,
-    };
+    const session = await this.prisma.client.authSession.findUnique({
+      where: { id: payload.sid, userId: payload.sub, revokedAt: null },
+      select: {
+        user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
+      },
+    });
+    if (!session?.user.isActive) {
+      throw new UnauthorizedException('Compte ou session inactive');
+    }
+
+    return { ...session.user, sessionId: payload.sid };
   }
 }

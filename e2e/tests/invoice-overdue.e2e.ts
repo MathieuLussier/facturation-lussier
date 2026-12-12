@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Invoice } from '@facturation/core';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 const yesterdayInQuebec = '2026-12-02T00:00:00.000Z';
 const todayInQuebec = '2026-12-03T00:00:00.000Z';
@@ -35,6 +36,7 @@ function invoice(number: number, overrides: Partial<Invoice> = {}): Invoice {
 test.use({ channel: 'chromium', timezoneId: 'Europe/Paris' });
 
 test('vérifie les actions de statut et de rappel dans la liste et le détail', async ({ page }) => {
+  await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
   // À cet instant, nous sommes le 4 décembre dans le navigateur et le 3 au Québec.
   await page.clock.setFixedTime(new Date('2026-12-04T04:30:00.000Z'));
   const overdue = invoice(1);
@@ -60,7 +62,7 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
     const request = route.request();
     const url = new URL(request.url());
     if (url.pathname === '/api/auth/refresh' && request.method() === 'POST') {
-      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600 } });
+      return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     }
     if (url.pathname === '/api/auth/me' && request.method() === 'GET') {
       return route.fulfill({
@@ -198,4 +200,67 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   await expect(overdueRow.getByRole('button', { name: 'Annuler la facture' })).toHaveCount(0);
   expect(cancellations).toBe(2);
   expect(unexpectedRequests).toEqual([]);
+});
+
+test('rafraîchit la liste et les trois indications du détail après minuit à Montréal', async ({
+  page,
+  context,
+}) => {
+  await mockBrowserResume(context, test.info().project.use.baseURL!);
+  const due = '2026-12-05';
+  const sent = invoice(1, { dueDate: due + 'T00:00:00.000Z' });
+  const ineligible = invoice(2, { dueDate: sent.dueDate, totalCents: 0 });
+  let overdueCount = 0;
+  await context.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/auth/refresh')
+      return route.fulfill({ json: { accessToken: 'test', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
+    if (path === '/api/auth/me')
+      return route.fulfill({ json: { id: 'test', role: 'ADMIN', name: 'Test' } });
+    if (path === '/api/invoices/stats')
+      return route.fulfill({
+        json: {
+          overdueCount,
+          overdueCents: overdueCount * sent.totalCents,
+          countByStatus: {},
+          recent: [],
+        },
+      });
+    if (path === '/api/invoices')
+      return route.fulfill({
+        json: { items: [sent, ineligible], total: 2, page: 1, pageSize: 500 },
+      });
+    if (path === '/api/invoices/' + sent.id) return route.fulfill({ json: sent });
+    return route.abort();
+  });
+  const detail = await context.newPage();
+  await page.clock.setFixedTime(new Date('2026-12-06T04:59Z'));
+  const dashboard = await context.newPage();
+  await dashboard.goto('/');
+  await expect(dashboard.getByText('0 facture(s)')).toBeVisible();
+  await page.goto('/invoices');
+  await detail.goto('/invoices/' + sent.id);
+  const row = page.getByRole('row').filter({ hasText: sent.reference! });
+  const dueCell = detail.locator('dd').filter({ hasText: due });
+  const ribbon = detail.getByText('EN RETARD', { exact: true });
+  const badge = detail.getByText('En retard', { exact: true });
+  await expect(row.getByText("aujourd'hui")).toBeVisible();
+  await expect(dueCell).toBeVisible();
+  await expect(dueCell).not.toHaveClass(/text-danger/);
+  await expect(ribbon).toHaveCount(0);
+  await expect(badge).toHaveCount(0);
+  await page.clock.setFixedTime(new Date('2026-12-06T05:00Z'));
+  overdueCount = 1;
+  await expect(dashboard.getByText('0 facture(s)')).toBeVisible();
+  await expect(row.getByText("aujourd'hui")).toBeVisible();
+  await expect(ribbon).toHaveCount(0);
+  await dashboard.reload();
+  await expect(dashboard.getByText('1 facture(s)')).toBeVisible();
+  await page.reload();
+  await detail.reload();
+  await expect(row.getByText('En retard', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table').getByText('En retard', { exact: true })).toHaveCount(1);
+  await expect(dueCell).toHaveClass(/text-danger/);
+  await expect(ribbon).toBeVisible();
+  await expect(badge).toBeVisible();
 });

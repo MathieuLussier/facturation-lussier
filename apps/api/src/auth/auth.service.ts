@@ -9,17 +9,17 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import type { AuthTokens, AuthUser } from '@facturation/core';
+import type { Prisma } from '@facturation/db';
 import { PrismaService } from '../prisma/prisma.service';
 
 const SALT_ROUNDS = 12;
 
-interface JwtPayload {
-  sub: string;
-  email: string;
-  name: string;
-  role: string;
-  isActive: boolean;
+interface TokenPair {
+  tokens: AuthTokens;
+  refreshToken: string;
 }
+
+type RefreshProof = { accessToken: string } | { resumeProof: string };
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -68,7 +68,7 @@ export class AuthService {
   // Connexion
   // ---------------------------------------------------------------------------
 
-  async login(email: string, password: string): Promise<{ tokens: AuthTokens; refreshToken: string }> {
+  async login(email: string, password: string): Promise<TokenPair> {
     const user = await this.prisma.client.user.findUnique({
       where: { email: email.toLowerCase() },
     });
@@ -96,135 +96,194 @@ export class AuthService {
       }
     }
 
-    return this.generateTokenPair(user.id, {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      isActive: user.isActive,
+    return this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, user.id);
+      const current = await tx.user.findUnique({ where: { id: user.id } });
+      if (!current?.isActive || current.passwordHash !== user.passwordHash) {
+        throw new UnauthorizedException('Identifiants invalides');
+      }
+
+      const now = new Date();
+      await tx.authSession.deleteMany({ where: { userId: user.id, expiresAt: { lte: now } } });
+      const session = await tx.authSession.create({
+        data: { userId: user.id, expiresAt: this.sessionExpiry(now) },
+      });
+      return this.issueTokenPair(tx, user.id, session.id, now);
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // Rotation du refresh token
-  // ---------------------------------------------------------------------------
+  async refresh(rawRefreshToken: string, proof: RefreshProof): Promise<TokenPair> {
+    const userId = this.verifyRefreshSubject(rawRefreshToken);
+    const previousSession = 'accessToken' in proof
+      ? this.verifyPreviousAccessSession(proof.accessToken, userId)
+      : null;
 
-  async refresh(rawRefreshToken: string): Promise<{ tokens: AuthTokens; refreshToken: string }> {
-    let payload: JwtPayload;
+    const pair = await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, userId);
+      const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
+      if (!stored || stored.session.revokedAt) return null;
+      const matches = 'resumeProof' in proof
+        ? this.matchesResumeProof(stored.sessionId, proof.resumeProof)
+        : previousSession === stored.sessionId;
+      if (!matches) return null;
 
+      const now = new Date();
+      if (stored.consumedAt) {
+        await this.revokeSessions(tx, userId, stored.sessionId);
+        return null;
+      }
+
+      await tx.refreshToken.update({ where: { id: stored.id }, data: { consumedAt: now } });
+      await tx.authSession.update({
+        where: { id: stored.sessionId },
+        data: { expiresAt: this.sessionExpiry(now) },
+      });
+      await tx.refreshToken.deleteMany({
+        where: { sessionId: stored.sessionId, expiresAt: { lte: now } },
+      });
+      return this.issueTokenPair(tx, userId, stored.sessionId, now);
+    });
+
+    // La révocation doit être validée en base avant de répondre 401.
+    if (!pair) {
+      throw new UnauthorizedException('Refresh token invalide ou session révoquée');
+    }
+    return pair;
+  }
+
+  async logout(userId: string, sessionId: string, rawRefreshToken?: string): Promise<boolean> {
+    return this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, userId);
+      await this.revokeSessions(tx, userId, sessionId);
+      if (!rawRefreshToken) return true;
+      const stored = await tx.refreshToken.findUnique({
+        where: { tokenHash: hashToken(rawRefreshToken) },
+        select: { sessionId: true },
+      });
+      return stored?.sessionId === sessionId;
+    });
+  }
+
+  async logoutWithRefreshToken(rawRefreshToken: string, previousAccessToken?: string): Promise<void> {
+    const userId = this.verifyRefreshSubject(rawRefreshToken);
+    const previousSession = previousAccessToken
+      ? this.verifyPreviousAccessSession(previousAccessToken, userId)
+      : undefined;
+
+    await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, userId);
+      const stored = await this.findUnexpiredRefreshToken(tx, rawRefreshToken, userId);
+      if (!stored || (previousSession && previousSession !== stored.sessionId)) {
+        throw new UnauthorizedException('Session de déconnexion non confirmée');
+      }
+      // Une rotation concurrente peut avoir consommé ce cookie. Sa session
+      // reste identifiable et la révocation couvre aussi le successeur.
+      await this.revokeSessions(tx, userId, stored.sessionId);
+    });
+  }
+
+  private verifyRefreshSubject(rawRefreshToken: string): string {
     try {
-      payload = this.jwtService.verify<JwtPayload>(rawRefreshToken, {
+      const { sub } = this.jwtService.verify<{ sub?: string }>(rawRefreshToken, {
         secret: this.refreshSecret,
       });
+      if (typeof sub === 'string' && sub) return sub;
     } catch {
-      throw new UnauthorizedException('Refresh token invalide ou expiré');
+      // Tous les renouvellements non vérifiables ont la même réponse.
     }
+    throw new UnauthorizedException('Refresh token invalide ou expiré');
+  }
 
-    const tokenHash = hashToken(rawRefreshToken);
-
-    const stored = await this.prisma.client.refreshToken.findUnique({
-      where: { tokenHash },
-    });
-
-    if (!stored) {
-      // Réutilisation détectée : révoquer TOUS les tokens de l'utilisateur
-      await this.prisma.client.refreshToken.updateMany({
-        where: { userId: payload.sub, revokedAt: null },
-        data: { revokedAt: new Date() },
+  private verifyPreviousAccessSession(token: string, userId: string): string {
+    try {
+      // L'accès signé sert uniquement à comparer la session du cookie.
+      // Le cookie vérifié autorise l'opération, même après expiration du Bearer.
+      const { sub, sid } = this.jwtService.verify<{ sub?: string; sid?: string }>(token, {
+        secret: this.accessSecret,
+        ignoreExpiration: true,
       });
-      throw new UnauthorizedException('Refresh token déjà utilisé — tous vos tokens ont été révoqués');
+      if (sub === userId && typeof sid === 'string' && sid) return sid;
+    } catch {
+      // La requête doit toujours désigner la même session.
     }
-
-    if (stored.revokedAt !== null || stored.expiresAt < new Date()) {
-      throw new UnauthorizedException('Refresh token révoqué ou expiré');
-    }
-
-    // Rotation : révoquer l'ancien token
-    await this.prisma.client.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
-    });
-
-    const user = await this.prisma.client.user.findUnique({
-      where: { id: stored.userId },
-    });
-
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Compte désactivé');
-    }
-
-    return this.generateTokenPair(user.id, {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      isActive: user.isActive,
-    });
+    throw new UnauthorizedException('Session du cookie non confirmée');
   }
 
-  // ---------------------------------------------------------------------------
-  // Déconnexion
-  // ---------------------------------------------------------------------------
-
-  async logout(rawRefreshToken: string): Promise<void> {
-    const tokenHash = hashToken(rawRefreshToken);
-
-    await this.prisma.client.refreshToken.updateMany({
-      where: { tokenHash, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+  private resumeProof(sessionId: string): string {
+    return crypto.createHmac('sha256', this.accessSecret)
+      .update('facturation:session-resume:v1\0')
+      .update(sessionId)
+      .digest('base64url');
   }
 
-  // ---------------------------------------------------------------------------
-  // Utilitaires privés
-  // ---------------------------------------------------------------------------
+  private matchesResumeProof(sessionId: string, proof: string): boolean {
+    if (proof.length !== 43 || !/^[A-Za-z0-9_-]+$/.test(proof)) return false;
+    return crypto.timingSafeEqual(Buffer.from(this.resumeProof(sessionId)), Buffer.from(proof));
+  }
 
-  private async generateTokenPair(
+  private async findUnexpiredRefreshToken(
+    tx: Prisma.TransactionClient,
+    token: string,
     userId: string,
-    user: AuthUser,
-  ): Promise<{ tokens: AuthTokens; refreshToken: string }> {
-    const payload: JwtPayload = {
-      sub: userId,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      isActive: user.isActive,
-    };
-
-    // Générer les deux tokens
-    const accessToken = this.jwtService.sign(payload, {
-      secret: this.accessSecret,
-      expiresIn: `${this.accessTtl}s`,
+  ) {
+    const stored = await tx.refreshToken.findUnique({
+      where: { tokenHash: hashToken(token) },
+      include: {
+        session: {
+          select: {
+            userId: true,
+            revokedAt: true,
+            user: { select: { isActive: true } },
+          },
+        },
+      },
     });
+    if (
+      !stored ||
+      stored.session.userId !== userId ||
+      !stored.session.user.isActive ||
+      stored.expiresAt <= new Date()
+    ) {
+      return null;
+    }
+    return stored;
+  }
 
-    // `jti` aléatoire : garantit l'unicité du token (donc du tokenHash) même si
-    // deux tokens sont émis pour le même utilisateur dans la même seconde
-    // (iat/exp ont une résolution d'1 s). Évite une collision sur la contrainte
-    // @unique de tokenHash lors d'un refresh immédiat après le login.
+  // Le même verrou sérialise la connexion, la rotation et la révocation avec
+  // l'UPDATE utilisateur de la réinitialisation du mot de passe.
+  private async lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
+  }
+
+  private sessionExpiry(now: Date): Date {
+    return new Date(now.getTime() + Math.max(this.accessTtl, this.refreshTtl) * 1000);
+  }
+
+  private async issueTokenPair(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    sessionId: string,
+    now: Date,
+  ): Promise<TokenPair> {
+    const accessToken = this.jwtService.sign(
+      { sub: userId, sid: sessionId },
+      { secret: this.accessSecret, expiresIn: `${this.accessTtl}s` },
+    );
     const refreshToken = this.jwtService.sign(
       { sub: userId, jti: crypto.randomUUID() },
-      {
-        secret: this.refreshSecret,
-        expiresIn: `${this.refreshTtl}s`,
-      },
+      { secret: this.refreshSecret, expiresIn: `${this.refreshTtl}s` },
     );
 
-    // Stocker le hash du refresh token + nettoyer les tokens expirés de façon ATOMIQUE
-    // (transaction : on ne perd pas le nouveau token si le cleanup échoue, et inversement).
-    const tokenHash = hashToken(refreshToken);
-    const expiresAt = new Date(Date.now() + this.refreshTtl * 1000);
-
-    await this.prisma.client.$transaction([
-      this.prisma.client.refreshToken.deleteMany({
-        where: { userId, expiresAt: { lt: new Date() } },
-      }),
-      this.prisma.client.refreshToken.create({
-        data: { userId, tokenHash, expiresAt },
-      }),
-    ]);
+    await tx.refreshToken.create({
+      data: {
+        sessionId,
+        tokenHash: hashToken(refreshToken),
+        expiresAt: new Date(now.getTime() + this.refreshTtl * 1000),
+      },
+    });
 
     return {
-      tokens: { accessToken, expiresInSec: this.accessTtl },
+      tokens: { accessToken, expiresInSec: this.accessTtl, resumeProof: this.resumeProof(sessionId) },
       refreshToken,
     };
   }
@@ -266,25 +325,31 @@ export class AuthService {
   // Opérations admin sur les comptes
   // ---------------------------------------------------------------------------
 
-  /** Révoque tous les refresh tokens actifs d'un utilisateur (coupe ses sessions). */
-  async revokeUserTokens(userId: string): Promise<void> {
-    await this.prisma.client.refreshToken.updateMany({
-      where: { userId, revokedAt: null },
+  private async revokeSessions(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    sessionId?: string,
+  ): Promise<void> {
+    await tx.authSession.updateMany({
+      where: { id: sessionId, userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }
 
-  /**
-   * Définit un nouveau mot de passe (réinitialisation ADMIN) et révoque les
-   * sessions en cours de l'utilisateur.
-   */
+  /** Révoque les sessions d'un compte désactivé. */
+  async revokeUserTokens(userId: string): Promise<void> {
+    await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, userId);
+      await this.revokeSessions(tx, userId);
+    });
+  }
+
   async setUserPassword(userId: string, newPassword: string): Promise<void> {
     const passwordHash = await this.hashPassword(newPassword);
-    await this.prisma.client.user.update({
-      where: { id: userId },
-      data: { passwordHash },
+    await this.prisma.client.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: userId }, data: { passwordHash } });
+      await this.revokeSessions(tx, userId);
     });
-    await this.revokeUserTokens(userId);
   }
 
   toAuthUser(user: {

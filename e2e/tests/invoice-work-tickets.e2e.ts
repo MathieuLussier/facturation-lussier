@@ -299,12 +299,21 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
     const started = page.waitForRequest((r) => r.url().includes(endpoint));
     await number.fill('00449');
     await started;
+    const currentResponse = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return url.pathname === endpoint && url.searchParams.get('number') === '449';
+    });
     await number.fill('449');
+    expect(await (await currentResponse).json()).toEqual([]);
     const oldResponse = page.waitForResponse(
       (r) => new URL(r.url()).searchParams.get('number') === '00449',
     );
     release();
-    await oldResponse;
+    expect(await (await oldResponse).json()).toHaveLength(2);
+    await page.evaluate(() => new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    ));
+    await expect(number).toHaveValue('449');
     await expect(warning).toHaveCount(0);
     await number.fill('00449');
     await expect(warning.getByRole('link')).toHaveCount(2);

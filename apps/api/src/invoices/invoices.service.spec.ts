@@ -146,6 +146,32 @@ function makePrisma() {
 }
 
 describe('InvoicesService', () => {
+  it.each([
+    ['2026-12-06T04:59Z', '2026-12-05'],
+    ['2026-12-06T05:00Z', '2026-12-06'],
+  ])('liste et tableau de bord utilisent le même filtre à %s', async (instant, civilDay) => {
+    jest.useFakeTimers().setSystemTime(new Date(instant!));
+    try {
+      const { prisma, invoice } = makePrisma();
+      invoice.count.mockResolvedValue(0);
+      invoice.findMany.mockResolvedValue([]);
+      invoice.aggregate.mockResolvedValue({ _sum: { totalCents: 0 }, _count: { _all: 0 } });
+      const service = new InvoicesService(prisma);
+      await service.list({ overdue: true });
+      await service.stats();
+      const where = {
+        status: 'ENVOYEE',
+        totalCents: { gt: 0 },
+        dueDate: { lt: new Date(civilDay!) },
+        archivedAt: null,
+      };
+      expect(invoice.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+      expect(invoice.aggregate).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stats agrège les montants et compte par statut', async () => {
     const { prisma, invoice } = makePrisma();
     invoice.count

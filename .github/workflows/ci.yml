@@ -156,7 +156,7 @@ jobs:
           trap stop_api EXIT
           # Une instance par lot évite de cumuler les connexions des suites
           # dans la même fenêtre de limitation. Les migrations et le seed sont partagés.
-          for shard in 1/2 2/2; do
+          for shard in 1/3 2/3 3/3; do
             (cd apps/api && API_PORT=4001 exec node dist/main.js) &
             api_pid=$!
             for i in $(seq 1 30); do

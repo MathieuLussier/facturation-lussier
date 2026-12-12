@@ -1,8 +1,24 @@
 import type { AuthTokens } from '@facturation/core';
-import { expect, test as base, type Page, type Route } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page, type Route } from '@playwright/test';
 
 export const ADMIN_EMAIL = process.env.E2E_EMAIL ?? 'admin@facturation.local';
 export const ADMIN_PASSWORD = process.env.E2E_PASSWORD ?? 'Admin1234!';
+export const MOCK_RESUME_PROOF = 'a'.repeat(43);
+
+/** État d’entrée pour les scénarios dont les routes d’authentification sont simulées. */
+export async function mockBrowserResume(context: BrowserContext, baseURL: string): Promise<void> {
+  await context.addInitScript(({ origin, proof }) => {
+    if (location.origin === origin) {
+      const key = 'facturation.auth.logout';
+      const marker = `fixture:active:${proof}`;
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, marker);
+      const tabKey = 'facturation.auth.resume';
+      if (localStorage.getItem(key) === marker && sessionStorage.getItem(tabKey) === null) {
+        sessionStorage.setItem(tabKey, 'resume:fixture');
+      }
+    }
+  }, { origin: new URL(baseURL).origin, proof: MOCK_RESUME_PROOF });
+}
 
 /** Se connecte via le formulaire et attend d'être authentifié (hors /login). */
 export async function login(page: Page): Promise<void> {
