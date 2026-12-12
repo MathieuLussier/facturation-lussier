@@ -102,11 +102,14 @@ export function SendInvoiceModal({
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
+  const selectedAttachments = attachments.filter((attachment) =>
+    selectedIds.includes(attachment.id),
+  );
   const coverage =
     mode === 'send' && invoice.status === 'BROUILLON'
       ? workTicketCoverage(
           invoice.lines,
-          attachments.filter((a) => selectedIds.includes(a.id)).map((a) => a.id),
+          selectedAttachments.map((a) => a.id),
         )
       : null;
   const count = coverage?.missing.length ?? 0;
@@ -167,6 +170,40 @@ export function SendInvoiceModal({
           >
             {error}
           </p>
+        )}
+
+        {coverage && !invoice.emailTrace?.attemptedAt && (
+          <section
+            aria-labelledby="send-summary"
+            className="rounded-lg border border-border p-3 text-sm"
+          >
+            <h3 id="send-summary" className="mb-2 font-medium">
+              Récapitulatif avant envoi
+            </h3>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 [&_dt]:text-muted [&_dd]:break-words">
+              <dt>Client</dt>
+              <dd>{invoice.client?.companyName ?? 'Non renseigné'}</dd>
+              <dt>Chantier</dt>
+              <dd>{invoice.project?.name ?? 'Non renseigné'}</dd>
+              <dt>Destinataire choisi</dt>
+              <dd>{to.trim() || 'Non renseigné'}</dd>
+              <dt>Total</dt>
+              <dd>{formatCents(invoice.totalCents)}</dd>
+              <dt>Lignes de travail identifiées</dt>
+              <dd>
+                {invoice.lines.filter((line) => line.workPeriod || line.workTicket).length} sur{' '}
+                {invoice.lines.length} lignes de facture
+              </dd>
+              <dt>Pièces sélectionnées</dt>
+              <dd>{[invoicePdfName, ...selectedAttachments.map((a) => a.fileName)].join(', ')}</dd>
+              <dt>Bons de travail</dt>
+              <dd>
+                {coverage.unverifiable
+                  ? 'Nombre non vérifiable'
+                  : `Attendus : ${coverage.expected} · Joints : ${coverage.attached}`}
+              </dd>
+            </dl>
+          </section>
         )}
 
         {/* En-tête du courriel (façon composeur) */}
