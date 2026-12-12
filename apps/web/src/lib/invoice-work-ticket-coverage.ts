@@ -24,5 +24,5 @@ export function workTicketCoverage(
   }
 
   const missing = [...days].filter(([key]) => !covered.has(key)).map(([, day]) => day);
-  return { missing, unverifiable };
+  return { missing, unverifiable, expected: days.size, attached: covered.size };
 }

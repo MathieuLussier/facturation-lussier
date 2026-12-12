@@ -50,7 +50,7 @@ test.beforeAll(async ({ browser }) => {
 
 async function openInvoice(
   page: Page,
-  { pdfStatus = 200, includeScans = false, sent = false } = {},
+  { pdfStatus = 200, includeScans = false, sent = false, workTickets = false } = {},
 ) {
   const calls: string[] = [];
   const sends: unknown[] = [];
@@ -62,9 +62,27 @@ async function openInvoice(
   const detail = {
     ...invoice,
     ...(sent && { status: 'ENVOYEE', reference: 'FAC-FICTIVE-34' }),
-    attachments: includeScans
-      ? [pdfAttachment, imageAttachment, jpegAttachment, missingAttachment]
-      : invoice.attachments,
+    ...(workTickets && {
+      client: { companyName: 'Transport fictif', email: 'initial@example.test' },
+      project: { name: 'Chantier des Pins' },
+      lines: ['A', 'B'].map((truck, index) => ({
+        id: truck,
+        description: 'Travaux camion ' + truck,
+        quantity: 1,
+        unitPriceCents: 5000,
+        amountCents: 5000,
+        workTicket: {
+          truck,
+          workDate: '2026-01-15',
+          attachmentId: index === 0 ? pdfAttachment.id : undefined,
+        },
+      })),
+    }),
+    attachments: workTickets
+      ? [pdfAttachment, { ...pdfAttachment, id: 'plan', fileName: 'plan.pdf' }]
+      : includeScans
+        ? [pdfAttachment, imageAttachment, jpegAttachment, missingAttachment]
+        : invoice.attachments,
   };
   await page.context().route('**/*', async (route) => {
     const req = route.request();
@@ -307,9 +325,52 @@ test('préserve la saisie et les gardes de courriel après un aperçu en éditio
   expect(external).toEqual([]);
 });
 
+test('récapitule la sélection avant le premier envoi et revient au brouillon', async ({ page }) => {
+  const { calls, sends, endpoint } = await openInvoice(page, { workTickets: true });
+  await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+  const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+  const summary = composer.getByRole('region', { name: 'Récapitulatif avant envoi' });
+  for (const value of [
+    'Transport fictif',
+    'Chantier des Pins',
+    'initial@example.test',
+    '114,97',
+    '2 sur 2',
+    'Attendus : 2 · Joints : 1',
+    'bon-fictif.pdf',
+    'plan.pdf',
+  ]) {
+    await expect(summary).toContainText(value);
+  }
+  await expect(composer.getByRole('status')).toContainText('Il manque 1 bon');
+  await composer.getByLabel('À', { exact: true }).fill('comptes-payables@example.test');
+  await composer.getByLabel('Joindre bon-fictif.pdf').uncheck();
+  const checkSelection = async () => {
+    await expect(summary).toContainText('comptes-payables@example.test');
+    await expect(summary).not.toContainText('initial@example.test');
+    await expect(summary).not.toContainText('bon-fictif.pdf');
+    await expect(summary).toContainText('facture-8.pdf, plan.pdf');
+    await expect(summary).toContainText('Attendus : 2 · Joints : 0');
+    await expect(composer.getByRole('status')).toContainText('Il manque 2 bons');
+  };
+  await checkSelection();
+  await composer.getByRole('button', { name: /Voir le PDF/ }).click();
+  const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
+  await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  await checkSelection();
+  await composer.getByRole('button', { name: 'Revenir au brouillon' }).click();
+  await expect(composer).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  expect(calls).toEqual([`GET ${endpoint}/pdf`]);
+  expect(sends).toEqual([]);
+});
+
 test('ouvre et agrandit le PDF de la facture depuis le composeur', async ({ page }) => {
   const { calls, endpoint, external } = await openInvoice(page);
   const composer = await editComposer(page);
+  await expect(composer.getByRole('region')).toContainText('Nombre non vérifiable');
+  await expect(composer.getByRole('status')).toContainText('ne permettent pas de vérifier');
   await expect(composer.getByRole('button', { name: 'Imprimer' })).toHaveCount(0);
   const trigger = composer.getByRole('button', { name: /Voir le PDF.*facture-8.pdf/ });
   await trigger.click();
