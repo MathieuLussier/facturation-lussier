@@ -34,7 +34,7 @@ import { AttachmentPreviewDialog } from '../components/AttachmentPreviewDialog';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
-import { WorkTicketDetail } from './invoices/WorkTicketDetail';
+import { WorkTicketDetail, WorkTicketLineSummary } from './invoices/WorkTicketDetail';
 import { InvoiceAttachments } from './invoices/InvoiceAttachments';
 import { InvoiceStatusBar } from './invoices/InvoiceStatusBar';
 import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
@@ -67,6 +67,7 @@ export function InvoiceDetailPage() {
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [preview, setPreview] = useState<{
+    line?: InvoiceLine;
     invoiceId: string;
     fileName: string;
     load: () => Promise<Blob>;
@@ -173,9 +174,10 @@ export function InvoiceDetailPage() {
     });
   };
 
-  const previewAttachment = (attachment: InvoiceAttachmentType): void => {
+  const previewAttachment = (attachment: InvoiceAttachmentType, line?: InvoiceLine): void => {
     if (attachment.invoiceId !== id) return;
     setPreview({
+      line,
       invoiceId: attachment.invoiceId,
       fileName: attachment.fileName,
       load: () => fetchInvoiceAttachmentBlob(attachment.invoiceId, attachment.id),
@@ -583,7 +585,10 @@ export function InvoiceDetailPage() {
                           <WorkTicketDetail
                             ticket={l.workTicket}
                             attachments={invoice.attachments ?? []}
-                            onPreview={previewAttachment}
+                            compare={invoice.status === 'BROUILLON'}
+                            onPreview={(attachment) =>
+                              previewAttachment(attachment, invoice.status === 'BROUILLON' ? l : undefined)
+                            }
                           />
                         ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
                           <p className="mt-1 text-xs text-muted">Pièce manquante</p>
@@ -634,6 +639,13 @@ export function InvoiceDetailPage() {
           />
           {preview && preview.invoiceId === id && (
             <AttachmentPreviewDialog
+              details={preview.line?.workTicket && (
+                <WorkTicketLineSummary
+                  line={preview.line}
+                  ticket={preview.line.workTicket}
+                  quantity={formatLineQuantity(preview.line)}
+                />
+              )}
               fileName={preview.fileName}
               load={preview.load}
               onClose={() => setPreview(null)}
