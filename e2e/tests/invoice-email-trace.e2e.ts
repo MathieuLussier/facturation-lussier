@@ -105,11 +105,13 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   const attachment = dialog.getByRole('checkbox', { name: /note-fictive.pdf/ });
   await attachment.uncheck();
   // Garder la réponse fictive en attente pour observer le bouton pendant la requête.
+  let sendRequests = 0;
   let finishRequest!: () => void;
   const pending = new Promise<void>((resolve) => {
     finishRequest = resolve;
   });
   await page.route(`**/api${invoicePath}/send`, async (route) => {
+    sendRequests++;
     await pending;
     await route.fallback();
   });
@@ -127,6 +129,9 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('rejet@example.test');
   await expect(dialog.getByLabel('Objet')).toHaveValue('Sujet fictif rejeté');
   await expect(dialog.locator('#send-body')).toHaveValue('Message fictif à conserver');
+  const summary = dialog.getByRole('region', { name: 'Récapitulatif avant envoi' });
+  await expect(summary).toContainText('rejet@example.test');
+  await expect(summary).not.toContainText('note-fictive.pdf');
   await expect(attachment).not.toBeChecked();
   await dialog.getByRole('button', { name: 'Annuler' }).click();
 
@@ -136,6 +141,7 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(page.getByText(internalDetail)).toBeHidden();
   await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
   await expect(trace).not.toContainText('Dernier envoi réussi');
+  expect(sendRequests).toBe(1);
 });
 
 test('affiche le succès puis distingue sa date de celle du nouvel échec', async ({ page }) => {

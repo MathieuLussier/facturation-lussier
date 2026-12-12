@@ -172,7 +172,7 @@ export function SendInvoiceModal({
           </p>
         )}
 
-        {coverage && !invoice.emailTrace?.attemptedAt && (
+        {coverage && (
           <section
             aria-labelledby="send-summary"
             className="rounded-lg border border-border p-3 text-sm"
