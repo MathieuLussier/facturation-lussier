@@ -220,6 +220,44 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     ]);
   });
 
+  it('permet au membre de consulter le bon facturé avec les mêmes droits que la facture', async () => {
+    const invoice = (await create([manual]).expect(201)).body as Invoice;
+    const line = invoice.lines[0];
+    const reference = 'TEST-' + randomUUID();
+    await db.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        reference,
+        status: 'ENVOYEE',
+        lines: {
+          update: {
+            where: { id: line.id },
+            data: {
+              workTicketNumber: '00449',
+              workTruck: 'Camion fictif',
+              workDate: new Date('2032-02-03'),
+            },
+          },
+        },
+      },
+    });
+    const path = '/invoices/work-tickets/billed';
+    const lookup = (number: string) =>
+      api().get(path).query({ projectId, number }).set({ authorization });
+    await lookup('   ').expect(400);
+    await lookup('449').expect(200, []);
+    await lookup('00449').expect(200, [
+      {
+        id: line.id,
+        invoiceId: invoice.id,
+        reference,
+        truck: 'Camion fictif',
+        workDate: '2032-02-03',
+      },
+    ]);
+    expect((await read(invoice.id)).reference).toBe(reference);
+  });
+
   it('préserve le numéro et la ligne si le scan disparaît ou si la facture est envoyée', async () => {
     const invoice = (await create([manual, hourly]).expect(201)).body as Invoice;
     const other = (await create([hourly]).expect(201)).body as Invoice;

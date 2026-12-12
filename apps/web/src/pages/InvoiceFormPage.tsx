@@ -830,6 +830,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 {canEditTickets && (
                   <WorkTicketFields
                     index={i}
+                    projectId={projectId}
+                    lineId={l.id}
                     ticket={l.workTicket}
                     attachments={attachments}
                     usedIds={usedAttachmentIds}
