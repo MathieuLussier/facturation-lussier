@@ -105,13 +105,9 @@ export function SendInvoiceModal({
   const selectedAttachments = attachments.filter((attachment) =>
     selectedIds.includes(attachment.id),
   );
-  const coverage =
-    mode === 'send' && invoice.status === 'BROUILLON'
-      ? workTicketCoverage(
-          invoice.lines,
-          selectedAttachments.map((a) => a.id),
-        )
-      : null;
+  const isDraftSend = mode === 'send' && invoice.status === 'BROUILLON';
+  const attachmentIds = isDraftSend ? selectedAttachments.map((a) => a.id) : selectedIds;
+  const coverage = isDraftSend ? workTicketCoverage(invoice.lines, attachmentIds) : null;
   const count = coverage?.missing.length ?? 0;
   const warning =
     count === 1 ? 'Il manque 1 bon de travail.' : `Il manque ${count} bons de travail.`;
@@ -131,7 +127,7 @@ export function SendInvoiceModal({
     setSubmitting(true);
     setError('');
     try {
-      const payload = { to: to.trim(), subject, body, attachmentIds: selectedIds };
+      const payload = { to: to.trim(), subject, body, attachmentIds };
       if (mode === 'send') {
         await sendInvoice(invoice.id, { ...payload, resend: resend.current });
       } else {

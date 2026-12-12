@@ -44,9 +44,13 @@ const draft: Invoice = {
   updatedAt: successTime,
 };
 
-async function mockInvoiceApi(page: Page, outcomes: Array<'SUCCEEDED' | 'FAILED'>) {
+async function mockInvoiceApi(
+  page: Page,
+  outcomes: Array<'SUCCEEDED' | 'FAILED'>,
+  initialInvoice: Invoice = draft,
+) {
   await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
-  let invoice = { ...draft };
+  let invoice = { ...initialInvoice };
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/refresh') {
@@ -84,6 +88,7 @@ async function mockInvoiceApi(page: Page, outcomes: Array<'SUCCEEDED' | 'FAILED'
     return route.fulfill({ status: 404 });
   });
   await page.goto(invoicePath);
+  return () => invoice;
 }
 
 async function compose(page: Page, to: string, subject: string) {
@@ -143,6 +148,60 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(trace).not.toContainText('Dernier envoi réussi');
   expect(sendRequests).toBe(1);
 });
+
+for (const keepSelected of [true, false]) {
+  test(`après retrait du bon, le prochain clic envoie ${keepSelected ? 'la pièce cochée' : 'une liste vide'}`, async ({
+    page,
+  }) => {
+    const removed = draft.attachments![0];
+    const plan = { ...removed, id: 'plan', fileName: 'plan.pdf' };
+    const currentInvoice = await mockInvoiceApi(page, ['FAILED', 'SUCCEEDED'], {
+      ...draft,
+      attachments: [removed, plan],
+      lines: [
+        {
+          id: 'ligne',
+          description: 'Transport fictif',
+          quantity: 1,
+          unitPriceCents: 10000,
+          amountCents: 10000,
+          workTicket: { truck: 'A', workDate: '2026-12-04', attachmentId: removed.id },
+        },
+      ],
+    });
+    const recipient = 'relecture@example.test';
+    const dialog = await compose(page, recipient, 'Essai fictif');
+    const requests: Array<{ attachmentIds: string[]; to: string }> = [];
+    await page.route(`**/api${invoicePath}/send`, async (route) => {
+      requests.push(route.request().postDataJSON());
+      currentInvoice().attachments = [plan];
+      await route.fallback();
+    });
+    const checkbox = dialog.getByRole('checkbox', { name: 'Joindre plan.pdf' });
+    await checkbox.setChecked(keepSelected);
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    await send.click();
+    await expect(dialog.getByRole('alert')).toHaveText(serverMessage);
+    await expect(dialog.getByRole('status')).toContainText('Il manque 1 bon');
+    const summary = dialog.getByRole('region', { name: 'Récapitulatif avant envoi' });
+    await expect(summary).toContainText(recipient);
+    await expect(summary).not.toContainText(removed.fileName);
+    await expect(checkbox).toBeChecked({ checked: keepSelected });
+    const remaining = keepSelected ? [plan.id] : [];
+    expect(requests).toHaveLength(1);
+    expect(requests[0].attachmentIds).toEqual([removed.id, ...remaining]);
+    const confirmation = page.waitForEvent('dialog').then(async (prompt) => {
+      const message = prompt.message();
+      await prompt.accept();
+      return message;
+    });
+    await send.click();
+    expect(await confirmation).toContain('Il manque 1 bon');
+    await expect(dialog).toBeHidden();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({ to: recipient, attachmentIds: remaining });
+  });
+}
 
 test('affiche le succès puis distingue sa date de celle du nouvel échec', async ({ page }) => {
   await mockInvoiceApi(page, ['SUCCEEDED', 'FAILED']);
