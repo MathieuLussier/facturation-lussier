@@ -48,6 +48,8 @@ export interface LoginRequest {
  */
 export interface AuthTokens {
   accessToken: string;
+  /** Preuve opaque de continuité, valable uniquement avec le cookie de la même session. */
+  resumeProof: string;
   /** Durée de vie de l'access token en secondes. */
   expiresInSec: number;
 }

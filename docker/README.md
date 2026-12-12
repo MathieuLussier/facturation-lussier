@@ -97,6 +97,10 @@ Le rôle d’initialisation `postgres` est réservé à l’administration. `fac
 
 **Volume de production existant.** PostgreSQL conserve ses rôles, propriétaires et mots de passe lorsque le volume est réutilisé. Changer les variables Compose ne convertit pas l’ancien superutilisateur `facturation_production`. Avant de changer de version, sauvegarder la base et valider sur une restauration la création des nouveaux rôles, le transfert de propriété des objets applicatifs et de l’historique Prisma au rôle de migration, les droits de l’API et le retrait des anciens accès privilégiés. Le SQL de première initialisation cible uniquement une base neuve. Conserver le volume et la configuration en service jusqu’à validation de cette transition.
 
+**Mise à niveau vers `20261208150000_auth_sessions`.** Vérifier la sauvegarde de la base et arrêter toutes les instances de l’ancienne API avant de lancer `migrate`. La migration modifie le schéma utilisé par cette API. Avant de démarrer la nouvelle API, vérifier que `migrate` a réussi. En cas d’échec, vérifier que la transaction a été annulée et que l’ancien schéma est intact avant de relancer l’ancienne API. Après validation de la transaction, un retour à l’ancienne API exige la restauration de la sauvegarde antérieure à la migration.
+
+Au premier rechargement après la mise à niveau, un onglet de l’ancienne version dépourvu de preuve de continuité affiche le formulaire de connexion, même si son cookie historique est encore valide. Une connexion explicite est requise une fois pour cette transition. Aux rechargements suivants, la reprise de la nouvelle session est possible tant que le navigateur conserve son état de reprise et que l’API vérifie la preuve de continuité pour la session du cookie.
+
 Pour démarrer l’application dans la pile choisie, utiliser les commandes suivantes.
 
 ```bash
