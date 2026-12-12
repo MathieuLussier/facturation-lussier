@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@facturation/ui';
 import { ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
@@ -11,6 +19,7 @@ interface Size {
 }
 
 interface AttachmentPreviewDialogProps {
+  details?: ReactNode;
   fileName: string;
   load: () => Promise<Blob>;
   onClose: () => void;
@@ -27,7 +36,12 @@ const zoomStep = 25;
 const unavailable = 'Cette pièce jointe ne peut pas être affichée. Réessayez dans un instant.';
 
 /** Affiche un fichier récupéré par l’appelant dans sa session authentifiée. */
-export function AttachmentPreviewDialog({ fileName, load, onClose }: AttachmentPreviewDialogProps) {
+export function AttachmentPreviewDialog({
+  fileName,
+  load,
+  onClose,
+  details,
+}: AttachmentPreviewDialogProps) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -187,48 +201,61 @@ export function AttachmentPreviewDialog({ fileName, load, onClose }: AttachmentP
           </div>
         )}
         <div
-          ref={viewport}
-          tabIndex={loaded && !failed ? 0 : -1}
-          role="region"
-          aria-label="Document"
-          className="min-h-0 flex-1 overflow-auto bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
+          className={
+            details
+              ? 'grid min-h-0 flex-1 grid-rows-[minmax(10rem,1fr)_auto] overflow-auto md:grid-cols-[minmax(0,1fr)_18rem] md:grid-rows-1'
+              : 'flex min-h-0 flex-1'
+          }
         >
-          <div className="flex w-max min-w-full justify-center p-3">
-            {failed ? (
-              <p role="alert" className="max-w-[75vw] p-3 text-sm text-danger">
-                {unavailable}
-              </p>
-            ) : pdf ? (
-              <PdfAttachmentPage
-                key={pageNumber}
-                pdf={pdf}
-                pageNumber={pageNumber}
-                available={available}
-                zoom={zoom}
-                onError={fail}
-              />
-            ) : image ? (
-              <>
-                {!image.size && <LoadingAttachment />}
-                <img
-                  src={image.url}
-                  alt={fileName}
+          <div
+            ref={viewport}
+            tabIndex={loaded && !failed ? 0 : -1}
+            role="region"
+            aria-label="Document"
+            className="min-h-0 flex-1 overflow-auto bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
+          >
+            <div className="flex w-max min-w-full justify-center p-3">
+              {failed ? (
+                <p role="alert" className="max-w-[75vw] p-3 text-sm text-danger">
+                  {unavailable}
+                </p>
+              ) : pdf ? (
+                <PdfAttachmentPage
+                  key={pageNumber}
+                  pdf={pdf}
+                  pageNumber={pageNumber}
+                  available={available}
+                  zoom={zoom}
                   onError={fail}
-                  onLoad={(event) => {
-                    const { naturalWidth, naturalHeight } = event.currentTarget;
-                    setImage({
-                      url: image.url,
-                      size: { width: naturalWidth, height: naturalHeight },
-                    });
-                  }}
-                  style={{ width: (image.size?.width ?? 0) * imageScale }}
-                  className="block h-auto max-w-none self-start"
                 />
-              </>
-            ) : (
-              <LoadingAttachment />
-            )}
+              ) : image ? (
+                <>
+                  {!image.size && <LoadingAttachment />}
+                  <img
+                    src={image.url}
+                    alt={fileName}
+                    onError={fail}
+                    onLoad={(event) => {
+                      const { naturalWidth, naturalHeight } = event.currentTarget;
+                      setImage({
+                        url: image.url,
+                        size: { width: naturalWidth, height: naturalHeight },
+                      });
+                    }}
+                    style={{ width: (image.size?.width ?? 0) * imageScale }}
+                    className="block h-auto max-w-none self-start"
+                  />
+                </>
+              ) : (
+                <LoadingAttachment />
+              )}
+            </div>
           </div>
+          {details && (
+            <div className="overflow-auto border-t border-border md:border-l md:border-t-0">
+              {details}
+            </div>
+          )}
         </div>
       </div>
     </dialog>,
