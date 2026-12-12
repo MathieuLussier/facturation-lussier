@@ -3,6 +3,8 @@ import {
   ArrayMinSize,
   IsArray,
   IsISO8601,
+  IsObject,
+  Matches,
   IsOptional,
   IsString,
   MaxLength,
@@ -11,6 +13,41 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { InvoiceLineInput } from './create-invoice.dto';
+
+class InvoiceWorkTicketDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  truck!: string;
+
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  workDate!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  number?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  attachmentId?: string;
+}
+
+class UpdateInvoiceLineDto extends InvoiceLineInput {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsString()
+  @MinLength(1)
+  id?: string;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => InvoiceWorkTicketDto)
+  workTicket?: InvoiceWorkTicketDto | null;
+}
 
 /**
  * Édition du contenu d'une facture. Les lignes fournies remplacent toutes les lignes.
@@ -50,6 +87,6 @@ export class UpdateInvoiceDto {
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
-  @Type(() => InvoiceLineInput)
-  lines?: InvoiceLineInput[];
+  @Type(() => UpdateInvoiceLineDto)
+  lines?: UpdateInvoiceLineDto[];
 }

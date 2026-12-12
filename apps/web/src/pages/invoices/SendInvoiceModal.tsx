@@ -6,6 +6,7 @@ import {
   AttachmentPreviewDialog,
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
+import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
 import { invoiceSendError } from '../../lib/invoice-errors';
 import {
   fetchInvoiceAttachmentBlob,
@@ -101,11 +102,29 @@ export function SendInvoiceModal({
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
+  const coverage =
+    mode === 'send' && invoice.status === 'BROUILLON'
+      ? workTicketCoverage(
+          invoice.lines,
+          attachments.filter((a) => selectedIds.includes(a.id)).map((a) => a.id),
+        )
+      : null;
+  const count = coverage?.missing.length ?? 0;
+  const warning =
+    count === 1 ? 'Il manque 1 bon de travail.' : `Il manque ${count} bons de travail.`;
+  const missingDays =
+    coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
+
   const submit = async (): Promise<void> => {
     if (!to.trim()) {
       setError('Saisissez une adresse courriel de destinataire.');
       return;
     }
+    if (
+      count &&
+      !window.confirm([warning, ...missingDays, 'Envoyer malgré les bons manquants ?'].join('\n'))
+    )
+      return;
     setSubmitting(true);
     setError('');
     try {
@@ -270,9 +289,31 @@ export function SendInvoiceModal({
           </div>
         </div>
 
+        {coverage && (count > 0 || coverage.unverifiable) && (
+          <div
+            role="status"
+            className="rounded-lg border border-orange-400 bg-orange-50 px-3 py-2 text-sm text-orange-900"
+          >
+            {count > 0 && (
+              <>
+                <p className="font-medium">{warning}</p>
+                <ul>
+                  {missingDays.map((day) => (
+                    <li key={day}>{day}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {coverage.unverifiable && (
+              <p>
+                Les données de la facture ne permettent pas de vérifier tous les bons de travail.
+              </p>
+            )}
+          </div>
+        )}
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
-            Annuler
+            {count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={submitting}>
             <Send className="h-4 w-4" aria-hidden="true" />

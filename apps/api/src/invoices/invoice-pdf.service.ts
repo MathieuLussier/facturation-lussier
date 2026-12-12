@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import * as fs from 'fs';
-import { startOfTodayUtc } from './invoice-dates';
 import {
   formatBillableMinutes,
+  isInvoiceOverdue,
+  quebecCivilDay,
   formatCents,
   validateInvoiceWorkPeriod,
   type Invoice,
@@ -43,14 +44,6 @@ function resolveLogoPath(issuer: IssuerProfile | null): string | null {
   }
   const fallback = path.join(__dirname, 'logo.png');
   return fs.existsSync(fallback) ? fallback : null;
-}
-
-/** Une facture ENVOYEE dont l'échéance est passée (jour révolu) est « en retard ». */
-function isOverdue(invoice: Invoice): boolean {
-  if (invoice.status !== 'ENVOYEE' || !invoice.dueDate) {
-    return false;
-  }
-  return new Date(invoice.dueDate) < startOfTodayUtc();
 }
 
 @Injectable()
@@ -103,7 +96,7 @@ export class InvoicePdfService {
       const mode = invoice.paymentMethod ? ` par ${PAYMENT_METHOD_LABEL[invoice.paymentMethod]}` : '';
       doc.fillColor('#157347').text(`Payée le ${invoice.paidAt.slice(0, 10)}${mode}`).fillColor('#555555');
     }
-    if (isOverdue(invoice)) {
+    if (isInvoiceOverdue(invoice, quebecCivilDay(new Date()))) {
       doc
         .font('Helvetica-Bold')
         .fillColor('#cc0000')

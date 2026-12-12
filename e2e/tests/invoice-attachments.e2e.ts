@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { draftInvoice } from './invoice-fixtures';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 const invoicePath = `/invoices/${draftInvoice.id}`;
 const invoiceEndpoint = `/api${invoicePath}`;
@@ -19,6 +20,7 @@ const cases = [
 
 for (const { status, message } of cases) {
   test(`affiche la consigne de téléversement pour HTTP ${status}`, async ({ page, baseURL }) => {
+    await mockBrowserResume(page.context(), baseURL!);
     const origin = new URL(baseURL!).origin;
     const unexpectedRequests: string[] = [];
     await page.context().route('**/*', async (route) => {
@@ -30,7 +32,7 @@ for (const { status, message } of cases) {
       const endpoint = `${request.method()} ${url.pathname}`;
       switch (endpoint) {
         case 'POST /api/auth/refresh':
-          return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600 } });
+          return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
         case 'GET /api/auth/me':
           return route.fulfill({
             json: {

@@ -1,6 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
 import type { Client, Invoice, Product } from '@facturation/core';
 import { draftInvoice } from './invoice-fixtures';
+import { mockBrowserResume, MOCK_RESUME_PROOF } from './helpers';
 
 const client: Client = {
   id: draftInvoice.clientId,
@@ -78,6 +79,7 @@ test('affiche les tableaux sur toute la largeur et garde les actions accessibles
   page,
   baseURL,
 }) => {
+  await mockBrowserResume(page.context(), baseURL!);
   const origin = new URL(baseURL!).origin;
   const unexpectedRequests: string[] = [];
   await page.clock.setFixedTime(new Date('2026-03-02T15:00:00Z'));
@@ -89,7 +91,7 @@ test('affiche les tableaux sur toute la largeur et garde les actions accessibles
     const endpoint = `${request.method()} ${url.pathname}`;
     switch (endpoint) {
       case 'POST /api/auth/refresh':
-        return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600 } });
+        return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
       case 'GET /api/auth/me':
         return route.fulfill({
           json: {
