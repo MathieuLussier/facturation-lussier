@@ -36,6 +36,22 @@ describe('MailService', () => {
     jest.restoreAllMocks();
   });
 
+  it('ne redirige jamais un lien personnel vers la boîte de démonstration', async () => {
+    const sendMail = jest.fn().mockResolvedValue({ accepted: [testRecipient] });
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const svc = new MailService(makeConfig({
+      ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'demo', SMTP_TEST_RECIPIENT: testRecipient,
+      WEB_ORIGIN: 'https://facturation.example.invalid',
+    }));
+    await svc.sendPasswordReset('autre@example.invalid', 'jeton-fictif');
+    expect(sendMail).not.toHaveBeenCalled();
+    await svc.sendPasswordReset(testRecipient, 'jeton-fictif');
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: { name: '', address: testRecipient },
+      text: expect.stringContaining('https://facturation.example.invalid/reinitialisation#jeton-fictif'),
+    }));
+  });
+
   it.each([undefined, 'demo', 'production'])(
     'garde SMTP désactivé sans SMTP_HOST (mode %s)',
     async (mode) => {

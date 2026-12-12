@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -344,10 +345,45 @@ export class AuthService {
     });
   }
 
+  async issuePasswordReset(email: string): Promise<string | null> {
+    const now = new Date();
+    const token = crypto.randomBytes(32).toString('base64url');
+    // Une seule demande par compte pendant la validité du lien. Les répétitions
+    // préservent le lien déjà envoyé et ne modifient pas le droit de connexion.
+    const issued = await this.prisma.client.user.updateMany({
+      where: {
+        email, isActive: true,
+        OR: [{ resetExpiresAt: null }, { resetExpiresAt: { lte: now } }],
+      },
+      data: { resetTokenHash: hashToken(token), resetExpiresAt: new Date(now.getTime() + 15 * 60_000) },
+    });
+    return issued.count ? token : null;
+  }
+
+  async confirmPasswordReset(token: string, password: string): Promise<void> {
+    const resetTokenHash = hashToken(token);
+    const invalid = () => new BadRequestException('Lien invalide ou expiré.');
+    const user = await this.prisma.client.user.findUnique({
+      where: { resetTokenHash },
+      select: { id: true, isActive: true, resetExpiresAt: true },
+    });
+    if (!user?.isActive || !user.resetExpiresAt || user.resetExpiresAt <= new Date()) throw invalid();
+    const passwordHash = await this.hashPassword(password);
+    await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, user.id);
+      const changed = await tx.user.updateMany({
+        where: { id: user.id, isActive: true, resetTokenHash, resetExpiresAt: { gt: new Date() } },
+        data: { passwordHash, resetTokenHash: null, resetExpiresAt: null },
+      });
+      if (!changed.count) throw invalid();
+      await this.revokeSessions(tx, user.id);
+    });
+  }
+
   async setUserPassword(userId: string, newPassword: string): Promise<void> {
     const passwordHash = await this.hashPassword(newPassword);
     await this.prisma.client.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: userId }, data: { passwordHash } });
+      await tx.user.update({ where: { id: userId }, data: { passwordHash, resetTokenHash: null, resetExpiresAt: null } });
       await this.revokeSessions(tx, userId);
     });
   }

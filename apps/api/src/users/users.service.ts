@@ -124,6 +124,8 @@ export class UsersService {
       where: { id },
       data: {
         ...(dto.email !== undefined && { email: dto.email.toLowerCase() }),
+        ...((dto.isActive === false || (dto.email && dto.email.toLowerCase() !== existing.email)) &&
+          { resetTokenHash: null, resetExpiresAt: null }),
         ...(dto.name !== undefined && { name: dto.name }),
         ...(dto.role !== undefined && { role: dto.role }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),

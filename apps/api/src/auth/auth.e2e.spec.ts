@@ -21,6 +21,8 @@ const request = require('supertest') as (app: unknown) => import('supertest').Su
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as () => import('express').RequestHandler;
 import { AppModule } from '../app.module';
+import { MailService } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from './auth.service';
 
 /** Guard no-op qui laisse passer toutes les requetes (bypass throttler pour tests). */
@@ -121,6 +123,45 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
   // POST /auth/login
   // -------------------------------------------------------------------------
+
+  it('réinitialise un compte admissible et révoque ses sessions à la confirmation', async () => {
+    const email = `reset-${Date.now()}@example.invalid`;
+    const password = 'Fictif-initial-81';
+    const nextPassword = 'Fictif-modifie-81';
+    const user = await authService.createUser({ email, name: 'Essai 81', password, role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address });
+    const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: nextPassword });
+    const login = (value: string) => api.post('/auth/login').send({ email, password: value });
+    try {
+      const session = await login(password).expect(200);
+      const absent = await ask('inconnu@example.invalid').expect(204);
+      expect(mail).toHaveBeenCalledTimes(0);
+      const known = await ask(email).expect(204);
+      expect(known.text).toBe(absent.text);
+      await ask(email).expect(204);
+      expect(mail).toHaveBeenCalledTimes(1);
+      const firstToken = mail.mock.calls[0][1];
+      await login(password).expect(200);
+      await db.user.update({ where: { id: user.id }, data: { resetExpiresAt: new Date(0) } });
+      await confirm(firstToken).expect(400);
+      await ask(email).expect(204);
+      const token = mail.mock.calls[1][1];
+      await api.post('/auth/password-reset/confirm').send({ token, password: 'court' }).expect(400);
+      await confirm(token).expect(204);
+      await confirm(token).expect(400);
+      await login(password).expect(401);
+      await api.get('/auth/me').set('Authorization', `Bearer ${session.body.accessToken}`).expect(401);
+      await api.post('/auth/refresh').set('X-Session-Resume', session.body.resumeProof)
+        .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`).expect(401);
+      await login(nextPassword).expect(200);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
 
   describe('POST /auth/login', () => {
     it('200 + accessToken + cookie refresh httpOnly avec identifiants valides', async () => {
