@@ -17,6 +17,8 @@ describe('Bons sélectionnés par camion et jour', () => {
     ).toEqual({
       missing: [b, { ...a, workDate: '2026-12-08' }],
       unverifiable: false,
+      expected: 3,
+      attached: 1,
     });
   });
   it('accepte le scan sans numéro et signale le numéro sans scan', () => {
@@ -31,7 +33,14 @@ describe('Bons sélectionnés par camion et jour', () => {
     expect(workTicketCoverage([{}, {}, ...lines], ['A'])).toEqual({
       missing: [b],
       unverifiable: true,
+      expected: 2,
+      attached: 1,
     });
-    expect(workTicketCoverage([], [])).toEqual({ missing: [], unverifiable: true });
+    expect(workTicketCoverage([], [])).toEqual({
+      missing: [],
+      unverifiable: true,
+      expected: 0,
+      attached: 0,
+    });
   });
 });
