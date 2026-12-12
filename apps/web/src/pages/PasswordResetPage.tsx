@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { passwordResetLengthError } from '@facturation/core';
 import { Button, Card, Input } from '@facturation/ui';
 import { buildApiPath } from '../lib/api';
 
@@ -18,6 +19,12 @@ export function PasswordResetPage({ confirm }: { confirm: boolean }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    const password = String(data.get('password') ?? '');
+    const lengthError = confirm && passwordResetLengthError(password);
+    if (lengthError) {
+      setError(lengthError);
+      return;
+    }
     setError('');
     setBusy(true);
     try {
@@ -28,7 +35,7 @@ export function PasswordResetPage({ confirm }: { confirm: boolean }) {
           credentials: 'omit',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(
-            confirm ? { token, password: data.get('password') } : { email: data.get('email') },
+            confirm ? { token, password } : { email: data.get('email') },
           ),
         },
       );
@@ -64,11 +71,10 @@ export function PasswordResetPage({ confirm }: { confirm: boolean }) {
                   <Input
                     id="password"
                     name="password"
-                    label="Nouveau mot de passe (8 à 128 caractères)"
+                    label="Nouveau mot de passe (8 caractères minimum, 72 octets UTF-8 maximum)"
                     type="password"
                     required
                     minLength={8}
-                    maxLength={128}
                     autoComplete="new-password"
                   />
                 ) : (

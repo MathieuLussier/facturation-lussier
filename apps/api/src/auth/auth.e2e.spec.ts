@@ -230,6 +230,28 @@ describe('Auth e2e', () => {
     }
   });
 
+  it.each([
+    ['ascii', 'a'.repeat(72)],
+    ['unicode', 'é'.repeat(36)],
+  ])('refuse 73 octets puis accepte 72 avec le même lien (%s)', async (suffix, valid) => {
+    const email = `octets-${suffix}-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Essai', password: 'Initial-fictif', role: 'MEMBER' });
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      await api.post('/auth/password-reset/request').send({ email }).expect(204);
+      const token = mail.mock.calls[0][1];
+      const confirm = (password: string) => api.post('/auth/password-reset/confirm').send({ token, password });
+      const refused = await confirm(valid + 'a').expect(400);
+      expect(refused.body.message).toBe('Le nouveau mot de passe doit contenir au maximum 72 octets UTF-8.');
+      await confirm(valid).expect(204);
+      await confirm(valid).expect(400);
+    } finally {
+      mail.mockRestore();
+      await app.get(PrismaService).client.user.delete({ where: { id: user.id } });
+    }
+  });
+
   describe('POST /auth/login', () => {
     it('200 + accessToken + cookie refresh httpOnly avec identifiants valides', async () => {
       const res = await request(app.getHttpServer())

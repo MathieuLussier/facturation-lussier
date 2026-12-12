@@ -221,3 +221,25 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
     await page.request.delete(`/api/users/${id}`, { headers });
   }
 });
+
+for (const [format, valid] of [['ASCII', 'a'.repeat(72)], ['Unicode', 'é'.repeat(36)]]) {
+  test(`réinitialisation : limite UTF-8 du formulaire en ${format}`, async ({ page }) => {
+    let submissions = 0;
+    await page.route('**/api/auth/password-reset/confirm', async (route) => {
+      submissions++;
+      expect(route.request().postDataJSON().password).toBe(valid);
+      await route.fulfill({ status: 204 });
+    });
+    await page.goto('/reinitialisation#lien-fictif');
+    const password = page.getByLabel(/Nouveau mot de passe/);
+    const submit = page.getByRole('button', { name: 'Confirmer le changement' });
+    await password.fill(valid + 'a');
+    await submit.click();
+    await expect(page.getByRole('alert')).toHaveText('Le nouveau mot de passe doit contenir au maximum 72 octets UTF-8.');
+    expect(submissions).toBe(0);
+    await password.fill(valid);
+    await submit.click();
+    await expect(page.getByText('Mot de passe modifié. Connectez-vous de nouveau.')).toBeVisible();
+    expect(submissions).toBe(1);
+  });
+}

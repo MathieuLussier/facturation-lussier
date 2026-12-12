@@ -9,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import type { AuthTokens, AuthUser } from '@facturation/core';
+import { passwordResetLengthError, type AuthTokens, type AuthUser } from '@facturation/core';
 import type { Prisma } from '@facturation/db';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -369,6 +369,8 @@ export class AuthService {
   }
 
   async confirmPasswordReset(token: string, password: string): Promise<void> {
+    const lengthError = passwordResetLengthError(password);
+    if (lengthError) throw new BadRequestException(lengthError);
     const resetTokenHash = hashToken(token);
     const invalid = () => new BadRequestException('Lien invalide ou expiré.');
     const user = await this.prisma.client.user.findUnique({
