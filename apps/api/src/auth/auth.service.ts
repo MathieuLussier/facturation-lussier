@@ -360,6 +360,14 @@ export class AuthService {
     return issued.count ? token : null;
   }
 
+  async releasePasswordReset(token: string): Promise<void> {
+    // Un refus tardif ne doit jamais annuler une demande plus récente.
+    await this.prisma.client.user.updateMany({
+      where: { resetTokenHash: hashToken(token) },
+      data: { resetTokenHash: null, resetExpiresAt: null },
+    });
+  }
+
   async confirmPasswordReset(token: string, password: string): Promise<void> {
     const resetTokenHash = hashToken(token);
     const invalid = () => new BadRequestException('Lien invalide ou expiré.');

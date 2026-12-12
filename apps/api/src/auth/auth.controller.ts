@@ -21,7 +21,7 @@ import type { AuthTokens, MeResponse } from '@facturation/core';
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
-import { MailService } from '../mail/mail.service';
+import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
 import { ConfirmPasswordResetDto, RequestPasswordResetDto } from './dto/password-reset.dto';
 import { LoginDto } from './dto/login.dto';
 import type { AuthenticatedSession } from './jwt.strategy';
@@ -54,8 +54,13 @@ export class AuthController {
     const email = dto.email.toLowerCase();
     const token = await this.authService.issuePasswordReset(email);
     if (token) {
-      void this.mail.sendPasswordReset(email, token).catch(() => {
+      void this.mail.sendPasswordReset(email, token).catch(async (error: unknown) => {
+        if (error instanceof PasswordResetNotDelivered) {
+          await this.authService.releasePasswordReset(token);
+        }
         Logger.warn('Échec de livraison du courriel de réinitialisation.', 'AuthController');
+      }).catch(() => {
+        Logger.warn('Libération du lien de réinitialisation non confirmée.', 'AuthController');
       });
     }
   }

@@ -21,7 +21,7 @@ const request = require('supertest') as (app: unknown) => import('supertest').Su
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as () => import('express').RequestHandler;
 import { AppModule } from '../app.module';
-import { MailService } from '../mail/mail.service';
+import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from './auth.service';
 
@@ -158,6 +158,33 @@ describe('Auth e2e', () => {
         .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`).expect(401);
       await login(nextPassword).expect(200);
     } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('permet une nouvelle demande après un refus certain et conserve un lien incertain', async () => {
+    const email = `reprise-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Reprise', password: 'Essai-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset')
+      .mockRejectedValueOnce(new PasswordResetNotDelivered()).mockRejectedValue(new Error());
+    const release = jest.spyOn(authService, 'releasePasswordReset');
+    const ask = () => request(app.getHttpServer()).post('/auth/password-reset/request').send({ email }).expect(204);
+    try {
+      const refused = await ask();
+      expect(release).toHaveBeenCalledTimes(1);
+      await release.mock.results[0].value;
+      const unknown = await ask();
+      expect(unknown.text).toBe(refused.text);
+      expect(mail).toHaveBeenCalledTimes(2);
+      await authService.releasePasswordReset(mail.mock.calls[0][1]);
+      await ask();
+      expect(mail).toHaveBeenCalledTimes(2);
+      await request(app.getHttpServer()).post('/auth/password-reset/confirm')
+        .send({ token: mail.mock.calls[1][1], password: 'Modifie-fictif' }).expect(204);
+    } finally {
+      release.mockRestore();
       mail.mockRestore();
       await db.user.delete({ where: { id: user.id } });
     }
