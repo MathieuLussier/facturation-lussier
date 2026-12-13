@@ -15,6 +15,8 @@ export interface WorkDay {
 }
 
 interface Props {
+  weekDate: string;
+  onWeekChange: (date: string) => void;
   dates: string[];
   rate: number | null;
   onCancel: () => void;
@@ -31,7 +33,7 @@ const label = (date: string) =>
     year: 'numeric',
   });
 
-export function WorkDaysDialog({ dates, rate, onCancel, onAdd }: Props) {
+export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, onAdd }: Props) {
   const [plates, setPlates] = useState('');
   const trucks = [
     ...new Set(
@@ -75,6 +77,7 @@ export function WorkDaysDialog({ dates, rate, onCancel, onAdd }: Props) {
     let problem = '';
     if (!step && (!trucks.length || trucks.some((p) => p.length > 100)))
       problem = 'Indiquez au moins une plaque, de 100 caractères maximum chacune.';
+    if (!step && !weekDate) problem = 'Choisissez une date dans la semaine travaillée.';
     if (choosingDays && !currentRows.length)
       problem = 'Choisissez au moins une journée pour ce camion.';
     if (step > trucks.length && !summary) {
@@ -96,16 +99,36 @@ export function WorkDaysDialog({ dates, rate, onCancel, onAdd }: Props) {
     <Modal open onClose={onCancel} title="Ajouter des journées" size="xl">
       <div className="space-y-4">
         {step === 0 ? (
-          <label className="grid gap-2">
-            Quels camions ont travaillé sur ce chantier? Une plaque par ligne.
-            <textarea
-              autoFocus
-              className="rounded border p-2"
-              rows={4}
-              value={plates}
-              onChange={(e) => setPlates(e.target.value)}
+          <>
+            <Input
+              id="work-week"
+              type="date"
+              label="Une date de la semaine travaillée"
+              value={weekDate}
+              onChange={(event) => onWeekChange(event.target.value)}
             />
-          </label>
+            {dates.length === 7 && (
+              <p>
+                {label(dates[0]!)} au {label(dates[6]!)}
+              </p>
+            )}
+            {selected.size > 0 && (
+              <p>
+                Seules les journées de la semaine affichée seront ajoutées. Les saisies des autres
+                semaines restent disponibles dans cette fenêtre.
+              </p>
+            )}
+            <label className="grid gap-2">
+              Quels camions ont travaillé sur ce chantier? Une plaque par ligne.
+              <textarea
+                autoFocus
+                className="rounded border p-2"
+                rows={4}
+                value={plates}
+                onChange={(e) => setPlates(e.target.value)}
+              />
+            </label>
+          </>
         ) : summary ? (
           <>
             <h3>Récapitulatif par camion</h3>

@@ -175,7 +175,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
-  const [showWorkDays, setShowWorkDays] = useState(false);
+  const [workWeek, setWorkWeek] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
 
@@ -523,7 +523,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={hourlyRateProject !== null || showWorkDays}>
+    <div className="space-y-6" inert={hourlyRateProject !== null || workWeek !== null}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -865,7 +865,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => setShowWorkDays(true)}
+                  onClick={() => setWorkWeek(issueDate || todayYmd())}
                 >
                   Ajouter des journées
                 </Button>
@@ -923,11 +923,13 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
-      {showWorkDays && canEditTickets && (
+      {workWeek !== null && canEditTickets && (
         <WorkDaysDialog
-          dates={workWeekDates(issueDate || todayYmd())}
+          weekDate={workWeek}
+          onWeekChange={setWorkWeek}
+          dates={workWeek ? workWeekDates(workWeek) : []}
           rate={hourlyRateCents}
-          onCancel={() => setShowWorkDays(false)}
+          onCancel={() => setWorkWeek(null)}
           onAdd={(days) => {
             const added = days.map(({ truck, workDate, period }): LineDraft => ({
               ...EMPTY_LINE,
@@ -939,7 +941,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
             }));
             setLines((prev) => [...prev, ...added]);
-            setShowWorkDays(false);
+            setWorkWeek(null);
           }}
         />
       )}
