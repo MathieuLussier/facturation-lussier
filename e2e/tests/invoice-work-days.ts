@@ -138,4 +138,33 @@ export async function checkWorkWeek(page: Page, headers: Record<string, string>)
     minutes += line.quantity * 60;
   }
   expect(minutes).toBe(2730);
+
+  await open();
+  await dialog.getByLabel(/Quels camions/).fill('C');
+  for (const date of ['0099-06-15', '9999-12-31']) {
+    await week.fill(date);
+    await next();
+    await expect(week).toHaveValue(date);
+    await expect(dialog.getByRole('alert')).toHaveText(/0100 à 9999/);
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Ajouter à la facture' })).toHaveCount(0);
+    await expect(page.locator('[id^="line-desc-"]')).toHaveCount(7);
+  }
+  await week.fill('0100-06-15');
+  await next();
+  await expect(dialog.getByRole('checkbox', { name: /0100$/ })).toHaveCount(7);
+  await dialog.getByLabel(/15 juin/).check();
+  await next();
+  await dialog.locator('#startTime0100-06-15').fill('08:00');
+  await dialog.locator('#endTime0100-06-15').fill('09:00');
+  await next();
+  await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
+  await expect(page.locator('#work-date-7')).toHaveValue('0100-06-15');
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
+  const reread = await page.request.get('/api/invoices/' + draft.id, { headers });
+  await expect(reread).toBeOK();
+  const withEarlyDate: Invoice = await reread.json();
+  expect(withEarlyDate.lines[7]?.workTicket?.workDate).toBe('0100-06-15');
+  expect(withEarlyDate.issueDate).toBe(draft.issueDate);
 }

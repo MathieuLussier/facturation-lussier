@@ -25,13 +25,17 @@ interface Props {
 
 const empty = { startTime: '', endTime: '', lunchMinutes: '0' };
 type Draft = typeof empty & { workDate: string };
+const dateLabel = new Intl.DateTimeFormat('fr-CA', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
 const label = (date: string) =>
-  new Date(date + 'T12:00:00').toLocaleDateString('fr-CA', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  dateLabel
+    .formatToParts(new Date(date + 'T12:00:00'))
+    .map((part) => (part.type === 'year' ? date.slice(0, 4) : part.value))
+    .join('');
 
 export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, onAdd }: Props) {
   const [plates, setPlates] = useState('');
@@ -85,6 +89,9 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
     if (!step && (!trucks.length || trucks.some((p) => p.length > 100)))
       problem = 'Indiquez au moins une plaque, de 100 caractères maximum chacune.';
     if (!step && !weekDate) problem = 'Choisissez une date dans la semaine travaillée.';
+    if (!step && weekDate && dates.length !== 7)
+      problem =
+        'Les dates des travaux sont prises en charge de 0100 à 9999. Choisissez une semaine entièrement dans cet intervalle.';
     if (choosingDays && !currentRows.length)
       problem = 'Choisissez au moins une journée pour ce camion.';
     if (step > trucks.length && !summary) {
