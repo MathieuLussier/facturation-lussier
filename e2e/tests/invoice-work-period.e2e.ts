@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import { expect, type APIResponse, type Locator, type Page } from '@playwright/test';
 import type { Client, Invoice, Product, Project } from '@facturation/core';
-import { login } from './helpers';
+import { testWithAuthenticatedSession } from './helpers';
+import { checkWorkWeek } from './invoice-work-days';
 
-test.use({ channel: 'chromium' });
+const test = testWithAuthenticatedSession();
+
+test.use({ channel: 'chromium', timezoneId: 'America/Toronto' });
 
 const manualLine = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
 const hourlyDescription = 'Intervention horaire fictive';
@@ -306,16 +309,19 @@ async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
 }
 
 test('vérifie les montants horaires à la création, à la modification et à la réouverture', async ({
-  page,
+  authenticatedSession,
 }) => {
-  const loginResponse = page.waitForResponse('**/api/auth/login');
-  await login(page);
-  const { accessToken } = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const { page, headers } = authenticatedSession;
   await test.step('saisir 449 minutes dans un brouillon vide et vérifier l’aperçu PDF', () =>
     checkSingleHourlyDraft(page, headers));
   await test.step('enregistrer un brouillon mixte et modifier uniquement le lunch', () =>
     checkMixedDraft(page, headers));
   await test.step('retrouver la plage enregistrée après un aller-retour dans le catalogue', () =>
     checkCatalogSwitch(page, headers));
+});
+
+test('ajoute la semaine des deux camions au brouillon après relecture', async ({
+  authenticatedSession,
+}) => {
+  await checkWorkWeek(authenticatedSession.page, authenticatedSession.headers);
 });

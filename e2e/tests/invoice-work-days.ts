@@ -1,15 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import type { Client, Invoice, Project } from '@facturation/core';
-import { testWithAuthenticatedSession } from './helpers';
-
-const test = testWithAuthenticatedSession();
-test.use({ channel: 'chromium' });
-
-test('ajoute la semaine des deux camions au brouillon après relecture', async ({
-  authenticatedSession,
-}) => {
-  const { page, headers } = authenticatedSession;
+export async function checkWorkWeek(page: Page, headers: Record<string, string>) {
   const post = async <T>(path: string, data: object): Promise<T> => {
     const response = await page.request.post('/api/' + path, { headers, data });
     await expect(response).toBeOK();
@@ -24,7 +16,7 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
   const draft = await post<Invoice>('invoices', {
     clientId: client.id,
     projectId: project.id,
-    issueDate: '2026-12-28T00:00:00.000Z',
+    issueDate: '2027-01-04T00:00:00.000Z',
     lines: [{ description: 'Ligne préexistante', quantity: 1, unitPriceCents: 2500 }],
   });
   await page
@@ -40,19 +32,22 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
   const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
   const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
   await open();
-  await dialog.getByRole('textbox').fill('A\nB');
+  await dialog.getByLabel(/Quels camions/).fill('A\nB');
   await next();
   await dialog.getByLabel(/lundi/).check();
   await dialog.getByRole('button', { name: 'Annuler' }).click();
   await expect(page.locator('[id^="line-desc-"]')).toHaveCount(1);
 
   await open();
-  await dialog.getByRole('textbox').fill('A\nB');
+  await dialog.getByLabel(/Quels camions/).fill('A\nB');
+  const week = dialog.getByLabel('Une date de la semaine travaillée');
+  await expect(week).toHaveValue('2027-01-04');
+  await week.fill('2027-01-03');
   await next();
   for (const day of [/lundi/, /mardi/, /mercredi/, /jeudi/]) await dialog.getByLabel(day).check();
   await next();
   await dialog.getByLabel(/mardi/).check();
-  await dialog.getByLabel(/vendredi/).check();
+  await dialog.getByLabel(/dimanche/).check();
   await next();
 
   const expected = [
@@ -61,7 +56,7 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
     ['A', '2026-12-30', '07:00', '15:00', 30, 450, 90000],
     ['A', '2026-12-31', '07:00', '15:00', 30, 450, 90000],
     ['B', '2026-12-29', '06:45', '15:15', 45, 465, 93000],
-    ['B', '2027-01-01', '07:15', '15:00', 30, 435, 87000],
+    ['B', '2027-01-03', '07:15', '15:00', 30, 435, 87000],
   ] as const;
   for (const plate of ['A', 'B']) {
     for (const [, date, start, end, lunch] of expected.filter(([truck]) => truck === plate)) {
@@ -71,6 +66,16 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
     }
     await next();
   }
+  const back = () => dialog.getByRole('button', { name: 'Retour' }).click();
+  for (let step = 0; step < 5; step++) await back();
+  await week.fill('2027-01-04');
+  await next();
+  await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
+  await back();
+  await week.fill('2026-12-28');
+  await next();
+  await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(4);
+  for (let step = 0; step < 4; step++) await next();
   await expect(dialog.getByText(/7 h 45.*930/)).toBeVisible();
   await expect(dialog.getByText(/7 h 15.*870/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Retour' }).click();
@@ -89,6 +94,8 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
   const response = await page.request.get('/api/invoices/' + draft.id, { headers });
   await expect(response).toBeOK();
   const saved: Invoice = await response.json();
+  expect(saved.lines).toHaveLength(7);
+  expect(saved.lines.some((line) => line.workTicket?.workDate === '2027-01-04')).toBe(false);
   expect(saved.projectId).toBe(project.id);
   expect(saved.issueDate).toBe(draft.issueDate);
   expect(saved.lines[0]).toEqual(draft.lines[0]);
@@ -111,4 +118,4 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
     minutes += line.quantity * 60;
   }
   expect(minutes).toBe(2730);
-});
+}
