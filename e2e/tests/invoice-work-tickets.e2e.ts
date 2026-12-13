@@ -14,16 +14,24 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
   return response.json();
 }
 
-async function scan(truck: string) {
+async function scan(truck: string, name = `bon-${truck}.pdf`) {
   const doc = new PDFDocument();
   doc.text(`Chantier fictif — camion ${truck} — bon 0142`);
+  doc.text('Durée inscrite : 7 h 30');
   doc.end();
   const chunks: Buffer[] = [];
   for await (const chunk of doc) chunks.push(chunk);
-  return { name: `bon-${truck}.pdf`, mimeType: 'application/pdf', buffer: Buffer.concat(chunks) };
+  return {
+    name,
+    mimeType: 'application/pdf',
+    buffer: Buffer.concat(chunks),
+  };
 }
 
-test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authenticatedSession }) => {
+test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
+  authenticatedSession,
+  browser,
+}) => {
   const { page, headers } = authenticatedSession;
   const post = <T>(path: string, data: object) =>
     read<T>(page.request.post(`/api/${path}`, { headers, data }));
@@ -36,8 +44,8 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
   const lines = ['A', 'B'].map((truck) => ({
     description: `Transport camion ${truck}`,
     quantity: 8,
-    unitPriceCents: 10000,
-    workPeriod: { startTime: '07:00', endTime: '15:00', lunchMinutes: 0 },
+    unitPriceCents: 12000,
+    workPeriod: { startTime: '07:00', endTime: '15:00', lunchMinutes: truck === 'A' ? 0 : 30 },
   }));
   const createDraft = (projectId: string) =>
     post<Invoice>('invoices', { clientId: client.id, projectId, lines: [lines[0]] });
@@ -46,8 +54,19 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
   const endpoint = `/api/invoices/${draft.id}`;
   const load = () => read<Invoice>(page.request.get(endpoint, { headers }));
   const patch = (data: object) => page.request.patch(endpoint, { headers, data });
-  const fileA = await scan('A');
-  const fileB = await scan('B');
+  const commonName = 'bon-0142.pdf';
+  const fileA = await scan('A', commonName);
+  const photo = await browser.newPage();
+  await photo.setContent(
+    '<article style="background:#f0ead6;padding:24px">Bon 0142 · Camion B · 7 h 30</article>',
+  );
+  const fileB = await scan('B', commonName);
+  const photoB = {
+    name: 'bon-0142.png',
+    mimeType: 'image/png',
+    buffer: await photo.locator('article').screenshot(),
+  };
+  await photo.close();
   const [foreign] = await read<InvoiceAttachment[]>(
     page.request.post(`/api/invoices/${other.id}/attachments`, {
       headers,
@@ -64,10 +83,12 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
         new URL(r.url()).pathname === `${endpoint}/attachments` && r.request().method() === 'POST',
     );
     await (await chooser).setFiles(file);
-    expect((await done).status()).toBe(201);
+    const response = await done;
+    expect(response.status()).toBe(201);
     await expect(
-      page.getByRole('button', { name: `Voir la pièce jointe : ${file.name}`, exact: true }),
+      page.getByRole('button', { name: `Voir la pièce jointe : ${file.name}`, exact: true }).last(),
     ).toBeVisible();
+    return ((await response.json()) as InvoiceAttachment[]).at(-1)!;
   };
   const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
   const save = async () => {
@@ -82,14 +103,15 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
     page.getByRole('row').filter({ hasText: `Transport camion ${truck}` });
   const line = (n: number) => page.getByRole('group', { name: `Ligne ${n}`, exact: true });
   const select = (n: number) => line(n).getByLabel('Pièce jointe du bon');
-  await upload(fileA);
+  const attachedA = await upload(fileA);
   await expect(row('A')).toContainText('Pièce manquante');
   await edit();
   await page.getByRole('button', { name: '+ Ajouter une ligne horaire', exact: true }).click();
   await line(2).locator('#line-desc-1').fill(lines[1].description);
-  await line(2).locator('#line-price-1').fill('100');
+  await line(2).locator('#line-price-1').fill('120');
   await line(2).getByLabel('Début', { exact: true }).fill('07:00');
   await line(2).getByLabel('Fin', { exact: true }).fill('15:00');
+  await line(2).getByLabel('Lunch (minutes)').fill('30');
   for (const [index, truck] of ['A', 'B'].entries()) {
     const group = line(index + 1);
     await group.getByRole('button', { name: 'Ajouter un bon de travail' }).click();
@@ -123,45 +145,99 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
   expect(await load()).toEqual(first);
 
   await edit();
-  await upload(fileB);
-  await select(2).selectOption({ label: fileB.name });
+  const attachedB = await upload(fileB);
+  await select(2).selectOption(attachedB.id);
   await save();
+
+  const beforeReorder = await load();
+  const reorder = (invoice: Invoice) =>
+    patch({
+      expectedUpdatedAt: invoice.updatedAt,
+      projectId: project.id,
+      lines: invoice.lines
+        .toReversed()
+        .map(({ id, description, quantity, unitPriceCents, workPeriod, workTicket }) => ({
+          id,
+          description,
+          quantity,
+          unitPriceCents,
+          workPeriod,
+          workTicket,
+        })),
+    });
+  await expect(await reorder(beforeReorder)).toBeOK();
   await page.reload();
+  await expect(page.getByRole('row').filter({ hasText: 'Transport camion' }).first()).toContainText(
+    'Transport camion B',
+  );
   const saved = await load();
   for (const [index, file] of [fileA, fileB].entries()) {
     const truck = index === 0 ? 'A' : 'B';
-    const attachment = saved.attachments!.find((a) => a.fileName === file.name)!;
-    expect(saved.lines[index]).toMatchObject({
+    const attachment = index === 0 ? attachedA : attachedB;
+    await page.setViewportSize({ width: index === 0 ? 1280 : 375, height: 800 });
+    expect(saved.lines[1 - index]).toMatchObject({
       id: first.lines[index].id,
+      amountCents: index === 0 ? 96000 : 90000,
       workTicket: { truck, workDate: '2026-12-07', number: '0142', attachmentId: attachment.id },
     });
     const downloaded = page.waitForResponse(
       (r) => new URL(r.url()).pathname === `${endpoint}/attachments/${attachment.id}/download`,
     );
-    await row(truck).getByRole('button', { name: file.name }).click();
+    await row(truck).getByRole('button', { name: 'Voir le bon' }).click();
     const response = await downloaded;
     expect(response.status()).toBe(200);
-    const preview = page.getByRole('dialog', { name: file.name });
+    const preview = page.getByRole('dialog', { name: commonName });
     await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+    const details = preview.getByRole('region', { name: 'Ligne de facture' });
+    await expect(details.locator('dd')).toHaveText([
+      truck,
+      '2026-12-07',
+      '07:00',
+      '15:00',
+      index === 0 ? '0 min' : '30 min',
+      index === 0 ? '8 h 00' : '7 h 30',
+    ]);
+    const docBox = (await preview.getByRole('region', { name: 'Document' }).boundingBox())!;
+    const detailBox = (await details.boundingBox())!;
+    if (index === 0) expect(detailBox.x).toBeGreaterThanOrEqual(docBox.x + docBox.width);
+    else expect(detailBox.y).toBeGreaterThanOrEqual(docBox.y + docBox.height);
+    await preview.getByRole('button', { name: 'Zoom avant' }).click();
+    await expect(preview.getByLabel('Niveau de zoom')).toHaveText('125 %');
     const verified = await page.request.get(response.url(), { headers });
     expect(verified.status()).toBe(200);
     expect((await verified.body()).equals(file.buffer)).toBe(true);
     await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
   }
 
+  expect(await load()).toEqual(saved);
+  await expect(await reorder(saved)).toBeOK();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await edit();
+  const photoAttachment = await upload(photoB);
+  await select(2).selectOption(photoAttachment.id);
+  await save();
+  await row('B').getByRole('button', { name: 'Voir le bon' }).click();
+  const photoPreview = page.getByRole('dialog', { name: photoB.name });
+  await expect(photoPreview.getByRole('img', { name: photoB.name })).toBeVisible();
+  await expect(photoPreview.getByRole('region', { name: 'Ligne de facture' })).toContainText(
+    '7 h 30',
+  );
+  await photoPreview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  const withPhoto = await load();
   await edit();
   await line(2).getByRole('button', { name: 'Dissocier le scan' }).click();
   await save();
-  await page.reload();
   await expect(row('B')).toContainText('B · 2026-12-07 · Bon 0142');
   await expect(row('B')).toContainText('Pièce manquante');
-  await expect(row('A').getByRole('button', { name: fileA.name })).toBeVisible();
+  await expect(row('B').getByRole('button', { name: 'Voir le bon' })).toHaveCount(0);
+  await expect(row('A').getByRole('button', { name: 'Voir le bon' })).toBeVisible();
   await edit();
   await expect(line(2).getByLabel('Camion ou plaque')).toHaveValue('B');
   await expect(line(2).getByLabel('Date des travaux')).toHaveValue('2026-12-07');
   await expect(line(2).getByLabel('Numéro du bon')).toHaveValue('0142');
   await expect(select(2)).toHaveValue('');
-  await expect(select(2).getByRole('option', { name: fileB.name })).toHaveJSProperty(
+  await expect(select(2).locator(`option[value="${attachedB.id}"]`)).toHaveJSProperty(
     'disabled',
     false,
   );
@@ -169,9 +245,9 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({ authent
   await line(2).getByRole('button', { name: 'Supprimer le bon de cette ligne' }).click();
   await save();
   const removed = await load();
-  expect(removed.lines[1].id).toBe(saved.lines[1].id);
+  expect(removed.lines[1].id).toBe(first.lines[1].id);
   expect(removed.lines[1].workTicket).toBeUndefined();
-  expect(removed.attachments).toEqual(saved.attachments);
+  expect(removed.attachments).toEqual(withPhoto.attachments);
 });
 
 test('avertit à la saisie et conserve deux carnets sur le même chantier', async ({
