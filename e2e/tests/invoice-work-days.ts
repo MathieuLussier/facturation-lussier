@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Page } from '@playwright/test';
 import type { Client, Invoice, Project } from '@facturation/core';
-export async function checkWorkWeek(page: Page, headers: Record<string, string>) {
+
+async function openWorkWeekDraft(page: Page, headers: Record<string, string>) {
   const post = async <T>(path: string, data: object): Promise<T> => {
     const response = await page.request.post('/api/' + path, { headers, data });
     await expect(response).toBeOK();
@@ -31,6 +32,11 @@ export async function checkWorkWeek(page: Page, headers: Record<string, string>)
     page.getByRole('button', { name: 'Ajouter des journées', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
   const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  return { draft, project, edit, open, dialog, next };
+}
+
+export async function checkWorkWeek(page: Page, headers: Record<string, string>) {
+  const { draft, project, edit, open, dialog, next } = await openWorkWeekDraft(page, headers);
   await open();
   await dialog.getByLabel(/Quels camions/).fill('A\nB');
   await next();
@@ -167,4 +173,42 @@ export async function checkWorkWeek(page: Page, headers: Record<string, string>)
   const withEarlyDate: Invoice = await reread.json();
   expect(withEarlyDate.lines[7]?.workTicket?.workDate).toBe('0100-06-15');
   expect(withEarlyDate.issueDate).toBe(draft.issueDate);
+}
+
+export async function checkApiaWeek(page: Page, headers: Record<string, string>) {
+  const { draft, edit, open, dialog, next } = await openWorkWeekDraft(page, headers);
+  await open();
+  await dialog.getByLabel('Une date de la semaine travaillée').fill('2011-12-30');
+  await dialog.getByLabel(/Quels camions/).fill('Apia fictif');
+  await next();
+  const labels = [
+    'lundi 26 décembre 2011',
+    'mardi 27 décembre 2011',
+    'mercredi 28 décembre 2011',
+    'jeudi 29 décembre 2011',
+    'vendredi 30 décembre 2011',
+    'samedi 31 décembre 2011',
+    'dimanche 1 janvier 2012',
+  ];
+  await expect(dialog.getByRole('checkbox')).toHaveCount(7);
+  for (const [index, name] of labels.entries()) {
+    await expect(dialog.getByRole('checkbox').nth(index)).toHaveAccessibleName(name);
+  }
+  await dialog.getByRole('checkbox', { name: labels[4], exact: true }).check();
+  await next();
+  await dialog.locator('#startTime2011-12-30').fill('08:00');
+  await dialog.locator('#endTime2011-12-30').fill('09:00');
+  await next();
+  await expect(dialog.getByRole('listitem')).toHaveText([/vendredi 30 décembre 2011/]);
+  await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
+  await page.reload();
+  await edit();
+  await expect(page.locator('#work-date-1')).toHaveValue('2011-12-30');
+  const response = await page.request.get('/api/invoices/' + draft.id, { headers });
+  await expect(response).toBeOK();
+  const saved: Invoice = await response.json();
+  expect(saved.lines).toHaveLength(2);
+  expect(saved.lines[1]?.workTicket).toMatchObject({ truck: 'Apia fictif', workDate: '2011-12-30' });
 }

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { expect, type APIResponse, type Locator, type Page } from '@playwright/test';
 import type { Client, Invoice, Product, Project } from '@facturation/core';
 import { testWithAuthenticatedSession } from './helpers';
-import { checkWorkWeek } from './invoice-work-days';
+import { checkApiaWeek, checkWorkWeek } from './invoice-work-days';
 
 const test = testWithAuthenticatedSession();
 
-test.use({ channel: 'chromium', timezoneId: 'America/Toronto' });
+test.use({ channel: 'chromium' });
 
 const manualLine = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
 const hourlyDescription = 'Intervention horaire fictive';
@@ -323,5 +323,22 @@ test('vérifie les montants horaires à la création, à la modification et à l
 test('ajoute la semaine des deux camions au brouillon après relecture', async ({
   authenticatedSession,
 }) => {
-  await checkWorkWeek(authenticatedSession.page, authenticatedSession.headers);
+  const { page, headers } = authenticatedSession;
+  const emulation = await page.context().newCDPSession(page);
+  try {
+    for (const [timezoneId, scenario] of [
+      ['America/Toronto', checkWorkWeek],
+      ['Pacific/Apia', checkApiaWeek],
+    ] as const) {
+      await test.step(timezoneId, async () => {
+        await emulation.send('Emulation.setTimezoneOverride', { timezoneId });
+        await page.reload();
+        expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe(timezoneId);
+        await scenario(page, headers);
+      });
+    }
+  } finally {
+    await emulation.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+    await emulation.detach();
+  }
 });

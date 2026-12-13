@@ -26,6 +26,7 @@ interface Props {
 const empty = { startTime: '', endTime: '', lunchMinutes: '0' };
 type Draft = typeof empty & { workDate: string };
 const dateLabel = new Intl.DateTimeFormat('fr-CA', {
+  timeZone: 'UTC',
   weekday: 'long',
   day: 'numeric',
   month: 'long',
@@ -33,7 +34,7 @@ const dateLabel = new Intl.DateTimeFormat('fr-CA', {
 });
 const label = (date: string) =>
   dateLabel
-    .formatToParts(new Date(date + 'T12:00:00'))
+    .formatToParts(new Date(date + 'T00:00:00Z'))
     .map((part) => (part.type === 'year' ? date.slice(0, 4) : part.value))
     .join('');
 
