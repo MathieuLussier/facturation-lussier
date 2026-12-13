@@ -24,6 +24,7 @@ import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
+import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
@@ -128,6 +129,22 @@ function addDays(baseYmd: string, days: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+function workWeekDates(base: string): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return [];
+  // Une journée de travaux est une date civile, même si le fuseau a sauté ce jour.
+  const day = new Date(base + 'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  const dates: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const year = day.getUTCFullYear();
+    // La validation ISO stricte de workDate dans l’API accepte les années 0100 à 9999.
+    if (!Number.isFinite(year) || year < 100 || year > 9999) return [];
+    dates.push(day.toISOString().slice(0, 10));
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  return dates;
+}
+
 export function InvoiceFormPage() {
   const { id } = useParams<{ id?: string }>();
   return <InvoiceForm key={id ?? 'new'} id={id} />;
@@ -168,6 +185,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
+  const [workWeek, setWorkWeek] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
 
@@ -515,7 +533,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={hourlyRateProject !== null}>
+    <div className="space-y-6" inert={hourlyRateProject !== null || workWeek !== null}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -852,6 +870,16 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               >
                 + Ajouter une ligne horaire
               </Button>
+              {canEditTickets && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setWorkWeek(issueDate || todayYmd())}
+                >
+                  Ajouter des journées
+                </Button>
+              )}
             </div>
           </fieldset>
         </Card>
@@ -905,6 +933,28 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
+      {workWeek !== null && canEditTickets && (
+        <WorkDaysDialog
+          weekDate={workWeek}
+          onWeekChange={setWorkWeek}
+          dates={workWeek ? workWeekDates(workWeek) : []}
+          rate={hourlyRateCents}
+          onCancel={() => setWorkWeek(null)}
+          onAdd={(days) => {
+            const added = days.map(({ truck, workDate, period }): LineDraft => ({
+              ...EMPTY_LINE,
+              description: 'Intervention — ' + truck,
+              isHourly: true,
+              workPeriod: { ...period, lunchMinutes: String(period.lunchMinutes) },
+              workTicket: { truck, workDate },
+              unitPrice:
+                hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
+            }));
+            setLines((prev) => [...prev, ...added]);
+            setWorkWeek(null);
+          }}
+        />
+      )}
       {hourlyRateProject && (
         <ProjectHourlyRateDialog
           project={hourlyRateProject}
