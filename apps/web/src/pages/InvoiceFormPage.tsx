@@ -24,6 +24,7 @@ import { listContacts } from '../lib/contacts';
 import { listProjects } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
+import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
@@ -128,6 +129,12 @@ function addDays(baseYmd: string, days: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+function workWeekDates(base: string): string[] {
+  const weekday = new Date(base + 'T12:00:00').getDay();
+  const monday = addDays(base, -((weekday + 6) % 7));
+  return Array.from({ length: 7 }, (_, index) => addDays(monday, index));
+}
+
 export function InvoiceFormPage() {
   const { id } = useParams<{ id?: string }>();
   return <InvoiceForm key={id ?? 'new'} id={id} />;
@@ -168,6 +175,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
+  const [showWorkDays, setShowWorkDays] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
 
@@ -515,7 +523,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={hourlyRateProject !== null}>
+    <div className="space-y-6" inert={hourlyRateProject !== null || showWorkDays}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -852,6 +860,16 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               >
                 + Ajouter une ligne horaire
               </Button>
+              {canEditTickets && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowWorkDays(true)}
+                >
+                  Ajouter des journées
+                </Button>
+              )}
             </div>
           </fieldset>
         </Card>
@@ -905,6 +923,26 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
+      {showWorkDays && canEditTickets && (
+        <WorkDaysDialog
+          dates={workWeekDates(issueDate || todayYmd())}
+          rate={hourlyRateCents}
+          onCancel={() => setShowWorkDays(false)}
+          onAdd={(days) => {
+            const added = days.map(({ truck, workDate, period }): LineDraft => ({
+              ...EMPTY_LINE,
+              description: 'Intervention — ' + truck,
+              isHourly: true,
+              workPeriod: { ...period, lunchMinutes: String(period.lunchMinutes) },
+              workTicket: { truck, workDate },
+              unitPrice:
+                hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
+            }));
+            setLines((prev) => [...prev, ...added]);
+            setShowWorkDays(false);
+          }}
+        />
+      )}
       {hourlyRateProject && (
         <ProjectHourlyRateDialog
           project={hourlyRateProject}

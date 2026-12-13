@@ -1,0 +1,209 @@
+import { useRef, useState } from 'react';
+import { Button, Input, Modal } from '@facturation/ui';
+import {
+  computeHourlyLineAmountCents,
+  formatBillableMinutes,
+  formatCents,
+  validateInvoiceWorkPeriod,
+  type InvoiceWorkPeriod,
+} from '@facturation/core';
+
+export interface WorkDay {
+  truck: string;
+  workDate: string;
+  period: InvoiceWorkPeriod;
+}
+
+interface Props {
+  dates: string[];
+  rate: number | null;
+  onCancel: () => void;
+  onAdd: (days: WorkDay[]) => void;
+}
+
+const empty = { startTime: '', endTime: '', lunchMinutes: '0' };
+type Draft = typeof empty;
+const label = (date: string) =>
+  new Date(date + 'T12:00:00').toLocaleDateString('fr-CA', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+export function WorkDaysDialog({ dates, rate, onCancel, onAdd }: Props) {
+  const [plates, setPlates] = useState('');
+  const trucks = [
+    ...new Set(
+      plates
+        .split('\n')
+        .map((p) => p.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const [step, setStep] = useState(0);
+  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const [selected, setSelected] = useState(new Set<string>());
+  const [error, setError] = useState('');
+  const confirmed = useRef(false);
+  const choosingDays = step > 0 && step <= trucks.length;
+  const summary = step === 2 * trucks.length + 1;
+  const truck = trucks[choosingDays ? step - 1 : step - trucks.length - 1] ?? '';
+  const key = (plate: string, date: string) => JSON.stringify([plate, date]);
+  const rows = trucks.flatMap((plate) =>
+    dates
+      .filter((date) => selected.has(key(plate, date)))
+      .map((workDate) => {
+        const id = key(plate, workDate);
+        const draft = drafts.get(id) ?? empty;
+        const period = {
+          ...draft,
+          lunchMinutes: /^\d+$/.test(draft.lunchMinutes) ? Number(draft.lunchMinutes) : NaN,
+        };
+        return {
+          truck: plate,
+          workDate,
+          period,
+          draft,
+          id,
+          result: validateInvoiceWorkPeriod(period),
+        };
+      }),
+  );
+  const currentRows = rows.filter((row) => row.truck === truck);
+  function next() {
+    let problem = '';
+    if (!step && (!trucks.length || trucks.some((p) => p.length > 100)))
+      problem = 'Indiquez au moins une plaque, de 100 caractères maximum chacune.';
+    if (choosingDays && !currentRows.length)
+      problem = 'Choisissez au moins une journée pour ce camion.';
+    if (step > trucks.length && !summary) {
+      for (const row of currentRows)
+        if ('error' in row.result) {
+          problem = label(row.workDate) + ' — ' + row.result.error;
+          break;
+        }
+    }
+    setError(problem);
+    if (problem) return;
+    if (!summary) setStep(step + 1);
+    else if (!confirmed.current) {
+      confirmed.current = true;
+      onAdd(rows.map(({ truck, workDate, period }) => ({ truck, workDate, period })));
+    }
+  }
+  return (
+    <Modal open onClose={onCancel} title="Ajouter des journées" size="xl">
+      <div className="space-y-4">
+        {step === 0 ? (
+          <label className="grid gap-2">
+            Quels camions ont travaillé sur ce chantier? Une plaque par ligne.
+            <textarea
+              autoFocus
+              className="rounded border p-2"
+              rows={4}
+              value={plates}
+              onChange={(e) => setPlates(e.target.value)}
+            />
+          </label>
+        ) : summary ? (
+          <>
+            <h3>Récapitulatif par camion</h3>
+            {trucks.map((plate) => (
+              <section key={plate}>
+                <strong>{plate}</strong>
+                <ul>
+                  {rows
+                    .filter((row) => row.truck === plate)
+                    .map(({ workDate, period, result }) => (
+                      <li key={workDate}>
+                        {label(workDate)} — {period.startTime} à {period.endTime}, pause{' '}
+                        {period.lunchMinutes} min
+                        {'billableMinutes' in result && (
+                          <>
+                            {' '}
+                            — {formatBillableMinutes(result.billableMinutes)} —{' '}
+                            {rate === null
+                              ? 'Prix à compléter'
+                              : formatCents(
+                                  computeHourlyLineAmountCents(result.billableMinutes, rate),
+                                )}
+                          </>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            ))}
+          </>
+        ) : choosingDays ? (
+          <fieldset className="grid gap-2">
+            <legend>Journées du camion {truck}</legend>
+            {dates.map((date) => {
+              const id = key(truck, date);
+              return (
+                <label key={date} className="flex gap-2 rounded p-1 has-checked:bg-surface-2">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(id)}
+                    onChange={(e) => {
+                      const updated = new Set(selected);
+                      if (e.target.checked) updated.add(id);
+                      else updated.delete(id);
+                      setSelected(updated);
+                    }}
+                  />
+                  {label(date)}
+                </label>
+              );
+            })}
+          </fieldset>
+        ) : (
+          <>
+            <h3>Heures du camion {truck}</h3>
+            {currentRows.map(({ id, workDate, draft }) => (
+              <fieldset key={id} className="grid gap-2 sm:grid-cols-3">
+                <legend>{label(workDate)}</legend>
+                {(['startTime', 'endTime', 'lunchMinutes'] as const).map((field) => (
+                  <Input
+                    key={field}
+                    id={field + workDate}
+                    label={
+                      { startTime: 'Début', endTime: 'Fin', lunchMinutes: 'Lunch (minutes)' }[field]
+                    }
+                    type={field === 'lunchMinutes' ? 'number' : 'time'}
+                    value={draft[field]}
+                    onChange={(e) =>
+                      setDrafts(new Map(drafts).set(id, { ...draft, [field]: e.target.value }))
+                    }
+                  />
+                ))}
+              </fieldset>
+            ))}
+          </>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onCancel}>
+            Annuler
+          </Button>
+          {step > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setError('');
+                setStep(step - 1);
+              }}
+            >
+              Retour
+            </Button>
+          )}
+          <Button type="button" onClick={next}>
+            {summary ? 'Ajouter à la facture' : 'Suivant'}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
