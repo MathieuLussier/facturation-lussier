@@ -24,7 +24,7 @@ interface Props {
 }
 
 const empty = { startTime: '', endTime: '', lunchMinutes: '0' };
-type Draft = typeof empty;
+type Draft = typeof empty & { workDate: string };
 const label = (date: string) =>
   new Date(date + 'T12:00:00').toLocaleDateString('fr-CA', {
     weekday: 'long',
@@ -59,7 +59,8 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
         const id = key(plate, workDate);
         const draft = drafts.get(id) ?? empty;
         const period = {
-          ...draft,
+          startTime: draft.startTime,
+          endTime: draft.endTime,
           lunchMinutes: /^\d+$/.test(draft.lunchMinutes) ? Number(draft.lunchMinutes) : NaN,
         };
         return {
@@ -72,6 +73,12 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
         };
       }),
   );
+  const hasOtherWeekHours =
+    summary &&
+    Array.from(drafts.values()).some(
+      ({ workDate, startTime, endTime, lunchMinutes }) =>
+        !dates.includes(workDate) && (startTime || endTime || Number(lunchMinutes) > 0),
+    );
   const currentRows = rows.filter((row) => row.truck === truck);
   function next() {
     let problem = '';
@@ -132,6 +139,12 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
         ) : summary ? (
           <>
             <h3>Récapitulatif par camion</h3>
+            {hasOtherWeekHours && (
+              <p role="alert" className="rounded border border-border p-3">
+                Seules les journées de la semaine affichée seront ajoutées. Si vous confirmez, les
+                saisies des autres semaines seront perdues. Utilisez « Retour » pour les retrouver.
+              </p>
+            )}
             {trucks.map((plate) => (
               <section key={plate}>
                 <strong>{plate}</strong>
@@ -197,7 +210,9 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
                     type={field === 'lunchMinutes' ? 'number' : 'time'}
                     value={draft[field]}
                     onChange={(e) =>
-                      setDrafts(new Map(drafts).set(id, { ...draft, [field]: e.target.value }))
+                      setDrafts(
+                        new Map(drafts).set(id, { ...draft, workDate, [field]: e.target.value }),
+                      )
                     }
                   />
                 ))}

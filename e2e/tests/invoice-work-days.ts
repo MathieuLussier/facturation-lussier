@@ -66,16 +66,36 @@ export async function checkWorkWeek(page: Page, headers: Record<string, string>)
     }
     await next();
   }
+  const warning = dialog.getByRole('alert').filter({ hasText: /autres semaines/ });
+  await expect(dialog.getByText('Récapitulatif par camion')).toBeVisible();
+  await expect(warning).toHaveCount(0);
   const back = () => dialog.getByRole('button', { name: 'Retour' }).click();
   for (let step = 0; step < 5; step++) await back();
   await week.fill('2027-01-04');
   await next();
   await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
-  await back();
+  await dialog.getByLabel(/lundi/).check();
+  await next();
+  await dialog.getByLabel(/mardi/).check();
+  await next();
+  await dialog.locator('#startTime2027-01-04').fill('09:10');
+  await dialog.locator('#endTime2027-01-04').fill('12:20');
+  await next();
+  await dialog.locator('#startTime2027-01-05').fill('10:15');
+  await dialog.locator('#endTime2027-01-05').fill('14:25');
+  await next();
+  await expect(dialog.getByText('Récapitulatif par camion')).toBeVisible();
+  await expect(warning).toBeVisible();
+  for (let step = 0; step < 5; step++) await back();
   await week.fill('2026-12-28');
   await next();
   await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(4);
-  for (let step = 0; step < 4; step++) await next();
+  await next();
+  await next();
+  await expect(dialog.locator('#startTime2026-12-28')).toHaveValue('07:00');
+  await next();
+  await next();
+  await expect(warning).toBeVisible();
   await expect(dialog.getByText(/7 h 45.*930/)).toBeVisible();
   await expect(dialog.getByText(/7 h 15.*870/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Retour' }).click();
