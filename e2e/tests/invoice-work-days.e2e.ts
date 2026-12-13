@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto';
+import { expect } from '@playwright/test';
+import type { Client, Invoice, Project } from '@facturation/core';
+import { testWithAuthenticatedSession } from './helpers';
+
+const test = testWithAuthenticatedSession();
+test.use({ channel: 'chromium' });
+
+test('ajoute la semaine des deux camions au brouillon après relecture', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const post = async <T>(path: string, data: object): Promise<T> => {
+    const response = await page.request.post('/api/' + path, { headers, data });
+    await expect(response).toBeOK();
+    return response.json();
+  };
+  const client = await post<Client>('clients', { companyName: 'Essai fictif ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    name: 'Chantier fictif',
+    companyId: client.id,
+    hourlyRateCents: 12000,
+  });
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    issueDate: '2026-12-28T00:00:00.000Z',
+    lines: [{ description: 'Ligne préexistante', quantity: 1, unitPriceCents: 2500 }],
+  });
+  await page
+    .getByRole('navigation')
+    .first()
+    .getByRole('link', { name: 'Factures', exact: true })
+    .click();
+  await page.getByRole('cell', { name: client.companyName }).click();
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await edit();
+  const open = () =>
+    page.getByRole('button', { name: 'Ajouter des journées', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  await open();
+  await dialog.getByRole('textbox').fill('A\nB');
+  await next();
+  await dialog.getByLabel(/lundi/).check();
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await expect(page.locator('[id^="line-desc-"]')).toHaveCount(1);
+
+  await open();
+  await dialog.getByRole('textbox').fill('A\nB');
+  await next();
+  for (const day of [/lundi/, /mardi/, /mercredi/, /jeudi/]) await dialog.getByLabel(day).check();
+  await next();
+  await dialog.getByLabel(/mardi/).check();
+  await dialog.getByLabel(/vendredi/).check();
+  await next();
+
+  const expected = [
+    ['A', '2026-12-28', '07:00', '15:00', 0, 480, 96000],
+    ['A', '2026-12-29', '07:00', '15:00', 30, 450, 90000],
+    ['A', '2026-12-30', '07:00', '15:00', 30, 450, 90000],
+    ['A', '2026-12-31', '07:00', '15:00', 30, 450, 90000],
+    ['B', '2026-12-29', '06:45', '15:15', 45, 465, 93000],
+    ['B', '2027-01-01', '07:15', '15:00', 30, 435, 87000],
+  ] as const;
+  for (const plate of ['A', 'B']) {
+    for (const [, date, start, end, lunch] of expected.filter(([truck]) => truck === plate)) {
+      await dialog.locator('#startTime' + date).fill(start);
+      await dialog.locator('#endTime' + date).fill(end);
+      await dialog.locator('#lunchMinutes' + date).fill(String(lunch));
+    }
+    await next();
+  }
+  await expect(dialog.getByText(/7 h 45.*930/)).toBeVisible();
+  await expect(dialog.getByText(/7 h 15.*870/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Retour' }).click();
+  await expect(dialog.locator('#startTime2026-12-29')).toHaveValue('06:45');
+  await next();
+  await dialog.getByRole('button', { name: 'Ajouter à la facture' }).evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await expect(page.locator('[id^="line-desc-"]')).toHaveCount(7);
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Modifier', exact: true })).toBeVisible();
+  await page.reload();
+  await edit();
+  await expect(page.locator('[id^="line-desc-"]')).toHaveCount(7);
+  const response = await page.request.get('/api/invoices/' + draft.id, { headers });
+  await expect(response).toBeOK();
+  const saved: Invoice = await response.json();
+  expect(saved.projectId).toBe(project.id);
+  expect(saved.issueDate).toBe(draft.issueDate);
+  expect(saved.lines[0]).toEqual(draft.lines[0]);
+  expect(saved.subtotalCents - 2500).toBe(546000);
+  let minutes = 0;
+  for (const [
+    i,
+    [truck, workDate, startTime, endTime, lunchMinutes, duration, amountCents],
+  ] of expected.entries()) {
+    const line = saved.lines[i + 1];
+    expect(line).toMatchObject({
+      workTicket: { truck, workDate },
+      workPeriod: { startTime, endTime, lunchMinutes },
+      unitPriceCents: 12000,
+      quantity: duration / 60,
+      amountCents,
+    });
+    await expect(page.locator('#work-truck-' + (i + 1))).toHaveValue(truck);
+    await expect(page.locator('#work-date-' + (i + 1))).toHaveValue(workDate);
+    minutes += line.quantity * 60;
+  }
+  expect(minutes).toBe(2730);
+});
