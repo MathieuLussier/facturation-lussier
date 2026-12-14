@@ -172,15 +172,25 @@ export class InvoicePdfService {
       doc.y = y + headerHeight;
     };
 
-    let needsHeader = true;
-    for (const l of invoice.lines) {
+    const legal =
+      'Montants en dollars canadiens (CAD). Facture assujettie à la TPS (5 %) et à la TVQ (9,975 %).' +
+      (issuer?.legalName
+        ? ` Veuillez libeller votre paiement à l'ordre de ${issuer.legalName}.`
+        : '');
+    doc.font('Helvetica').fontSize(8);
+    const legalHeight = doc.heightOfString(legal, { width: 500 });
+    doc.fontSize(10);
+    const totalsHeight = 10 + 4 * (doc.currentLineHeight(true) + 4);
+    const summaryHeight = totalsHeight + 8 + legalHeight;
+
+    doc.fontSize(9);
+    const rows = invoice.lines.map((l) => {
       const period = l.workPeriod && validateInvoiceWorkPeriod(l.workPeriod);
       const quantity =
         period && 'billableMinutes' in period
           ? formatBillableMinutes(period.billableMinutes)
           : String(l.quantity);
       const numbers = [quantity, formatCents(l.unitPriceCents), formatCents(l.amountCents)];
-      doc.font('Helvetica').fontSize(9);
       const cells = numberColumns.map((column, index) => ({ ...column, text: numbers[index]! }));
       const numberHeight = Math.max(
         ...cells.map(({ text, width }) => doc.heightOfString(text, { width })),
@@ -189,6 +199,16 @@ export class InvoicePdfService {
         numberHeight,
         doc.heightOfString(l.description, { width: descriptionWidth }),
       );
+      return { description: l.description, cells, numberHeight, rowHeight };
+    });
+
+    // Réduire seulement l'espace entre les rangées si cela permet de garder
+    // les totaux et les mentions sur la même page, à taille de texte constante.
+    const rowsHeight = rows.reduce((sum, row) => sum + row.rowHeight, 0);
+    const freeSpace = pageBottom - doc.y - headerHeight - rowsHeight - summaryHeight;
+    const rowGap = freeSpace < 2 * rows.length && freeSpace >= rows.length ? 1 : 2;
+    let needsHeader = true;
+    for (const { description, cells, numberHeight, rowHeight } of rows) {
       // Une description peut dépasser une page à elle seule (retours de ligne explicites).
       const freshRowSpace = pageBottom - doc.page.margins.top - headerHeight;
       const needed = rowHeight > freshRowSpace ? numberHeight : rowHeight;
@@ -206,13 +226,16 @@ export class InvoicePdfService {
       for (const { text, x, width } of cells) {
         doc.text(text, x, y, { width, align: 'right' });
       }
-      doc.text(l.description, 50, y, { width: descriptionWidth });
-      doc.y = (doc.page === page ? y + rowHeight : doc.y) + 2;
+      // PDFKit peut ajouter une page au milieu du texte. L'en-tête y avance
+      // le curseur avant la reprise de la description, sans découper la chaîne.
+      doc.on('pageAdded', drawHeader);
+      doc.text(description, 50, y, { width: descriptionWidth });
+      doc.off('pageAdded', drawHeader);
+      doc.y = (doc.page === page ? y + rowHeight : doc.y) + rowGap;
     }
 
-    // Garder ensemble le trait et les quatre lignes de totaux.
-    doc.font('Helvetica').fontSize(10);
-    if (doc.y + 10 + 4 * (doc.currentLineHeight(true) + 4) > pageBottom) doc.addPage();
+    // Éviter une dernière page réservée aux seules mentions légales.
+    if (doc.y + summaryHeight > pageBottom) doc.addPage();
     const summaryTop = doc.y + 10;
     let y = doc.y;
     doc
@@ -253,13 +276,7 @@ export class InvoicePdfService {
       if (besideTotals) doc.y = Math.max(doc.y, y);
     }
 
-    const legal =
-      'Montants en dollars canadiens (CAD). Facture assujettie à la TPS (5 %) et à la TVQ (9,975 %).' +
-      (issuer?.legalName
-        ? ` Veuillez libeller votre paiement à l'ordre de ${issuer.legalName}.`
-        : '');
     doc.font('Helvetica').fontSize(8).fillColor('#777777');
-    const legalHeight = doc.heightOfString(legal, { width: 500 });
     if (doc.y + 8 + legalHeight > pageBottom) doc.addPage();
     doc.text(legal, 50, Math.max(doc.y, pageBottom - legalHeight - 1), {
       width: 500,
