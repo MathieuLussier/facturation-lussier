@@ -444,6 +444,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         statusHistory: [],
       });
       expect(detail).not.toHaveProperty('emailReservation');
+      // La projection sans réservation ne doit pas annoncer un faux négatif.
+      expect(await invoices.findById(invoiceId)).not.toHaveProperty('emailNeedsVerification');
       expect(await controller.findOne(invoiceId)).toEqual(detail);
       expect(sendMail).toHaveBeenCalledTimes(1);
       await expect(
@@ -454,6 +456,46 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       expect(sendMail).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('garde le numéro et la trace si l’écriture de l’alerte échoue', async () => {
+    let failureInjected = false;
+    const interrupted = db.$extends({
+      query: {
+        invoiceEmailReservation: {
+          async update({ args, query }) {
+            if (args.data.needsVerification === true) {
+              failureInjected = true;
+              throw new Error('Écriture de l’alerte indisponible');
+            }
+            return query(args);
+          },
+        },
+      },
+    });
+    const service = new InvoiceMailingService({ client: interrupted } as PrismaService, numbering);
+    const controller = new InvoicesController(invoices, service, issuer, pdf, mail);
+    sendMail.mockResolvedValueOnce({ accepted: [] });
+    await expect(controller.send(invoiceId, firstEmail, sender)).rejects.toThrow(
+      INVOICE_EMAIL_ERROR,
+    );
+    expect(failureInjected).toBe(true);
+    const reserved = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+    expect(reserved.reference).toMatch(/^FAC-\d{4}-\d+$/);
+    expect(reserved.acceptedAttemptOrder).toBeNull();
+    const detail = await controller.findOne(invoiceId);
+    expect(detail).toMatchObject({
+      status: 'BROUILLON',
+      reference: null,
+      dueDate: dueDate.toISOString(),
+      emailNeedsVerification: false,
+      emailTrace: { outcome: 'FAILED', lastSuccessAt: null },
+      statusHistory: [],
+    });
+    expect(await controller.findOne(invoiceId)).toEqual(detail);
+    await expect(controller.send(invoiceId, nextEmail, sender)).rejects.toThrow('Envoi déjà en cours');
+    expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(reserved);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
 
   it('signale le résultat inconnu même si la trace ne peut pas être écrite', async () => {
     const interrupted = db.$extends({
