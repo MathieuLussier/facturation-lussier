@@ -37,12 +37,7 @@ export type {
 } from './contact';
 
 export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
-export type {
-  Project,
-  ProjectStatus,
-  CreateProjectRequest,
-  UpdateProjectRequest,
-} from './project';
+export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
 
 export {
   GST_RATE,
@@ -77,4 +72,4 @@ export type {
   SendInvoiceResponse,
 } from './invoice';
 
-export type { Purchase, PurchaseInput } from './purchase';
+export type { Purchase, PurchaseInput, PurchaseReceipt } from './purchase';
