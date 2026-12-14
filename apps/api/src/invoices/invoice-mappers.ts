@@ -33,6 +33,7 @@ export type InvoiceRow = DbInvoice & {
   project?: DbProjectWithContacts | null;
   billingContact?: DbContact | null;
   emailTrace?: DbEmailTrace | null;
+  emailReservation?: { needsVerification: boolean } | null;
   statusHistory?: DbStatusHistory[];
 };
 
@@ -48,6 +49,7 @@ export const INCLUDE_FULL = {
 
 export const INCLUDE_DETAIL = {
   ...INCLUDE_FULL,
+  emailReservation: { select: { needsVerification: true } },
   statusHistory: {
     orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
   },
@@ -187,6 +189,9 @@ export function toInvoice(row: InvoiceRow): Invoice {
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
+    ...(row.emailReservation !== undefined && {
+      emailNeedsVerification: row.status === 'BROUILLON' && !!row.emailReservation?.needsVerification,
+    }),
     statusHistory: row.statusHistory?.map(toStatusHistoryEntry),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     deletable: row.status === 'BROUILLON',

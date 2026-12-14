@@ -46,7 +46,7 @@ const draft: Invoice = {
 
 async function mockInvoiceApi(
   page: Page,
-  outcomes: Array<'SUCCEEDED' | 'FAILED'>,
+  outcomes: Array<'SUCCEEDED' | 'FAILED' | 'UNCONFIRMED'>,
   initialInvoice: Invoice = draft,
 ) {
   await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
@@ -71,12 +71,13 @@ async function mockInvoiceApi(
       const succeeded = outcome === 'SUCCEEDED';
       invoice = {
         ...invoice,
+        emailNeedsVerification: outcome === 'UNCONFIRMED',
         ...(succeeded && { status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
         emailTrace: {
           attemptedAt: succeeded ? successTime : failureTime,
           recipients: [to],
           subject,
-          outcome,
+          outcome: succeeded ? 'SUCCEEDED' : 'FAILED',
           errorMessage: succeeded ? null : internalDetail,
           lastSuccessAt: succeeded ? successTime : (invoice.emailTrace?.lastSuccessAt ?? null),
         },
@@ -98,6 +99,32 @@ async function compose(page: Page, to: string, subject: string) {
   await dialog.getByLabel('Objet').fill(subject);
   return dialog;
 }
+
+test('conserve l’alerte du brouillon sans renvoyer à l’actualisation', async ({ page }) => {
+  let sends = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === `/api${invoicePath}/send`)
+      sends++;
+  });
+  await mockInvoiceApi(page, ['UNCONFIRMED']);
+  const dialog = await compose(page, 'incertain@example.test', 'Essai sans réponse');
+  const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+  await send.click();
+  await expect(dialog.getByRole('alert')).toContainText('Envoi à vérifier');
+  await expect(send).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+
+  const alert = page.getByRole('alert').filter({ hasText: 'Envoi à vérifier' });
+  await expect(alert).toBeVisible();
+  await page.reload();
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('Le numéro reste réservé');
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
+  await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Envoyer par courriel' })).toBeDisabled();
+  expect(sends).toBe(1);
+});
 
 test('actualise le dernier essai après un rejet et conserve la saisie du composeur', async ({
   page,
@@ -146,6 +173,7 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(page.getByText(internalDetail)).toBeHidden();
   await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
   await expect(trace).not.toContainText('Dernier envoi réussi');
+  await expect(page.getByText('Envoi à vérifier')).toHaveCount(0);
   expect(sendRequests).toBe(1);
 });
 

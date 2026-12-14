@@ -164,7 +164,9 @@ export function SendInvoiceModal({
             role="alert"
             className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"
           >
-            {error}
+            {invoice.emailNeedsVerification
+              ? 'Envoi à vérifier. Le numéro reste réservé. Vérifiez l’envoi manuellement.'
+              : error}
           </p>
         )}
 
@@ -348,7 +350,11 @@ export function SendInvoiceModal({
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             {count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={submitting}>
+          <Button
+            variant="primary"
+            onClick={() => void submit()}
+            disabled={submitting || invoice.emailNeedsVerification}
+          >
             <Send className="h-4 w-4" aria-hidden="true" />
             {submitting ? 'Envoi…' : 'Envoyer'}
           </Button>

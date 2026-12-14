@@ -282,7 +282,8 @@ export function InvoiceDetailPage() {
     staleInvoice !== null &&
     refreshAttempt > staleInvoice.attempt &&
     (loading || (!error && invoiceData?.attempt !== refreshAttempt));
-  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice);
+  const emailActionsDisabled =
+    busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice || invoice?.emailNeedsVerification);
   const refreshInvoice = (): void => setRefreshAttempt((attempt) => attempt + 1);
 
   const closeEditing = (invoiceId: string): void => {
@@ -449,6 +450,16 @@ export function InvoiceDetailPage() {
             overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {invoice?.emailNeedsVerification && (
+        <div role="alert" className="rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <h2 className="font-semibold">Envoi à vérifier</h2>
+          <p className="text-sm">
+            Le serveur de courriel n’a confirmé ni l’acceptation ni le refus du message.
+            Le numéro reste réservé. Vérifiez l’envoi manuellement avant toute nouvelle tentative.
+          </p>
         </div>
       )}
 

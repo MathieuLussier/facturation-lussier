@@ -223,6 +223,7 @@ model InvoiceEmailReservation {
   reference            String?
   sequenceYear         Int?
   sequenceNo           Int?
+  needsVerification    Boolean  @default(false)
   acceptedAttemptOrder BigInt?
   acceptedAt           DateTime?
   acceptedRecipients   String[] @default([])
