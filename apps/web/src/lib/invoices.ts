@@ -7,6 +7,8 @@ import type {
   InvoiceStatus,
   Paginated,
   RecordInvoicePaymentRequest,
+  RecordInvoicePaymentsRequest,
+  InvoicePaymentResult,
   SendInvoiceRequest,
   SendInvoiceResponse,
   UpdateInvoiceRequest,
@@ -171,6 +173,15 @@ export function recordInvoicePayment(
 ): Promise<Invoice> {
   return apiFetch<Invoice>(`/invoices/${id}/payment`, {
     method: 'PATCH',
+    body: JSON.stringify(payment),
+  });
+}
+
+export function recordInvoicePayments(
+  payment: RecordInvoicePaymentsRequest,
+): Promise<InvoicePaymentResult[]> {
+  return apiFetch<InvoicePaymentResult[]>('/invoices/payments', {
+    method: 'POST',
     body: JSON.stringify(payment),
   });
 }

@@ -17,6 +17,8 @@ import {
   type InvoiceStatus,
   type Paginated,
   type RecordInvoicePaymentRequest,
+  type RecordInvoicePaymentsRequest,
+  type InvoicePaymentResult,
   type UpdateInvoiceRequest,
 } from '@facturation/core';
 import type { Prisma } from '@prisma/client';
@@ -377,32 +379,68 @@ export class InvoicesService {
     payment: RecordInvoicePaymentRequest,
     actor: InvoiceStatusActor,
   ): Promise<Invoice> {
-    const paidAt = new Date(payment.paidAt);
-    if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
-
     const row = await this.prisma.client.$transaction(async (tx) => {
-      const current = await this.lockForMutation(tx, id);
-      if (current.status !== 'ENVOYEE') {
-        throw new ConflictException('Seules les factures envoyées peuvent être encaissées.');
-      }
-      if (payment.amountCents !== current.totalCents) {
-        throw new ConflictException(
-          'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
-        );
-      }
-      const paid = await tx.invoice.update({
-        where: { id },
-        data: {
-          status: 'PAYEE',
-          paidAt,
-          paymentMethod: payment.paymentMethod,
-        },
-        select: { status: true },
-      });
-      await recordInvoiceStatusTransition(tx, id, current.status, paid.status, actor);
+      await this.applyPayment(tx, id, payment, actor);
       return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
+  }
+
+  async recordPayments(
+    { paidAt, paymentMethod, invoices }: RecordInvoicePaymentsRequest,
+    actor: InvoiceStatusActor,
+  ): Promise<InvoicePaymentResult[]> {
+    const results: InvoicePaymentResult[] = [];
+    // Une transaction par facture, historique inclus. Un conflit n'annule pas les autres paiements.
+    for (const { id, amountCents, expectedUpdatedAt } of invoices) {
+      try {
+        await this.prisma.client.$transaction((tx) =>
+          this.applyPayment(tx, id, { paidAt, paymentMethod, amountCents }, actor, expectedUpdatedAt),
+        );
+        results.push({ id, recorded: true });
+      } catch (error) {
+        if (!(error instanceof ConflictException || error instanceof NotFoundException)) throw error;
+        results.push({ id, recorded: false, reason: error.message });
+      }
+    }
+    return results;
+  }
+
+  private async applyPayment(
+    tx: Prisma.TransactionClient,
+    id: string,
+    payment: RecordInvoicePaymentRequest,
+    actor: InvoiceStatusActor,
+    expectedUpdatedAt?: string,
+  ): Promise<void> {
+    const paidAt = new Date(payment.paidAt);
+    if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
+
+    const current = await this.lockForMutation(tx, id);
+    if (current.status !== 'ENVOYEE') {
+      const reasons = {
+        PAYEE: 'Cette facture est déjà payée.',
+        ANNULEE: 'Cette facture a été annulée.',
+        BROUILLON: 'Un brouillon ne peut pas être encaissé.',
+      };
+      throw new ConflictException(reasons[current.status]);
+    }
+    if (payment.amountCents !== current.totalCents) {
+      throw new ConflictException(
+        'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
+      );
+    }
+    if (expectedUpdatedAt !== undefined && current.updatedAt.toISOString() !== expectedUpdatedAt) {
+      throw new ConflictException(
+        'Facture modifiée depuis la sélection. Vérifiez-la avant de la sélectionner à nouveau.',
+      );
+    }
+    const paid = await tx.invoice.updateMany({
+      where: { id, paidAt: null, paymentMethod: null },
+      data: { status: 'PAYEE', paidAt, paymentMethod: payment.paymentMethod },
+    });
+    if (paid.count !== 1) throw new ConflictException('Un paiement est déjà enregistré.');
+    await recordInvoiceStatusTransition(tx, id, current.status, 'PAYEE', actor);
   }
 
   async cancel(id: string, actor: InvoiceStatusActor): Promise<Invoice> {

@@ -23,6 +23,7 @@ const STATUS_LABEL: Record<InvoiceStatus, string> = {
 
 const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   VIREMENT: 'Virement bancaire',
+  DEPOT_DIRECT: 'Dépôt direct',
   CHEQUE: 'Chèque',
   CARTE: 'Carte',
   COMPTANT: 'Comptant',

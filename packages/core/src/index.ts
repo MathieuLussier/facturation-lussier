@@ -41,6 +41,7 @@ export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
 export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
 
 export {
+  PAYMENT_METHODS,
   GST_RATE,
   QST_RATE,
   computeLineAmountCents,
@@ -69,6 +70,8 @@ export type {
   CreateInvoiceRequest,
   UpdateInvoiceRequest,
   RecordInvoicePaymentRequest,
+  RecordInvoicePaymentsRequest,
+  InvoicePaymentResult,
   SendInvoiceRequest,
   SendInvoiceResponse,
 } from './invoice';

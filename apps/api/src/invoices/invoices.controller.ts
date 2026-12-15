@@ -29,7 +29,7 @@ import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
-import { RecordInvoicePaymentDto } from './dto/record-invoice-payment.dto';
+import { RecordInvoicePaymentDto, RecordInvoicePaymentsDto } from './dto/record-invoice-payment.dto';
 
 @ApiTags('Invoices')
 @Controller('invoices')
@@ -129,6 +129,12 @@ export class InvoicesController {
     @CurrentUser() user: AuthUser,
   ): Promise<Invoice> {
     return this.invoices.recordPayment(id, dto, user);
+  }
+
+  @Post('payments')
+  @HttpCode(HttpStatus.OK)
+  recordPayments(@Body() dto: RecordInvoicePaymentsDto, @CurrentUser() user: AuthUser) {
+    return this.invoices.recordPayments(dto, user);
   }
 
   @Patch(':id/cancel')

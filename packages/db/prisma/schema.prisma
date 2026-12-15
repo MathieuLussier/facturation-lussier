@@ -148,6 +148,7 @@ enum InvoiceStatus {
 /** Mode d'encaissement enregistré lorsqu'une facture est marquée payée. */
 enum PaymentMethod {
   VIREMENT
+  DEPOT_DIRECT
   CHEQUE
   CARTE
   COMPTANT

@@ -15,7 +15,10 @@ export interface InvoiceStatusHistoryEntry {
 }
 
 /** Mode d'encaissement enregistré au moment de marquer une facture payée. */
-export type PaymentMethod = 'VIREMENT' | 'CHEQUE' | 'CARTE' | 'COMPTANT' | 'AUTRE';
+export const PAYMENT_METHODS = [
+  'VIREMENT', 'DEPOT_DIRECT', 'CHEQUE', 'CARTE', 'COMPTANT', 'AUTRE',
+] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 /** Taux de taxes du Québec. */
 export const GST_RATE = 0.05; // TPS
@@ -186,6 +189,16 @@ export interface RecordInvoicePaymentRequest {
   /** Montant intégral confirmé par l’utilisateur, en cents. */
   amountCents: number;
 }
+
+export interface RecordInvoicePaymentsRequest {
+  paidAt: string;
+  paymentMethod: PaymentMethod;
+  invoices: { id: string; amountCents: number; expectedUpdatedAt: string }[];
+}
+
+export type InvoicePaymentResult =
+  | { id: string; recorded: true }
+  | { id: string; recorded: false; reason: string };
 
 /** Envoi (ou rappel) d'une facture par courriel. */
 export interface SendInvoiceRequest {
