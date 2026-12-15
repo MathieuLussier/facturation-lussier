@@ -23,6 +23,7 @@ import { MailService } from '../mail/mail.service';
 import { InvoicesService } from './invoices.service';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoicePdfService } from './invoice-pdf.service';
+import { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
@@ -120,6 +121,15 @@ export class InvoicesController {
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateInvoiceDto): Promise<Invoice> {
     return this.invoices.update(id, dto);
+  }
+
+  @Patch(':id/lines/:lineId/work-ticket')
+  attachWorkTicket(
+    @Param('id') id: string,
+    @Param('lineId') lineId: string,
+    @Body() dto: AttachWorkTicketDto,
+  ): Promise<Invoice> {
+    return this.invoices.attachWorkTicket(id, lineId, dto);
   }
 
   @Patch(':id/payment')

@@ -26,7 +26,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
-import { resolveWorkTickets } from './invoice-work-tickets';
+import type { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
+import { lockWorkAttachments, resolveWorkTickets } from './invoice-work-tickets';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -356,9 +357,11 @@ export class InvoicesService {
         clientId: string;
         projectId: string | null;
         updatedAt: Date;
+        archivedAt: Date | null;
+        paidAt: Date | null;
       }>
     >`
-      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt"
+      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt", "archivedAt", "paidAt"
       FROM "invoices" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!current) throw new NotFoundException('Facture introuvable');
@@ -370,6 +373,51 @@ export class InvoicesService {
       throw new ConflictException('Un envoi est déjà en cours pour cette facture.');
     }
     return current;
+  }
+
+  async attachWorkTicket(
+    id: string,
+    lineId: string,
+    { attachmentId, expectedUpdatedAt }: AttachWorkTicketDto,
+  ): Promise<Invoice> {
+    const row = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockForMutation(tx, id);
+      if (
+        current.status !== 'ENVOYEE' ||
+        current.paidAt ||
+        current.archivedAt ||
+        !current.projectId ||
+        current.updatedAt.toISOString() !== expectedUpdatedAt
+      ) {
+        throw new ConflictException('Rattachement impossible sur cette facture. Actualisez la page.');
+      }
+
+      await lockWorkAttachments(tx, id, new Set([attachmentId]));
+      const used = await tx.invoiceLine.findUnique({
+        where: { workAttachmentId_invoiceId: { invoiceId: id, workAttachmentId: attachmentId } },
+        select: { id: true },
+      });
+      if (used) {
+        throw new ConflictException('Cette pièce est déjà associée. Actualisez la page.');
+      }
+
+      // Le verrou de la facture sérialise aussi les corrections et les autres rattachements.
+      const { count } = await tx.invoiceLine.updateMany({
+        where: {
+          id: lineId,
+          invoiceId: id,
+          workTruck: { not: '' },
+          workDate: { not: null },
+          workAttachmentId: null,
+        },
+        data: { workAttachmentId: attachmentId },
+      });
+      if (!count) {
+        throw new ConflictException('Intervention absente ou déjà documentée. Actualisez la page.');
+      }
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
+    });
+    return toInvoice(row);
   }
 
   async recordPayment(

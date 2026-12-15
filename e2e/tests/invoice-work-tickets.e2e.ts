@@ -548,3 +548,86 @@ test('vérifie les bons de la sélection avant le premier envoi', async ({
   expect(prompt).toContain('Camion B');
   expect(sends).toEqual([[ids[2]]]);
 });
+
+test('associe un bon signé depuis la ligne envoyée et le retrouve après relecture', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const db = new PrismaClient();
+  const client = await db.client.create({ data: { companyName: 'Client fictif ' + randomUUID() } });
+  const paths: string[] = [];
+  try {
+    const invoice = await db.invoice.create({
+      data: {
+        client: { connect: { id: client.id } },
+        project: { create: { companyId: client.id, name: 'Chantier fictif' } },
+        status: 'ENVOYEE',
+        reference: 'TEST-' + randomUUID(),
+        subtotalCents: 10000,
+        gstCents: 500,
+        qstCents: 998,
+        totalCents: 11498,
+        lines: {
+          create: ['A', 'B'].map((truck, position) => ({
+            position,
+            description: 'Transport ' + truck,
+            quantity: 1,
+            unitPriceCents: 5000,
+            amountCents: 5000,
+            workTruck: truck,
+            workDate: new Date('2026-12-11'),
+          })),
+        },
+      },
+      include: { lines: { orderBy: { position: 'asc' } } },
+    });
+    const endpoint = '/api/invoices/' + invoice.id;
+    const upload = async (truck: string) => {
+      const files = await read<InvoiceAttachment[]>(
+        page.request.post(endpoint + '/attachments', {
+          headers,
+          multipart: { file: await scan(truck, 'bon.pdf') },
+        }),
+      );
+      const last = files.at(-1)!;
+      paths.push(`${endpoint}/attachments/${last.id}`);
+      return last.id;
+    };
+    const first = await upload('A');
+    await db.invoiceLine.update({
+      where: { id: invoice.lines[0].id },
+      data: { workAttachmentId: first },
+    });
+    const second = await upload('B');
+    const writes: string[] = [];
+    await page.route('**' + endpoint + '**', async (route) => {
+      if (route.request().method() !== 'GET') writes.push(new URL(route.request().url()).pathname);
+      await route.continue();
+    });
+    await page.goto('/invoices/' + invoice.id);
+    const row = page.getByRole('row').filter({ hasText: 'Transport B' });
+    const select = row.getByRole('combobox', { name: 'Bon signé pour B le 2026-12-11' });
+    await expect(page.getByRole('combobox')).toHaveCount(1);
+    await expect(select.locator('option')).toHaveCount(2);
+    await select.selectOption(second);
+    await row.getByRole('button', { name: 'Vérifier le bon' }).click();
+    const preview = page.getByRole('dialog', { name: 'bon.pdf' });
+    await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+    await expect(preview.getByRole('region', { name: 'Ligne de facture' })).toContainText('Transport B');
+    await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    expect(writes).toEqual([]);
+    await row.getByRole('button', { name: 'Confirmer l’association' }).click();
+    await expect(row.getByRole('button', { name: 'bon.pdf' })).toBeVisible();
+    await page.reload();
+    await expect(row.getByRole('button', { name: 'bon.pdf' })).toBeVisible();
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+    expect(writes).toEqual([`${endpoint}/lines/${invoice.lines[1].id}/work-ticket`]);
+    const saved = await read<Invoice>(page.request.get(endpoint, { headers }));
+    expect(saved.lines.map((line) => line.workTicket?.attachmentId)).toEqual([first, second]);
+  } finally {
+    for (const path of paths) await page.request.delete(path, { headers });
+    await db.invoice.deleteMany({ where: { clientId: client.id } });
+    await db.client.delete({ where: { id: client.id } });
+    await db.$disconnect();
+  }
+});

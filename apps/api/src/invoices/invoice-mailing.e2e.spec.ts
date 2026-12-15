@@ -244,6 +244,39 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     );
 
+    it('préserve l’annulation validée pendant le rattachement du bon signé', async () => {
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          project: { create: { companyId: clientId, name: 'Chantier fictif' } },
+          lines: {
+            updateMany: {
+              where: {},
+              data: { workTruck: 'B', workDate: new Date('2026-12-11') },
+            },
+          },
+        },
+      });
+      await issue();
+      const sent = await read();
+      let cancelled!: Invoice;
+      const tab = firstTab(async () => {
+        cancelled = await invoices.cancel(invoiceId, sender);
+      });
+      await expect(
+        tab.attachWorkTicket(invoiceId, sent.lines[0].id, {
+          attachmentId: sent.attachments![0].id,
+          expectedUpdatedAt: sent.updatedAt,
+        }),
+      ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/actualis/i) });
+      expect(cancelled).toMatchObject({
+        status: 'ANNULEE',
+        lines: sent.lines,
+        emailTrace: sent.emailTrace,
+      });
+      await expectPersisted(cancelled);
+    });
+
     it('autorise la correction avant paiement sans renvoi ni changement d’échéance', async () => {
       await issue();
       const sent = await read();

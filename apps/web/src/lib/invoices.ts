@@ -145,6 +145,18 @@ export async function updateInvoice(id: string, data: UpdateInvoiceRequest): Pro
   return saved;
 }
 
+export async function attachWorkTicket(
+  invoice: Pick<Invoice, 'id' | 'updatedAt'>,
+  lineId: string,
+  attachmentId: string,
+): Promise<Invoice> {
+  const response = await apiFetch<unknown>(`/invoices/${invoice.id}/lines/${lineId}/work-ticket`, {
+    method: 'PATCH',
+    body: JSON.stringify({ attachmentId, expectedUpdatedAt: invoice.updatedAt }),
+  });
+  return readInvoiceDetail(response, invoice.id);
+}
+
 export function recordInvoicePayment(
   id: string,
   payment: RecordInvoicePaymentRequest,

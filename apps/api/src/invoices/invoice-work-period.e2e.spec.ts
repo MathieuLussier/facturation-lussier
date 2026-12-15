@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { Invoice } from '@facturation/core';
+import PDFDocument from 'pdfkit';
+import type { Invoice, InvoiceAttachment } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { InvoicePdfService } from './invoice-pdf.service';
 
 const manual = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
 const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
@@ -29,7 +31,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MailService)
-      .useValue({ sendInvoiceEmail })
+      .useValue({ resolveRecipient: (to: string) => to, sendInvoiceEmail })
       .compile();
     app = module.createNestApplication();
     app.useGlobalPipes(
@@ -366,4 +368,169 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       expect(sendInvoiceEmail).not.toHaveBeenCalled();
     },
   );
+
+  describe('Bon signé reçu après envoi', () => {
+    const route = (id: string, line: string) => `/invoices/${id}/lines/${line}/work-ticket`;
+    const attach = (invoice: Invoice, line: string, attachmentId: string) =>
+      api()
+        .patch(route(invoice.id, line))
+        .set({ authorization })
+        .send({ attachmentId, expectedUpdatedAt: invoice.updatedAt });
+
+    it('complète uniquement le dixième bon, sans modifier le PDF ni le dernier envoi', async () => {
+      const draft = (await create(Array(10).fill(hourly)).expect(201)).body as Invoice;
+      const path = `/invoices/${draft.id}`;
+      const scans: string[] = [];
+      const upload = async (index: number) => {
+        const doc = new PDFDocument();
+        doc.text(`Bon fictif signé — intervention ${index + 1}`);
+        doc.end();
+        const chunks: Buffer[] = [];
+        for await (const chunk of doc) chunks.push(chunk);
+        const buffer = Buffer.concat(chunks);
+        const result = await api()
+          .post(path + '/attachments')
+          .set({ authorization })
+          .attach('file', buffer, 'bon.pdf')
+          .expect(201);
+        const uploaded = (result.body as InvoiceAttachment[]).find((a) => !scans.includes(a.id))!;
+        scans.push(uploaded.id);
+        return buffer;
+      };
+
+      // PDFKit intègre l'heure de création dans le document et son identifiant.
+      const pdf = app.get(InvoicePdfService);
+      const render = pdf.generate.bind(pdf);
+      const generate = jest.spyOn(pdf, 'generate').mockImplementation((invoice) => {
+        jest.useFakeTimers({ now: new Date('2026-12-11T18:00:00Z'), doNotFake: ['nextTick'] });
+        try {
+          return render(invoice, null);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+      try {
+        for (let i = 0; i < 9; i++) await upload(i);
+        const lines = draft.lines.map(({ id }, i) => ({
+          id,
+          ...hourly,
+          workTicket: {
+            truck: i % 2 ? 'B' : 'A',
+            workDate: `2026-12-${String(7 + Math.floor(i / 2)).padStart(2, '0')}`,
+            attachmentId: scans[i],
+          },
+        }));
+        await edit(draft, { projectId, lines, dueDate: '2027-01-10' }).expect(200);
+        const to = 'client-fictif@example.test';
+        sendInvoiceEmail.mockResolvedValueOnce([to]);
+        await api()
+          .post(path + '/send')
+          .set({ authorization })
+          .send({ to, subject: 'Semaine fictive', attachmentIds: scans })
+          .expect(201);
+        const message = sendInvoiceEmail.mock.calls[0][0];
+        expect(message.extraAttachments).toHaveLength(9);
+        const issued = Buffer.from(message.pdfBuffer);
+        expect(issued.subarray(0, 5).toString()).toBe('%PDF-');
+        const sent = await read(draft.id);
+        expect(sent.emailTrace?.lastSuccessAt).toBeTruthy();
+        expect(sent.lines.filter((l) => l.workTicket?.attachmentId)).toHaveLength(9);
+        const last = sent.lines[9];
+        expect(last.workTicket).toEqual({ truck: 'B', workDate: '2026-12-11' });
+
+        const tenth = await upload(9);
+        const before = await read(draft.id);
+        expect(before).toEqual({
+          ...sent,
+          attachments: [...sent.attachments!, expect.objectContaining({ id: scans[9] })],
+        });
+        await attach(before, last.id, scans[0]).expect(409);
+        await attach(before, sent.lines[0].id, scans[9]).expect(409);
+        await update(before, lines).expect(409);
+        expect(await read(draft.id)).toEqual(before);
+
+        const results = await Promise.all([
+          attach(before, last.id, scans[9]),
+          attach(before, last.id, scans[9]),
+        ]);
+        expect(results.map((response) => response.status).sort()).toEqual([200, 409]);
+        const reopened = await read(draft.id);
+        expect(reopened).toEqual(results.find((response) => response.status === 200)!.body);
+        expect(reopened).toEqual({
+          ...before,
+          lines: [
+            ...before.lines.slice(0, 9),
+            { ...last, workTicket: { ...last.workTicket, attachmentId: scans[9] } },
+          ],
+        });
+        const file = await api()
+          .get(`${path}/attachments/${scans[9]}/download`)
+          .set({ authorization })
+          .expect(200);
+        expect(file.body).toEqual(tenth);
+        expect(sendInvoiceEmail).toHaveBeenCalledTimes(1);
+        expect(generate).toHaveBeenCalledTimes(1);
+        expect(message.pdfBuffer).toEqual(issued);
+        expect(await pdf.generate(reopened, null)).toEqual(issued);
+      } finally {
+        generate.mockRestore();
+        sendInvoiceEmail.mockReset();
+        for (const id of scans) {
+          await api().delete(`${path}/attachments/${id}`).set({ authorization }).expect(200);
+        }
+      }
+    }, 30_000);
+
+    it('refuse une pièce ou ligne incompatible, un autre état et une version périmée', async () => {
+      const ticket = { truck: 'A', workDate: '2026-12-07' };
+      const prepare = async () => {
+        const invoice = (await create([hourly, manual]).expect(201)).body as Invoice;
+        await update(invoice, [{ ...hourly, workTicket: ticket }, manual]).expect(200);
+        await db.invoiceAttachment.create({
+          data: {
+            invoiceId: invoice.id,
+            fileName: 'bon.pdf',
+            storedName: randomUUID(),
+            mimeType: 'application/pdf',
+            sizeBytes: 100,
+          },
+        });
+        return read(invoice.id);
+      };
+      const draft = await prepare();
+      const other = await prepare();
+      const attachmentId = draft.attachments![0].id;
+      const line = draft.lines[0].id;
+      await api().patch(route(draft.id, line)).expect(401);
+      await attach(draft, line, attachmentId).expect(409);
+      expect(await read(draft.id)).toEqual(draft);
+
+      await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+      const sent = await read(draft.id);
+      await api()
+        .patch(route(sent.id, line))
+        .set({ authorization })
+        .send({ attachmentId, expectedUpdatedAt: sent.updatedAt, notes: 'Ajout interdit' })
+        .expect(400);
+      await attach({ ...sent, updatedAt: '2000-01-01T00:00:00.000Z' }, line, attachmentId).expect(409);
+      await attach(sent, line, other.attachments![0].id).expect(400);
+      await attach(sent, other.lines[0].id, attachmentId).expect(409);
+      await attach(sent, sent.lines[1].id, attachmentId).expect(409);
+      expect(await read(sent.id)).toEqual(sent);
+      expect(await read(other.id)).toEqual(other);
+
+      for (const data of [
+        { archivedAt: new Date() },
+        { archivedAt: null, paidAt: new Date() },
+        { status: 'PAYEE' as const, archivedAt: new Date() },
+        { status: 'ANNULEE' as const, paidAt: null, archivedAt: null },
+      ]) {
+        await db.invoice.update({ where: { id: sent.id }, data });
+        const before = await read(sent.id);
+        await attach(before, line, attachmentId).expect(409);
+        expect(await read(sent.id)).toEqual(before);
+      }
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    });
+  });
 });
