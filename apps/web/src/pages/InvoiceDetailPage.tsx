@@ -1,8 +1,10 @@
-import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
   formatBillableMinutes,
+  doubleTripDescription,
+  formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
@@ -601,26 +603,36 @@ export function InvoiceDetailPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {invoice.lines.map((l) => (
-                    <tr key={l.id} className="text-fg">
-                      <td className="px-4 py-3">
-                        {l.description}
-                        {l.workTicket ? (
-                          <WorkTicketDetail
-                            ticket={l.workTicket}
-                            attachments={invoice.attachments ?? []}
-                            compare={invoice.status === 'BROUILLON'}
-                            onPreview={(attachment) =>
-                              previewAttachment(attachment, invoice.status === 'BROUILLON' ? l : undefined)
-                            }
-                          />
-                        ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
-                          <p className="mt-1 text-xs text-muted">Pièce manquante</p>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
-                    </tr>
+                    <Fragment key={l.id}>
+                      <tr className="text-fg">
+                        <td className="px-4 py-3">
+                          {l.description}
+                          {l.workTicket ? (
+                            <WorkTicketDetail
+                              ticket={l.workTicket}
+                              attachments={invoice.attachments ?? []}
+                              compare={invoice.status === 'BROUILLON'}
+                              onPreview={(attachment) =>
+                                previewAttachment(attachment, invoice.status === 'BROUILLON' ? l : undefined)
+                              }
+                            />
+                          ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
+                            <p className="mt-1 text-xs text-muted">Pièce manquante</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
+                      </tr>
+                      {l.doubleTrip && l.workTicket && (
+                        <tr className="text-fg">
+                          <td className="px-4 py-3">{doubleTripDescription(l.workTicket)}</td>
+                          <td className="px-4 py-3 text-right">{formatBillableMinutes(l.doubleTrip.minutes)}</td>
+                          <td className="px-4 py-3 text-right">{formatDoubleTripRate(l.doubleTrip.rateBps)}</td>
+                          <td className="px-4 py-3 text-right">{formatCents(l.doubleTrip.amountCents)}</td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

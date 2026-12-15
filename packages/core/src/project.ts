@@ -14,6 +14,9 @@ export interface Project {
   notes: string | null;
   /** Taux horaire contractuel en cents. Null si aucun taux n'est configuré. */
   hourlyRateCents: number | null;
+  doubleTripEnabled: boolean;
+  /** Points de base (100 = 1 %). Null si le pourcentage est inconnu. */
+  doubleTripRateBps: number | null;
   /** Date d'archivage (ISO) ; null si actif. */
   archivedAt: string | null;
   /** Calculé serveur : suppression définitive possible (aucune facture rattachée). */
@@ -30,6 +33,8 @@ export interface CreateProjectRequest {
   status?: ProjectStatus;
   notes?: string | null;
   hourlyRateCents?: number | null;
+  doubleTripEnabled?: boolean;
+  doubleTripRateBps?: number | null;
   /** Ids des contacts de facturation (doivent appartenir à l'entreprise). */
   billingContactIds: string[];
 }
