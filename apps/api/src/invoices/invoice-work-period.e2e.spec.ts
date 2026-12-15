@@ -83,6 +83,109 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     return result.body as Invoice;
   };
 
+  it('valide et conserve une majoration taxable par intervention dans le brouillon', async () => {
+    const configure = (data: object) =>
+      api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
+    const draft = (await create([hourly, hourly]).expect(201)).body as Invoice;
+    const interventions = ['A', 'B'].map((truck, index) => ({
+      ...hourly,
+      id: draft.lines[index]!.id,
+      unitPriceCents: index ? 12500 : 13273,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      workTicket: { truck, workDate: '2026-12-14' },
+      doubleTrip: { minutes: index ? 120 : 180, expectedRateBps: 2000 },
+    }));
+    const first = interventions[0]!;
+    await update(draft, interventions).expect(400);
+    await configure({ doubleTripRateBps: 2000 }).expect(200);
+    await update(draft, interventions).expect(400);
+    const unknown = await configure({ doubleTripEnabled: true, doubleTripRateBps: null }).expect(
+      200,
+    );
+    expect(unknown.body.doubleTripRateBps).toBeNull();
+    await update(draft, interventions).expect(400);
+    for (const doubleTripRateBps of [-1, 10001, 2.5, '2000']) {
+      await configure({ doubleTripRateBps }).expect(400);
+    }
+    await configure({ doubleTripRateBps: 2000 }).expect(200);
+    for (const minutes of [0, -15, 14, 15.5, 555, '15', null]) {
+      await update(draft, [{ ...first, doubleTrip: { ...first.doubleTrip, minutes } }]).expect(400);
+    }
+    await update(draft, [{ ...first, workTicket: null }]).expect(400);
+    await update(draft, [{ ...first, workPeriod: undefined }]).expect(400);
+    await update(draft, [{ ...first, doubleTrip: { minutes: 60, expectedRateBps: 3000 } }]).expect(
+      400,
+    );
+    await update(draft, [{ ...first, doubleTrip: { ...first.doubleTrip, amountCents: 1 } }]).expect(
+      400,
+    );
+    await update(draft, [first, first]).expect(400);
+    expect((await read(draft.id)).lines).toEqual(draft.lines);
+
+    const saved = (await update(draft, interventions).expect(200)).body as Invoice;
+    const expected = {
+      subtotalCents: 244921,
+      gstCents: 12246,
+      qstCents: 24431,
+      totalCents: 281598,
+      lines: [
+        {
+          id: first.id,
+          quantity: 9,
+          amountCents: 119457,
+          workTicket: first.workTicket,
+          doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+        },
+        {
+          quantity: 9,
+          amountCents: 112500,
+          workTicket: interventions[1]!.workTicket,
+          doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5000 },
+        },
+      ],
+    };
+    expect(saved).toMatchObject(expected);
+    const again = (await update(saved, interventions).expect(200)).body as Invoice;
+    expect(await read(again.id)).toMatchObject(expected);
+    const reordered = interventions
+      .map(({ id, workPeriod, unitPriceCents }) => ({
+        ...hourly,
+        id,
+        workPeriod,
+        unitPriceCents,
+      }))
+      .reverse();
+    const moved = (await update(again, reordered).expect(200)).body as Invoice;
+    expect(moved.lines).toEqual([...saved.lines].reverse());
+    const nextDay = {
+      ...first,
+      id: undefined,
+      workTicket: { truck: 'A', workDate: '2026-12-15' },
+      doubleTrip: { minutes: 15, expectedRateBps: 2000 },
+    };
+    const extended = (await update(moved, [...interventions, nextDay]).expect(200)).body as Invoice;
+    expect(extended.lines[2]).toMatchObject({
+      workTicket: nextDay.workTicket,
+      doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
+    });
+    const removed = (
+      await update(extended, [{ ...first, doubleTrip: null }, interventions[1]!]).expect(200)
+    ).body as Invoice;
+    expect(removed.lines[0]).not.toHaveProperty('doubleTrip');
+    expect(removed.subtotalCents).toBe(244921 - 7964);
+
+    await configure({ doubleTripRateBps: 2500 }).expect(200);
+    await update(removed, interventions).expect(400);
+    expect((await read(draft.id)).lines).toEqual(removed.lines);
+    await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+    const sent = await read(draft.id);
+    expect(sent.editable).toBe(false);
+    await update(sent, reordered).expect(409);
+    expect(await read(draft.id)).toEqual(sent);
+    expect(sendInvoiceEmail).not.toHaveBeenCalled();
+  });
+
   it('calcule le demi-cent à partir des minutes et conserve la ligne manuelle à la mise à jour', async () => {
     await api()
       .post('/invoices')

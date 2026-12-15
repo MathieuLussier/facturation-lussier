@@ -267,6 +267,8 @@ it('ouvre la dernière version et préserve le prix enregistré lors de la modif
     status: 'ACTIF',
     notes: null,
     hourlyRateCents: 9500,
+    doubleTripEnabled: false,
+    doubleTripRateBps: null,
     archivedAt: null,
     billingContacts: [contact],
     createdAt: timestamp,

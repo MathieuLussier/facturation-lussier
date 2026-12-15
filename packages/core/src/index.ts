@@ -45,6 +45,9 @@ export {
   QST_RATE,
   computeLineAmountCents,
   computeHourlyLineAmountCents,
+  priceDoubleTrip,
+  formatDoubleTripRate,
+  doubleTripDescription,
   computeInvoiceTotals,
   computeInvoiceTotalsFromAmounts,
   validateInvoiceWorkPeriod,
@@ -55,6 +58,8 @@ export {
 export type {
   Invoice,
   InvoiceLine,
+  DoubleTrip,
+  DoubleTripInput,
   InvoiceWorkPeriod,
   WorkTicketResult,
   InvoiceWorkTicket,

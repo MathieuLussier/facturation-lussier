@@ -97,6 +97,15 @@ function toLine(l: DbLine): InvoiceLine {
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
+    ...(l.doubleTripMinutes != null &&
+      l.doubleTripRateBps != null &&
+      l.doubleTripAmountCents != null && {
+        doubleTrip: {
+          minutes: l.doubleTripMinutes,
+          rateBps: l.doubleTripRateBps,
+          amountCents: l.doubleTripAmountCents,
+        },
+      }),
     ...(l.startTime != null && l.endTime != null && l.lunchMinutes != null
       ? { workPeriod: { startTime: l.startTime, endTime: l.endTime, lunchMinutes: l.lunchMinutes } }
       : {}),
@@ -161,6 +170,8 @@ function toProject(p: DbProjectWithContacts): Project {
     status: p.status as ProjectStatus,
     notes: p.notes,
     hourlyRateCents: p.hourlyRateCents,
+    doubleTripEnabled: p.doubleTripEnabled,
+    doubleTripRateBps: p.doubleTripRateBps,
     billingContacts: (p.billingContacts ?? []).map(toContact),
     archivedAt: p.archivedAt ? p.archivedAt.toISOString() : null,
     createdAt: p.createdAt.toISOString(),
@@ -207,7 +218,9 @@ export function toInvoice(row: InvoiceRow): Invoice {
     statusHistory: row.statusHistory?.map(toStatusHistoryEntry),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     deletable: row.status === 'BROUILLON',
-    editable: row.status === 'BROUILLON' || row.status === 'ENVOYEE',
+    editable:
+      row.status === 'BROUILLON' ||
+      (row.status === 'ENVOYEE' && !row.lines?.some((line) => line.doubleTripMinutes != null)),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

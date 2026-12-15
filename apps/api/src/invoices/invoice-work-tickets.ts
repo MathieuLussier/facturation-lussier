@@ -19,13 +19,21 @@ export async function resolveWorkTickets(
       workDate: true,
       workTicketNumber: true,
       workAttachmentId: true,
+      doubleTripMinutes: true,
+      doubleTripRateBps: true,
     },
   });
+  if (
+    current.status !== 'BROUILLON' &&
+    (stored.some((line) => line.doubleTripMinutes != null) || lines.some((line) => line.doubleTrip))
+  ) {
+    throw new ConflictException('Les voyages en double se modifient uniquement dans le brouillon.');
+  }
   const existing = new Map(stored.map((line) => [line.id, line]));
   const seenLines = new Set<string>();
   const attachmentIds = new Set<string>();
 
-  const values = lines.map(({ id, workTicket }) => {
+  const values = lines.map(({ id, workTicket, doubleTrip }) => {
     const saved = id ? existing.get(id) : undefined;
     if (id && (!saved || seenLines.has(id))) {
       throw new BadRequestException('Ligne de facture inconnue ou répétée.');
@@ -53,7 +61,27 @@ export async function resolveWorkTickets(
       }
       attachmentIds.add(fields.workAttachmentId);
     }
-    return { ...fields, id };
+    const savedTrip =
+      saved?.doubleTripMinutes != null && saved.doubleTripRateBps != null
+        ? { minutes: saved.doubleTripMinutes, expectedRateBps: saved.doubleTripRateBps }
+        : null;
+    const trip = doubleTrip === undefined ? savedTrip : doubleTrip;
+    if (trip && (!fields?.workTruck || !fields.workDate)) {
+      throw new BadRequestException(
+        'Le voyage en double nécessite un camion et une date de travaux.',
+      );
+    }
+    if (trip && savedTrip && trip.expectedRateBps !== savedTrip.expectedRateBps) {
+      throw new ConflictException('Le pourcentage du voyage en double a changé.');
+    }
+    return {
+      id,
+      workTruck: fields?.workTruck,
+      workDate: fields?.workDate,
+      workTicketNumber: fields?.workTicketNumber,
+      workAttachmentId: fields?.workAttachmentId,
+      doubleTrip: trip,
+    };
   });
 
   if (
