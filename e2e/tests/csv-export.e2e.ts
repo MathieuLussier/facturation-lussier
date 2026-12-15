@@ -401,7 +401,7 @@ test('signale la correction à total égal et le paiement concurrent, puis synch
   try {
     const [changed, paid, valid, individual] = invoices;
     await openInvoiceList(page);
-    const dialog = await review(
+    const dialog = await reviewPayment(
       page,
       [changed, paid, valid].map((i) => i.reference!),
     );
