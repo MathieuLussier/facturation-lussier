@@ -44,6 +44,8 @@ export class ProjectsController {
       status: dto.status,
       notes: dto.notes,
       hourlyRateCents: dto.hourlyRateCents,
+      doubleTripEnabled: dto.doubleTripEnabled,
+      doubleTripRateBps: dto.doubleTripRateBps,
       billingContactIds: dto.billingContactIds ?? [],
     });
   }
@@ -55,6 +57,8 @@ export class ProjectsController {
       status: dto.status,
       notes: dto.notes,
       hourlyRateCents: dto.hourlyRateCents,
+      doubleTripEnabled: dto.doubleTripEnabled,
+      doubleTripRateBps: dto.doubleTripRateBps,
       billingContactIds: dto.billingContactIds ?? undefined,
     });
   }

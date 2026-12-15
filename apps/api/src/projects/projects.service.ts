@@ -37,6 +37,8 @@ function toProject(row: DbProjectWithContacts): Project {
     status: row.status as 'ACTIF' | 'TERMINE',
     notes: row.notes,
     hourlyRateCents: row.hourlyRateCents,
+    doubleTripEnabled: row.doubleTripEnabled,
+    doubleTripRateBps: row.doubleTripRateBps,
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     billingContacts: row.billingContacts.map(toContact),
     createdAt: row.createdAt.toISOString(),
@@ -129,6 +131,8 @@ export class ProjectsService {
         ...(data.status ? { status: data.status } : {}),
         ...(data.notes !== undefined ? { notes: data.notes } : {}),
         ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
+        doubleTripEnabled: data.doubleTripEnabled ?? undefined,
+        doubleTripRateBps: data.doubleTripRateBps,
         billingContacts: contactIds.length > 0
           ? { connect: contactIds.map((id) => ({ id })) }
           : undefined,
@@ -165,6 +169,8 @@ export class ProjectsService {
         ...(data.status !== undefined ? { status: data.status } : {}),
         ...(data.notes !== undefined ? { notes: data.notes } : {}),
         ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
+        doubleTripEnabled: data.doubleTripEnabled ?? undefined,
+        doubleTripRateBps: data.doubleTripRateBps,
         ...(data.billingContactIds !== undefined
           ? { billingContacts: { set: data.billingContactIds.map((cid) => ({ id: cid })) } }
           : {}),

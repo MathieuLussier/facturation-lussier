@@ -549,6 +549,131 @@ test('vérifie les bons de la sélection avant le premier envoi', async ({
   expect(sends).toEqual([[ids[2]]]);
 });
 
+test('ajoute les voyages en double aux deux camions du chantier admissible', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post(`/api/${path}`, { headers, data }));
+  const client = await post<Client>('clients', { companyName: `Client double ${randomUUID()}` });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier double fictif',
+    hourlyRateCents: 12500,
+  });
+  const other = await post<Project>('projects', { companyId: client.id, name: 'Autre chantier' });
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: ['A', 'B'].map((truck) => ({
+      description: `Transport ${truck}`,
+      quantity: 9,
+      unitPriceCents: 12500,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+    })),
+  });
+  const path = `/api/invoices/${draft.id}`;
+  await read(
+    page.request.patch(path, {
+      headers,
+      data: {
+        expectedUpdatedAt: draft.updatedAt,
+        projectId: project.id,
+        lines: draft.lines.map(({ id, description, quantity, unitPriceCents, workPeriod }, i) => ({
+          id,
+          description,
+          quantity,
+          unitPriceCents,
+          workPeriod,
+          workTicket: { truck: i ? 'B' : 'A', workDate: '2026-12-14' },
+        })),
+      },
+    }),
+  );
+  const nav = page.getByRole('navigation').first();
+  const edit = async () => {
+    // Garder la session partagée du fichier pendant les trois réouvertures.
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await expect(page.locator('#line-price-0')).toBeEnabled();
+  };
+  await edit();
+  const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
+  await expect(add).toHaveCount(0);
+
+  await nav.getByRole('link', { name: 'Clients', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Rechercher' }).fill(client.companyName);
+  await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
+  await page.getByRole('button', { name: `${client.companyName} Société`, exact: true }).click();
+  await page.getByRole('button', { name: 'Projets', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Modifier le projet' });
+  const modify = page
+    .getByRole('listitem')
+    .filter({ hasText: project.name })
+    .getByRole('button', { name: 'Modifier', exact: true });
+  await modify.click();
+  await dialog.getByLabel('Le chantier paie les voyages en double').check();
+  const percentage = dialog.getByLabel('Majoration pour voyage en double (%)');
+  await expect(percentage).toHaveValue('');
+  const saveProject = dialog.getByRole('button', { name: 'Enregistrer', exact: true });
+  await percentage.fill('100,01');
+  await saveProject.click();
+  await expect(dialog.getByRole('alert')).toContainText('entre 0 et 100');
+  await percentage.fill('100,00');
+  await saveProject.click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await read<Project>(page.request.get(`/api/projects/${project.id}`, { headers })),
+  ).toMatchObject({ doubleTripEnabled: true, doubleTripRateBps: 10000 });
+  await modify.click();
+  await expect(percentage).toHaveValue('100');
+  await percentage.fill('20');
+  await saveProject.click();
+  await expect(dialog).toBeHidden();
+  await modify.click();
+  await expect(percentage).toHaveValue('20');
+  await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await read<Project>(page.request.get(`/api/projects/${other.id}`, { headers })),
+  ).toMatchObject({ doubleTripEnabled: false, doubleTripRateBps: null });
+
+  await edit();
+  await expect(add).toHaveCount(2);
+  await page.locator('#line-price-0').fill('132,73');
+  await add.first().click();
+  await page.locator('#double-trip-0').fill('16');
+  await expect(page.getByText(/durée positive par tranches/)).toBeVisible();
+  await page.locator('#double-trip-0').fill('180');
+  await add.click();
+  await page.locator('#double-trip-1').fill('120');
+  await expect(page.getByText('79,64 $', { exact: true })).toBeVisible();
+  await expect(page.getByText('50,00 $', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 449,21 $', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  const rows = page.getByRole('row').filter({ hasText: 'Voyage en double' });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole('cell')).toHaveText([
+    'Voyage en double · A · 2026-12-14',
+    '3 h 00',
+    '20 %',
+    '79,64 $',
+  ]);
+  await expect(rows.last().getByRole('cell')).toHaveText([
+    'Voyage en double · B · 2026-12-14',
+    '2 h 00',
+    '20 %',
+    '50,00 $',
+  ]);
+  await edit();
+  await expect(page.locator('#double-trip-0')).toHaveValue('180');
+  await expect(page.locator('#double-trip-1')).toHaveValue('120');
+  await expect(add).toHaveCount(0);
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByText('2 815,98 $', { exact: true })).toBeVisible();
+});
+
 test('associe un bon signé depuis la ligne envoyée et le retrouve après relecture', async ({
   authenticatedSession,
 }) => {

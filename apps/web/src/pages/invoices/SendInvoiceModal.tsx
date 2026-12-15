@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { formatCents, type Invoice } from '@facturation/core';
@@ -8,6 +8,7 @@ import {
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
 import { invoiceSendError } from '../../lib/invoice-errors';
+import { invoiceRecipientOptions, recipientEmail } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
   fetchInvoiceAttachmentBlob,
@@ -72,11 +73,26 @@ export function SendInvoiceModal({
   const [body, setBody] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [invalidRecipient, setInvalidRecipient] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<{ fileName: string; load: () => Promise<Blob> } | null>(
     null,
   );
 
+  const options = useMemo(
+    () => (mode === 'send' ? invoiceRecipientOptions(invoice) : []),
+    [invoice, mode],
+  );
+  const suggestedRecipient =
+    mode === 'remind'
+      ? (invoice.billingContact?.email ?? invoice.client?.email ?? '')
+      : options.length === 1
+        ? options[0]
+        : '';
+  const noEmail =
+    mode === 'send'
+      ? options.length === 0
+      : !invoice.billingContact?.email && !invoice.client?.email;
   const attachments = invoice.attachments ?? [];
   const invoicePdfName = `facture-${invoice.reference ?? invoice.number}.pdf`;
 
@@ -92,13 +108,14 @@ export function SendInvoiceModal({
     initializedFor.current = draftKey;
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
-    setTo(invoice.billingContact?.email ?? invoice.client?.email ?? '');
+    setTo(suggestedRecipient ?? '');
+    setInvalidRecipient(false);
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
     setError('');
     setPreview(null);
-  }, [open, invoice, mode]);
+  }, [open, invoice, mode, suggestedRecipient]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -116,10 +133,15 @@ export function SendInvoiceModal({
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
   const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
+  const changeRecipient = (value: string) => {
+    setTo(value);
+    setInvalidRecipient(false);
+  };
   const submit = async (): Promise<void> => {
     if (sendWarning) return;
-    if (!to.trim()) {
-      setError('Saisissez une adresse courriel de destinataire.');
+    const recipient = mode === 'send' ? recipientEmail(to) : to.trim();
+    if (!recipient) {
+      setInvalidRecipient(true);
       return;
     }
     if (
@@ -130,7 +152,7 @@ export function SendInvoiceModal({
     setSubmitting(true);
     setError('');
     try {
-      const payload = { to: to.trim(), subject, body, attachmentIds };
+      const payload = { to: recipient, subject, body, attachmentIds };
       if (mode === 'send') {
         await sendInvoice(invoice.id, { ...payload, resend: resend.current });
       } else {
@@ -146,7 +168,11 @@ export function SendInvoiceModal({
     }
   };
 
-  const noEmail = !invoice.billingContact?.email && !invoice.client?.email;
+  const recipientError =
+    mode === 'send'
+      ? 'Saisissez une adresse courriel valide pour le destinataire.'
+      : 'Saisissez une adresse courriel de destinataire.';
+  const alertMessage = sendWarning ?? (invalidRecipient ? recipientError : error);
   const sender = invoice.client?.companyName ?? 'Votre entreprise';
 
   return (
@@ -159,15 +185,17 @@ export function SendInvoiceModal({
       <div className="space-y-3">
         {noEmail && (
           <p className="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-sm text-warning">
-            Ce client n'a pas d'adresse courriel. Saisissez-en une ci-dessous.
+            {mode === 'remind'
+              ? "Ce client n'a pas d'adresse courriel. Saisissez-en une ci-dessous."
+              : 'Aucune adresse courriel valide à proposer. Saisissez-en une pour cet envoi.'}
           </p>
         )}
-        {(sendWarning || error) && (
+        {alertMessage && (
           <p
             role="alert"
             className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"
           >
-            {sendWarning ?? error}
+            {alertMessage}
           </p>
         )}
 
@@ -219,12 +247,36 @@ export function SendInvoiceModal({
               id="send-to"
               type="email"
               value={to}
-              onChange={(e) => setTo(e.target.value)}
+              onChange={(e) => changeRecipient(e.target.value)}
               disabled={submitting}
               placeholder="destinataire@exemple.com"
               className="flex-1 bg-transparent text-sm text-fg placeholder:text-muted focus:outline-none disabled:opacity-50"
             />
           </div>
+          {options.length > 1 && (
+            <fieldset disabled={submitting} className="border-b border-border px-3 pb-2">
+              <legend className="pt-2 text-sm font-medium text-fg">Adresses du chantier</legend>
+              <p className="mb-1 text-xs text-muted">
+                Choisissez une adresse ou saisissez-en une dans le champ « À ».
+              </p>
+              {options.map((email) => (
+                <label
+                  key={email}
+                  className="flex cursor-pointer items-center gap-2 py-1 text-sm text-fg"
+                >
+                  <input
+                    type="radio"
+                    name="project-recipient"
+                    value={email}
+                    checked={to === email}
+                    onChange={() => changeRecipient(email)}
+                    className="h-4 w-4 shrink-0 accent-brand"
+                  />
+                  <span className="break-all">{email}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="flex items-center gap-3 px-3 py-2">
             <label htmlFor="send-subject" className="w-20 shrink-0 text-sm text-muted">
               Objet

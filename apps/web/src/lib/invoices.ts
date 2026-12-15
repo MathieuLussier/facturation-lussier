@@ -1,4 +1,5 @@
 import type {
+  Contact,
   CreateInvoiceRequest,
   Invoice,
   InvoiceAttachment,
@@ -61,7 +62,7 @@ function isNullableString(value: unknown): boolean {
 }
 
 function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
-  const { client, clientId, billingContact, billingContactId } = invoice;
+  const { client, clientId, project, projectId, billingContact, billingContactId } = invoice;
   if (
     typeof clientId !== 'string' ||
     client?.id !== clientId ||
@@ -70,12 +71,31 @@ function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
   ) {
     return false;
   }
+  const hasContactData = (contact: Contact) =>
+    typeof contact?.id === 'string' &&
+    contact.companyId === clientId &&
+    isNullableString(contact.archivedAt) &&
+    isNullableString(contact.email);
+
+  // Après édition, un chantier incomplet ne doit pas déclencher un repli sur le client.
+  if (projectId === null) {
+    if (project != null) return false;
+  } else if (
+    typeof projectId !== 'string' ||
+    project?.id !== projectId ||
+    project.companyId !== clientId ||
+    !Array.isArray(project.billingContacts) ||
+    !project.billingContacts.every(hasContactData)
+  ) {
+    return false;
+  }
+
   if (billingContactId === null) return billingContact == null;
   return (
     typeof billingContactId === 'string' &&
     billingContact?.id === billingContactId &&
     typeof billingContact.name === 'string' &&
-    isNullableString(billingContact.email)
+    hasContactData(billingContact)
   );
 }
 
