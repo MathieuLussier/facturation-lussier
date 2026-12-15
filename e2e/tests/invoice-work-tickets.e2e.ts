@@ -589,8 +589,11 @@ test('ajoute les voyages en double aux deux camions du chantier admissible', asy
       },
     }),
   );
+  const nav = page.getByRole('navigation').first();
   const edit = async () => {
-    await page.goto(`/invoices/${draft.id}`);
+    // Garder la session partagée du fichier pendant les trois réouvertures.
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
     await page.getByRole('button', { name: 'Modifier', exact: true }).click();
     await expect(page.locator('#line-price-0')).toBeEnabled();
   };
@@ -598,7 +601,6 @@ test('ajoute les voyages en double aux deux camions du chantier admissible', asy
   const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
   await expect(add).toHaveCount(0);
 
-  const nav = page.getByRole('navigation').first();
   await nav.getByRole('link', { name: 'Clients', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Rechercher' }).fill(client.companyName);
   await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
@@ -618,6 +620,8 @@ test('ajoute les voyages en double aux deux camions du chantier admissible', asy
   await expect(dialog).toBeHidden();
   await modify.click();
   await expect(percentage).toHaveValue('20');
+  await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(dialog).toBeHidden();
   expect(
     await read<Project>(page.request.get(`/api/projects/${other.id}`, { headers })),
   ).toMatchObject({ doubleTripEnabled: false, doubleTripRateBps: null });
