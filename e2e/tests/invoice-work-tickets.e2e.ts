@@ -615,8 +615,20 @@ test('ajoute les voyages en double aux deux camions du chantier admissible', asy
   await dialog.getByLabel('Le chantier paie les voyages en double').check();
   const percentage = dialog.getByLabel('Majoration pour voyage en double (%)');
   await expect(percentage).toHaveValue('');
+  const saveProject = dialog.getByRole('button', { name: 'Enregistrer', exact: true });
+  await percentage.fill('100,01');
+  await saveProject.click();
+  await expect(dialog.getByRole('alert')).toContainText('entre 0 et 100');
+  await percentage.fill('100,00');
+  await saveProject.click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await read<Project>(page.request.get(`/api/projects/${project.id}`, { headers })),
+  ).toMatchObject({ doubleTripEnabled: true, doubleTripRateBps: 10000 });
+  await modify.click();
+  await expect(percentage).toHaveValue('100');
   await percentage.fill('20');
-  await dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await saveProject.click();
   await expect(dialog).toBeHidden();
   await modify.click();
   await expect(percentage).toHaveValue('20');

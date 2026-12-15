@@ -83,9 +83,45 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     return result.body as Invoice;
   };
 
+  const configure = (data: object) =>
+    api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
+
+  it('accepte +100 %, refuse +100,01 % et arrondit le supplément au cent à la sauvegarde', async () => {
+    await configure({ doubleTripEnabled: true, doubleTripRateBps: 10000 }).expect(200);
+    try {
+      await configure({ doubleTripRateBps: 10001 }).expect(400);
+      const project = await api().get(`/projects/${projectId}`).set({ authorization }).expect(200);
+      expect(project.body).toMatchObject({ doubleTripEnabled: true, doubleTripRateBps: 10000 });
+
+      const line = {
+        ...hourly,
+        unitPriceCents: 13273,
+        workPeriod: { startTime: '07:00', endTime: '08:00', lunchMinutes: 0 },
+      };
+      const draft = (await create([line]).expect(201)).body as Invoice;
+      const intervention = (expectedRateBps: number) => ({
+        ...line,
+        id: draft.lines[0]!.id,
+        workTicket: { truck: 'A', workDate: '2026-12-15' },
+        doubleTrip: { minutes: 30, expectedRateBps },
+      });
+      await update(draft, [intervention(10001)]).expect(400);
+      await update(draft, [intervention(10000)]).expect(200);
+      expect(await read(draft.id)).toMatchObject({
+        subtotalCents: 19910,
+        lines: [
+          {
+            amountCents: 13273,
+            doubleTrip: { minutes: 30, rateBps: 10000, amountCents: 6637 },
+          },
+        ],
+      });
+    } finally {
+      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    }
+  });
+
   it('valide et conserve une majoration taxable par intervention dans le brouillon', async () => {
-    const configure = (data: object) =>
-      api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
     const draft = (await create([hourly, hourly]).expect(201)).body as Invoice;
     const interventions = ['A', 'B'].map((truck, index) => ({
       ...hourly,
