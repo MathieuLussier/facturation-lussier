@@ -243,6 +243,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(result).toMatchObject({
       status: 'BROUILLON',
       emailNeedsVerification: false,
+      emailSendBlocked: false,
+      reservedReference: null,
       reference: null,
       sequenceYear: null,
       sequenceNo: null,
@@ -440,12 +442,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         reference: null,
         dueDate: dueDate.toISOString(),
         emailNeedsVerification: true,
+        emailSendBlocked: true,
+        reservedReference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
         emailTrace: { lastSuccessAt: null },
         statusHistory: [],
       });
       expect(detail).not.toHaveProperty('emailReservation');
       // La projection sans réservation ne doit pas annoncer un faux négatif.
-      expect(await invoices.findById(invoiceId)).not.toHaveProperty('emailNeedsVerification');
+      const summary = await invoices.findById(invoiceId);
+      expect(summary).not.toHaveProperty('emailNeedsVerification');
+      expect(summary).not.toHaveProperty('emailSendBlocked');
+      expect(summary).not.toHaveProperty('reservedReference');
       expect(await controller.findOne(invoiceId)).toEqual(detail);
       expect(sendMail).toHaveBeenCalledTimes(1);
       await expect(
@@ -488,6 +495,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       reference: null,
       dueDate: dueDate.toISOString(),
       emailNeedsVerification: false,
+      emailSendBlocked: true,
+      reservedReference: reserved.reference,
       emailTrace: { outcome: 'FAILED', lastSuccessAt: null },
       statusHistory: [],
     });
@@ -495,6 +504,37 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     await expect(controller.send(invoiceId, nextEmail, sender)).rejects.toThrow('Envoi déjà en cours');
     expect(await db.invoiceEmailReservation.findUnique({ where: { invoiceId } })).toEqual(reserved);
     expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('signale le blocage sans qualifier le refus SMTP si la libération du numéro échoue', async () => {
+    const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
+    const release = jest
+      .spyOn(numbering, 'releaseNumber')
+      .mockRejectedValueOnce(new Error('Libération indisponible'));
+    try {
+      sendMail.mockRejectedValueOnce(smtpRejection());
+      await expect(controller.send(invoiceId, firstEmail, sender)).rejects.toThrow(
+        'Libération indisponible',
+      );
+      const detail = await controller.findOne(invoiceId);
+      expect(detail).toMatchObject({
+        status: 'BROUILLON',
+        dueDate: dueDate.toISOString(),
+        reference: null,
+        reservedReference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
+        emailNeedsVerification: false,
+        emailSendBlocked: true,
+        emailTrace: { outcome: 'FAILED', lastSuccessAt: null },
+      });
+      expect(detail.reservedReference).toMatch(/^FAC-\d{4}-\d+$/);
+      expect(await controller.findOne(invoiceId)).toEqual(detail);
+      await expect(controller.send(invoiceId, nextEmail, sender)).rejects.toThrow(
+        'Envoi déjà en cours',
+      );
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    } finally {
+      release.mockRestore();
+    }
   });
 
   it('signale le résultat inconnu même si la trace ne peut pas être écrite', async () => {
@@ -517,6 +557,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       status: 'BROUILLON',
       emailTrace: null,
       emailNeedsVerification: true,
+      emailSendBlocked: true,
+      reservedReference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
     });
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
@@ -582,6 +624,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         status: 'BROUILLON',
         reference: null,
         emailNeedsVerification: false,
+        emailSendBlocked: true,
+        reservedReference: reserved.reference,
       });
       expect(await readHistory()).toEqual([]);
       return { accepted: [firstEmail.to] };
@@ -599,6 +643,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(detail).toMatchObject({
       status: 'BROUILLON',
       emailNeedsVerification: false,
+      emailSendBlocked: false,
+      reservedReference: generate.mock.lastCall?.[0].reference,
       reference: null,
       emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: expect.any(String) },
     });
@@ -938,6 +984,9 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(before).toMatchObject({
       status: 'BROUILLON',
       reference: null,
+      reservedReference: null,
+      emailNeedsVerification: false,
+      emailSendBlocked: true,
       emailTrace: { outcome: 'SUCCEEDED' },
     });
     expect(reservation).toMatchObject({

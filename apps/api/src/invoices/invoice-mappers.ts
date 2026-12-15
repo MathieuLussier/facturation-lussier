@@ -3,6 +3,7 @@ import type {
   Contact as DbContact,
   Invoice as DbInvoice,
   InvoiceAttachment as DbAttachment,
+  InvoiceEmailReservation as DbEmailReservation,
   InvoiceEmailTrace as DbEmailTrace,
   InvoiceLine as DbLine,
   InvoiceStatusHistory as DbStatusHistory,
@@ -33,7 +34,10 @@ export type InvoiceRow = DbInvoice & {
   project?: DbProjectWithContacts | null;
   billingContact?: DbContact | null;
   emailTrace?: DbEmailTrace | null;
-  emailReservation?: { needsVerification: boolean } | null;
+  emailReservation?: Pick<
+    DbEmailReservation,
+    'needsVerification' | 'reference' | 'acceptedAttemptOrder'
+  > | null;
   statusHistory?: DbStatusHistory[];
 };
 
@@ -49,7 +53,9 @@ export const INCLUDE_FULL = {
 
 export const INCLUDE_DETAIL = {
   ...INCLUDE_FULL,
-  emailReservation: { select: { needsVerification: true } },
+  emailReservation: {
+    select: { needsVerification: true, reference: true, acceptedAttemptOrder: true },
+  },
   statusHistory: {
     orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
   },
@@ -164,6 +170,10 @@ function toProject(p: DbProjectWithContacts): Project {
 
 /** Mappe une ligne Prisma (avec relations) vers le type `Invoice` partagé. */
 export function toInvoice(row: InvoiceRow): Invoice {
+  const reservation = row.status === 'BROUILLON' ? row.emailReservation : null;
+  // sendInvoice peut finaliser une acceptation enregistrée sans repasser par SMTP.
+  const emailSendBlocked =
+    !!reservation && (reservation.reference === null || reservation.acceptedAttemptOrder === null);
   return {
     id: row.id,
     number: row.number,
@@ -190,7 +200,9 @@ export function toInvoice(row: InvoiceRow): Invoice {
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
     ...(row.emailReservation !== undefined && {
-      emailNeedsVerification: row.status === 'BROUILLON' && !!row.emailReservation?.needsVerification,
+      emailNeedsVerification: emailSendBlocked && !!reservation?.needsVerification,
+      emailSendBlocked,
+      reservedReference: reservation?.reference ?? null,
     }),
     statusHistory: row.statusHistory?.map(toStatusHistoryEntry),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,

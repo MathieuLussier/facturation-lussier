@@ -8,6 +8,7 @@ import {
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
 import { invoiceSendError } from '../../lib/invoice-errors';
+import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
@@ -114,7 +115,9 @@ export function SendInvoiceModal({
   const missingDays =
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
+  const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
   const submit = async (): Promise<void> => {
+    if (sendWarning) return;
     if (!to.trim()) {
       setError('Saisissez une adresse courriel de destinataire.');
       return;
@@ -159,14 +162,12 @@ export function SendInvoiceModal({
             Ce client n'a pas d'adresse courriel. Saisissez-en une ci-dessous.
           </p>
         )}
-        {error && (
+        {(sendWarning || error) && (
           <p
             role="alert"
             className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"
           >
-            {invoice.emailNeedsVerification
-              ? 'Envoi à vérifier. Le numéro reste réservé. Vérifiez l’envoi manuellement.'
-              : error}
+            {sendWarning ?? error}
           </p>
         )}
 
@@ -350,14 +351,12 @@ export function SendInvoiceModal({
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
             {count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
-          <Button
-            variant="primary"
-            onClick={() => void submit()}
-            disabled={submitting || invoice.emailNeedsVerification}
-          >
-            <Send className="h-4 w-4" aria-hidden="true" />
-            {submitting ? 'Envoi…' : 'Envoyer'}
-          </Button>
+          {!sendWarning && (
+            <Button variant="primary" onClick={() => void submit()} disabled={submitting}>
+              <Send className="h-4 w-4" aria-hidden="true" />
+              {submitting ? 'Envoi…' : 'Envoyer'}
+            </Button>
+          )}
         </div>
       </div>
       {open && preview && (

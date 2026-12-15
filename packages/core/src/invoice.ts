@@ -120,6 +120,10 @@ export interface Invoice extends InvoiceTotals {
   emailTrace?: InvoiceEmailTrace | null;
   /** Premier envoi sans acceptation ni refus SMTP confirmé. Présent sur la fiche. */
   emailNeedsVerification?: boolean;
+  /** La réservation empêche tout nouvel envoi de ce brouillon. */
+  emailSendBlocked?: boolean;
+  /** Référence préparée pour le PDF, distincte de la référence officielle. */
+  reservedReference?: string | null;
   /** Présent dans le détail, dans l’ordre des transitions enregistrées. */
   statusHistory?: InvoiceStatusHistoryEntry[];
   createdAt: string;
