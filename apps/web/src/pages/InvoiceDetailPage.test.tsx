@@ -322,7 +322,9 @@ it('ouvre la dernière version et préserve le prix enregistré lors de la modif
   fireEvent.click(saveAgain);
   const requestCount = fakeFetch.mock.calls.length;
   await finishSave(Response.json({ message: 'Conflit fictif' }, { status: 409 }));
-  expect(screen.getByRole('alert').textContent).toContain('Copiez votre saisie avant d’annuler');
+  expect(screen.getByRole('alert').textContent).toContain(
+    'Copiez votre saisie avant d’annuler, puis rouvrez la facture',
+  );
   expect(screen.getByRole('heading', { name: /Facture en cours de modification/ })).toBeDefined();
   expect(secondNotes.value).toBe('Note à conserver');
   expect(screen.getByText(attachmentName)).toBeDefined();
@@ -332,6 +334,32 @@ it('ouvre la dernière version et préserve le prix enregistré lors de la modif
   expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
   expect(edits[1]).toEqual(expect.objectContaining({ expectedUpdatedAt: saved.updatedAt }));
   expect(fakeFetch).toHaveBeenCalledTimes(requestCount);
+});
+
+it('affiche l’invitation à actualiser sans quitter la fiche après un conflit de suppression', async () => {
+  const { fakeFetch } = mockInvoiceApi({
+    ...invoice,
+    reference: null,
+    sequenceYear: null,
+    sequenceNo: null,
+    status: 'BROUILLON',
+    deletable: true,
+  });
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Supprimer' }));
+  const dialog = await screen.findByRole('dialog');
+  const message = 'Cette facture a été émise. Actualisez la page.';
+  fakeFetch.mockResolvedValueOnce(Response.json({ message }, { status: 409 }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
+
+  expect(await screen.findByText(message)).toBeDefined();
+  expect(fakeFetch).toHaveBeenCalledWith(
+    apiInvoicePath,
+    expect.objectContaining({ method: 'DELETE' }),
+  );
+  expect(screen.getByLabelText('Adresse').textContent).toBe(invoicePath);
+  expect(screen.getByText(attachmentName)).toBeDefined();
 });
 
 it('revérifie la possibilité de modifier depuis le menu Action', async () => {
