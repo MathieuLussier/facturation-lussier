@@ -7,10 +7,10 @@ export function recipientEmail(value: string | null | undefined): string {
   return isEmail(email) ? email : '';
 }
 
-// null signale plusieurs adresses de chantier possibles, '' une absence d’adresse.
-export function suggestedInvoiceRecipient(invoice: Invoice): string | null {
+/** Seules les adresses du niveau prioritaire sont proposées. */
+export function invoiceRecipientOptions(invoice: Invoice): string[] {
   const { clientId, client, billingContactId, billingContact, projectId, project } = invoice;
-  if (!clientId) return '';
+  if (!clientId) return [];
 
   const contactEmail = (contact: Contact) =>
     contact?.id && contact.companyId === clientId && contact.archivedAt === null
@@ -20,7 +20,7 @@ export function suggestedInvoiceRecipient(invoice: Invoice): string | null {
   // Seul le lien sur la facture identifie un choix explicite (#60).
   if (billingContactId && billingContact?.id === billingContactId) {
     const email = contactEmail(billingContact);
-    if (email) return email;
+    if (email) return [email];
   }
 
   if (
@@ -29,15 +29,13 @@ export function suggestedInvoiceRecipient(invoice: Invoice): string | null {
     project.companyId === clientId &&
     Array.isArray(project.billingContacts)
   ) {
-    // Aucun contact principal dans le modèle. L’ordre de lecture ne fixe pas la priorité.
-    let projectEmail = '';
+    const emails = new Map<string, string>();
     for (const contact of project.billingContacts) {
       const email = contactEmail(contact);
-      if (!email) continue;
-      if (projectEmail && projectEmail !== email) return null;
-      projectEmail = email;
+      if (email && !emails.has(email.toLowerCase())) emails.set(email.toLowerCase(), email);
     }
-    if (projectEmail) return projectEmail;
+    if (emails.size) return [...emails.values()];
   }
-  return client?.id === clientId ? recipientEmail(client.email) : '';
+  const email = client?.id === clientId ? recipientEmail(client.email) : '';
+  return email ? [email] : [];
 }

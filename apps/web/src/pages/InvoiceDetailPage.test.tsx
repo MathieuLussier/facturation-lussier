@@ -212,7 +212,14 @@ async function openComposer() {
 it.each([
   {
     name: 'choix explicite avant le chantier',
-    data: { billingContactId: newContact.id, billingContact: newContact },
+    data: {
+      billingContactId: newContact.id,
+      billingContact: newContact,
+      project: {
+        ...project,
+        billingContacts: [contact, { ...contact, id: 'autre', email: 'autre@example.test' }],
+      },
+    },
     expected: newContact.email,
   },
   {
@@ -254,23 +261,72 @@ it.each([
   const dialog = await openComposer();
   expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(expected);
   expect(dialog.queryByText(/Aucune adresse courriel/)).toBeNull();
+  expect(dialog.queryByRole('radio')).toBeNull();
   expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
 });
 
 it.each([{ billingContacts: [contact, newContact] }, { billingContacts: [newContact, contact] }])(
-  'ne choisit pas entre plusieurs adresses distinctes du chantier',
+  'propose chaque adresse du chantier une seule fois sans présélection ni repli client',
   async ({ billingContacts }) => {
-    const { fakeFetch } = mockInvoiceApi({ ...draft, project: { ...project, billingContacts } });
+    const { fakeFetch } = mockInvoiceApi({
+      ...draft,
+      project: {
+        ...project,
+        billingContacts: [
+          ...billingContacts,
+          { ...contact, id: 'copie', email: ' Initial@EXAMPLE.INVALID ' },
+          { ...contact, id: 'externe', companyId: 'autre', email: 'externe@example.test' },
+          { ...contact, id: 'archive', archivedAt: timestamp, email: 'archive@example.test' },
+          { ...contact, id: 'invalide', email: 'invalide' },
+        ],
+      },
+    });
     renderInvoice();
     const dialog = await openComposer();
     const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
     expect(to.value).toBe('');
-    expect(dialog.getByText(/Plusieurs adresses/)).toBeDefined();
+    const group = within(dialog.getByRole('group', { name: 'Adresses du chantier' }));
+    expect(group.getAllByRole('radio')).toHaveLength(2);
+    expect(group.queryByRole('radio', { checked: true })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+    expect(dialog.getByRole('alert').textContent).toContain('adresse courriel valide');
+    fireEvent.click(group.getByRole('radio', { name: 'initial@example.invalid' }));
+    expect(dialog.queryByRole('alert')).toBeNull();
+    expect(to.value).toBe(contact.email);
+    fireEvent.click(group.getByRole('radio', { name: 'actualise@example.invalid' }));
+    expect(to.value).toBe(newContact.email);
+    expect(group.getAllByRole('radio', { checked: true })).toHaveLength(1);
     fireEvent.change(to, { target: { value: 'choix@example.test' } });
     expect(to.value).toBe('choix@example.test');
+    expect(group.queryByRole('radio', { checked: true })).toBeNull();
     expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
   },
 );
+
+it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
+  const { fakeFetch } = mockInvoiceApi({
+    ...draft,
+    project: { ...project, billingContacts: [contact, newContact] },
+  });
+  renderInvoice();
+  const dialog = await openComposer();
+  fireEvent.click(dialog.getByRole('radio', { name: 'actualise@example.invalid' }));
+  expect(fakeFetch).toHaveBeenCalledTimes(1);
+  fakeFetch.mockResolvedValueOnce(Response.json({ sent: true, newStatus: 'ENVOYEE' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const writes = fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes).toHaveLength(1);
+  const [url, options] = writes[0]!;
+  expect(url).toBe(`${apiInvoicePath}/send`);
+  expect(JSON.parse(String(options.body))).toEqual({
+    to: newContact.email,
+    subject: expect.any(String),
+    body: expect.any(String),
+    attachmentIds: ['bon-fictif'],
+    resend: false,
+  });
+});
 
 it('conserve le courriel du client pour un rappel sans contact explicite', async () => {
   const { fakeFetch } = mockInvoiceApi({
@@ -288,6 +344,7 @@ it('conserve le courriel du client pour un rappel sans contact explicite', async
   fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
   const reminder = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
   expect(reminder.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(client.email);
+  expect(reminder.queryByRole('radio')).toBeNull();
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
