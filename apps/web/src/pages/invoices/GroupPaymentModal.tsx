@@ -50,6 +50,7 @@ export function GroupPaymentModal({ invoices, onClose, onSubmitted }: Props) {
   }
 
   const count = invoices.length;
+  const complete = invoices.every(({ id }) => typeof results?.get(id)?.recorded === 'boolean');
   const recorded = invoices.filter(({ id }) => results?.get(id)?.recorded === true).length;
   const title = results
     ? 'Résultat du paiement'
@@ -68,7 +69,9 @@ export function GroupPaymentModal({ invoices, onClose, onSubmitted }: Props) {
       <div className="space-y-4 text-sm text-fg">
         {results ? (
           <p role={recorded === count ? 'status' : 'alert'} className="font-medium">
-            Paiements confirmés : {recorded} sur {count}
+            {complete
+              ? `Paiements confirmés : ${recorded} sur ${count}`
+              : 'Résultat incertain. Un ou plusieurs paiements peuvent avoir été enregistrés. Actualisez la liste avant de réessayer.'}
           </p>
         ) : (
           <p className="font-medium">
