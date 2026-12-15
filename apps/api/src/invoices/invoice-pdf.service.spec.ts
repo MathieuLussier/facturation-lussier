@@ -138,6 +138,34 @@ describe('InvoicePdfService', () => {
     expect(buf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
   });
 
+  it.each([
+    ['2026-12-10', undefined, 690, 152663, '11 h 30', '1 526,63 $'],
+    ['2026-10-31', 751, 751, 166159, '12 h 31', '1 661,59 $'],
+  ] as const)(
+    'imprime le quart du %s en heures et minutes sur une seule ligne',
+    async (workDate, validatedMinutes, minutes, amountCents, duration, amount) => {
+      const line = {
+        id: 'nuit',
+        description: 'Camion fictif A',
+        quantity: minutes / 60,
+        unitPriceCents: 13275,
+        amountCents,
+        workTicket: { truck: 'A', workDate, number: 'N41' },
+        workPeriod: {
+          startTime: '19:00',
+          endTime: '07:00',
+          endsNextDay: true,
+          lunchMinutes: 30,
+          validatedMinutes,
+        },
+      };
+      const pdf = await new InvoicePdfService().generate({ ...invoice, lines: [line] }, issuer);
+      expect(firstPageTextRows(pdf).filter((row) => row[0] === line.description)).toEqual([
+        [line.description, duration, '132,75 $', amount],
+      ]);
+    },
+  );
+
   it('dessine la durée horaire et la quantité manuelle sur leurs lignes respectives', async () => {
     const mixedInvoice: Invoice = {
       ...invoice,

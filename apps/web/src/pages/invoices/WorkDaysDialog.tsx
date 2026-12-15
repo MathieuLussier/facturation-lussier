@@ -4,9 +4,15 @@ import {
   computeHourlyLineAmountCents,
   formatBillableMinutes,
   formatCents,
-  validateInvoiceWorkPeriod,
   type InvoiceWorkPeriod,
 } from '@facturation/core';
+import {
+  changePeriod,
+  EMPTY_WORK_PERIOD,
+  OvernightFields,
+  readWorkPeriod,
+  type WorkPeriodDraft,
+} from './OvernightFields';
 
 export interface WorkDay {
   truck: string;
@@ -23,8 +29,7 @@ interface Props {
   onAdd: (days: WorkDay[]) => void;
 }
 
-const empty = { startTime: '', endTime: '', lunchMinutes: '0' };
-type Draft = typeof empty & { workDate: string };
+type Draft = WorkPeriodDraft & { workDate: string };
 const dateLabel = new Intl.DateTimeFormat('fr-CA', {
   timeZone: 'UTC',
   weekday: 'long',
@@ -62,20 +67,11 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
       .filter((date) => selected.has(key(plate, date)))
       .map((workDate) => {
         const id = key(plate, workDate);
-        const draft = drafts.get(id) ?? empty;
-        const period = {
-          startTime: draft.startTime,
-          endTime: draft.endTime,
-          lunchMinutes: /^\d+$/.test(draft.lunchMinutes) ? Number(draft.lunchMinutes) : NaN,
-        };
-        return {
-          truck: plate,
-          workDate,
-          period,
-          draft,
-          id,
-          result: validateInvoiceWorkPeriod(period),
-        };
+        const draft = drafts.get(id) ?? EMPTY_WORK_PERIOD;
+        const { workPeriod: period, result } = readWorkPeriod(draft, workDate);
+        const change = (changes: Partial<WorkPeriodDraft>) =>
+          setDrafts(new Map(drafts).set(id, { ...changePeriod(draft, changes), workDate }));
+        return { truck: plate, workDate, period, draft, id, result, change };
       }),
   );
   const hasOtherWeekHours =
@@ -161,8 +157,8 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
                     .filter((row) => row.truck === plate)
                     .map(({ workDate, period, result }) => (
                       <li key={workDate}>
-                        {label(workDate)} — {period.startTime} à {period.endTime}, pause{' '}
-                        {period.lunchMinutes} min
+                        {label(workDate)} — {period.startTime} à {period.endTime}
+                        {period.endsNextDay && ' (lendemain)'}, pause {period.lunchMinutes} min
                         {'billableMinutes' in result && (
                           <>
                             {' '}
@@ -205,7 +201,7 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
         ) : (
           <>
             <h3>Heures du camion {truck}</h3>
-            {currentRows.map(({ id, workDate, draft }) => (
+            {currentRows.map(({ id, workDate, draft, result, change }) => (
               <fieldset key={id} className="grid gap-2 sm:grid-cols-3">
                 <legend>{label(workDate)}</legend>
                 {(['startTime', 'endTime', 'lunchMinutes'] as const).map((field) => (
@@ -217,13 +213,15 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, rate, onCancel, 
                     }
                     type={field === 'lunchMinutes' ? 'number' : 'time'}
                     value={draft[field]}
-                    onChange={(e) =>
-                      setDrafts(
-                        new Map(drafts).set(id, { ...draft, workDate, [field]: e.target.value }),
-                      )
-                    }
+                    onChange={(e) => change({ [field]: e.target.value })}
                   />
                 ))}
+                <OvernightFields
+                  id={'validated-minutes-' + workDate}
+                  draft={draft}
+                  requiresManualTotal={result.requiresManualTotal}
+                  onChange={change}
+                />
               </fieldset>
             ))}
           </>

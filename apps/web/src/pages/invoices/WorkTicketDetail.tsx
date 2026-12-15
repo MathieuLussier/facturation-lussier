@@ -1,4 +1,9 @@
-import type { InvoiceAttachment, InvoiceLine, InvoiceWorkTicket } from '@facturation/core';
+import {
+  formatCents,
+  type InvoiceAttachment,
+  type InvoiceLine,
+  type InvoiceWorkTicket,
+} from '@facturation/core';
 
 export function WorkTicketDetail({
   ticket,
@@ -53,11 +58,20 @@ export function WorkTicketLineSummary({
         <dt>Début</dt>
         <dd>{line.workPeriod?.startTime ?? '—'}</dd>
         <dt>Fin</dt>
-        <dd>{line.workPeriod?.endTime ?? '—'}</dd>
+        <dd>
+          {line.workPeriod?.endTime ?? '—'}
+          {line.workPeriod?.endsNextDay && ' (lendemain)'}
+        </dd>
         <dt>Pause</dt>
         <dd>{line.workPeriod ? `${line.workPeriod.lunchMinutes} min` : '—'}</dd>
         <dt>Heures facturables</dt>
         <dd>{line.workPeriod ? quantity : '—'}</dd>
+        {line.workPeriod?.endsNextDay && (
+          <>
+            <dt>Montant HT</dt>
+            <dd>{formatCents(line.amountCents)}</dd>
+          </>
+        )}
       </dl>
     </section>
   );

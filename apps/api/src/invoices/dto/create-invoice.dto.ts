@@ -26,6 +26,12 @@ class InvoiceWorkPeriodInput {
 
   @Allow()
   lunchMinutes!: number;
+
+  @Allow()
+  endsNextDay?: boolean;
+
+  @Allow()
+  validatedMinutes?: number;
 }
 
 export class InvoiceLineInput {

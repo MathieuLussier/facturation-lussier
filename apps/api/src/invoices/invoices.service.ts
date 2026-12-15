@@ -43,7 +43,7 @@ interface ListParams {
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
 
-function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
+function priceInvoiceLine(line: CreateInvoiceLineInput, position: number, workDate?: Date | null) {
   const { description, quantity, unitPriceCents, workPeriod } = line;
   if (workPeriod === undefined) {
     return {
@@ -54,7 +54,7 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
       position,
     };
   }
-  const period = validateInvoiceWorkPeriod(workPeriod);
+  const period = validateInvoiceWorkPeriod(workPeriod, workDate?.toISOString().slice(0, 10));
   if ('error' in period) {
     throw new BadRequestException(`Ligne ${position + 1} — ${period.error}`);
   }
@@ -67,6 +67,10 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
     startTime: workPeriod.startTime,
     endTime: workPeriod.endTime,
     lunchMinutes: workPeriod.lunchMinutes,
+    ...(workPeriod.endsNextDay && {
+      endsNextDay: true,
+      validatedMinutes: workPeriod.validatedMinutes,
+    }),
   };
 }
 
@@ -324,7 +328,7 @@ export class InvoicesService {
       }
     }
 
-    const lines = data.lines.map(priceInvoiceLine);
+    const lines = data.lines.map((line, i) => priceInvoiceLine(line, i));
     const totals = computeInvoiceTotalsFromAmounts(lines.map((line) => line.amountCents));
 
     const row = await db.invoice.create({
@@ -484,7 +488,10 @@ export class InvoicesService {
 
       const projectId = data.projectId ?? null;
       const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
-      const pricedLines = lines.map((line, i) => ({ ...priceInvoiceLine(line, i), ...tickets[i] }));
+      const pricedLines = lines.map((line, i) => ({
+        ...priceInvoiceLine(line, i, tickets[i]?.workDate),
+        ...tickets[i],
+      }));
       const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({

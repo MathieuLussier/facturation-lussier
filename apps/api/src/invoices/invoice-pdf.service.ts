@@ -3,11 +3,10 @@ import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
-  formatBillableMinutes,
+  formatInvoiceLineQuantity,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
-  validateInvoiceWorkPeriod,
   type Invoice,
   type InvoiceStatus,
   type IssuerProfile,
@@ -178,11 +177,7 @@ export class InvoicePdfService {
 
     doc.fontSize(9);
     const rows = invoice.lines.map((l) => {
-      const period = l.workPeriod && validateInvoiceWorkPeriod(l.workPeriod);
-      const quantity =
-        period && 'billableMinutes' in period
-          ? formatBillableMinutes(period.billableMinutes)
-          : String(l.quantity);
+      const quantity = formatInvoiceLineQuantity(l);
       const numbers = [quantity, formatCents(l.unitPriceCents), formatCents(l.amountCents)];
       const cells = numberColumns.map((column, index) => ({ ...column, text: numbers[index]! }));
       const numberHeight = Math.max(

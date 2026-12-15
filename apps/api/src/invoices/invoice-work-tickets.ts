@@ -25,7 +25,7 @@ export async function resolveWorkTickets(
   const seenLines = new Set<string>();
   const attachmentIds = new Set<string>();
 
-  const values = lines.map(({ id, workTicket }) => {
+  const values = lines.map<Partial<(typeof stored)[number]>>(({ id, workTicket }) => {
     const saved = id ? existing.get(id) : undefined;
     if (id && (!saved || seenLines.has(id))) {
       throw new BadRequestException('Ligne de facture inconnue ou répétée.');

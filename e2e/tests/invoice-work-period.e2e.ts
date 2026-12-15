@@ -342,3 +342,143 @@ test('ajoute la semaine des deux camions au brouillon après relecture', async (
     await emulation.detach();
   }
 });
+
+test('garde un quart de nuit et son bon après réouverture et correction des notes', async ({
+  authenticatedSession,
+  browser,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const client = await newDraft(page, headers);
+  const line = await addHourlyLine(page, 0, '15:00', '30');
+  const draft = await save(page);
+  const ticket = await browser.newPage();
+  await ticket.setContent('<p>Bon N41 — Camion A — 31 octobre 2026 — Total validé 12 h 31</p>');
+  const file = { name: 'bon-N41.pdf', mimeType: 'application/pdf', buffer: await ticket.pdf() };
+  await ticket.close();
+  const [attachment] = await read<{ id: string }[]>(
+    page.request.post(`/api/invoices/${draft.id}/attachments`, { headers, multipart: { file } }),
+  );
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await reopenDraft(page, draft.id, client);
+  await edit();
+  await line.getByRole('button', { name: 'Ajouter un bon de travail' }).click();
+  await line.getByLabel('Camion ou plaque').fill('A');
+  const date = line.getByLabel('Date des travaux');
+  await date.fill('2026-12-10');
+  await line.getByLabel('Numéro du bon').fill('N41');
+  await line.getByLabel('Début').fill('19:00');
+  await line.getByLabel('Fin', { exact: true }).fill('07:00');
+  const duration = line.getByLabel('Durée facturable');
+  const nextDay = line.getByLabel('Fin le lendemain');
+  await expect(nextDay).not.toBeChecked();
+  await expect(duration).toHaveValue('');
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(line.getByText(/avant l’heure de début/)).toBeVisible();
+  await nextDay.check();
+  await expect(duration).toHaveValue('11 h 30');
+  await expect(subtotal(page)).toHaveText('1 526,63 $');
+  const ordinary = await save(page, draft.id);
+  expect(ordinary.lines).toMatchObject([
+    {
+      amountCents: 152663,
+      workTicket: { truck: 'A', workDate: '2026-12-10', number: 'N41' },
+    },
+  ]);
+  expect(await reopenDraft(page, draft.id, client)).toEqual(ordinary);
+  await edit();
+  await expect(nextDay).toBeChecked();
+  await expect(duration).toHaveValue('11 h 30');
+
+  const manual = line.getByLabel('Total validé sur le bon (minutes)');
+  for (const workDate of ['2026-03-07', '2026-10-31']) {
+    await date.fill(workDate);
+    await expect(line.getByRole('status')).toContainText('Changement d’heure à Montréal');
+    await expect(manual).toHaveValue('');
+    await expect(duration).toHaveValue('');
+    await expect(subtotal(page)).toHaveText('—');
+    await manual.fill('751');
+    await expect(duration).toHaveValue('12 h 31');
+    await expect(subtotal(page)).toHaveText('1 661,59 $');
+  }
+  await line.getByLabel('Pièce jointe du bon').selectOption(attachment.id);
+  const saved = await save(page, draft.id);
+  expect(saved.lines).toMatchObject([
+    {
+      id: ordinary.lines[0].id,
+      amountCents: 166159,
+      unitPriceCents: 13275,
+      workPeriod: { endsNextDay: true, validatedMinutes: 751 },
+      workTicket: {
+        truck: 'A',
+        workDate: '2026-10-31',
+        number: 'N41',
+        attachmentId: attachment.id,
+      },
+    },
+  ]);
+  expect(await reopenDraft(page, draft.id, client)).toEqual(saved);
+  await edit();
+  await expect(manual).toHaveValue('751');
+  await expect(duration).toHaveValue('12 h 31');
+  await page.locator('#inv-notes').fill('Correction fictive sans incidence');
+  const corrected = await save(page, draft.id);
+  expect(corrected.lines).toEqual(saved.lines);
+  expect(await reopenDraft(page, draft.id, client)).toEqual(corrected);
+  const row = page.getByRole('row').filter({ hasText: hourlyDescription });
+  await expect(row).toContainText('12 h 31');
+  await expect(row).toContainText('1 661,59 $');
+  await row.getByRole('button', { name: 'Voir le bon' }).click();
+  const preview = page.getByRole('dialog', { name: file.name });
+  await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  await expect(preview.getByRole('region', { name: 'Ligne de facture' }).locator('dd')).toHaveText([
+    'A',
+    '2026-10-31',
+    '19:00',
+    '07:00 (lendemain)',
+    '30 min',
+    '12 h 31',
+    '1 661,59 $',
+  ]);
+  await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+});
+
+test('ajoute la nuit du samedi dans les journées du camion sans dédoubler la ligne', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  await newDraft(page, headers);
+  await addHourlyLine(page, 0, '15:00', '30');
+  const draft = await save(page);
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await page.getByRole('button', { name: 'Ajouter des journées' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-03-07');
+  await dialog.getByLabel(/Quels camions/).fill('N41');
+  await next();
+  await dialog.getByLabel(/samedi/).check();
+  await next();
+  await dialog.getByLabel('Début').fill('19:00');
+  await dialog.getByLabel('Fin', { exact: true }).fill('07:00');
+  await dialog.getByLabel('Lunch (minutes)').fill('30');
+  await dialog.getByLabel('Fin le lendemain').check();
+  const total = dialog.getByLabel('Total validé sur le bon (minutes)');
+  await expect(total).toHaveValue('');
+  await next();
+  await expect(dialog.getByRole('alert')).toContainText('Montréal');
+  await total.fill('751');
+  await next();
+  await expect(dialog.getByRole('listitem')).toHaveText(
+    'samedi 7 mars 2026 — 19:00 à 07:00 (lendemain), pause 30 min — 12 h 31 — 1 661,59 $',
+  );
+  await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
+  const saved = await save(page, draft.id);
+  expect(saved.lines).toMatchObject([
+    { description: hourlyDescription, amountCents: draft.lines[0].amountCents },
+    {
+      workPeriod: { endsNextDay: true, validatedMinutes: 751 },
+      workTicket: { truck: 'N41', workDate: '2026-03-07' },
+      amountCents: 166159,
+    },
+  ]);
+});

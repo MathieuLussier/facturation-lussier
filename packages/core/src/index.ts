@@ -49,6 +49,7 @@ export {
   computeInvoiceTotalsFromAmounts,
   validateInvoiceWorkPeriod,
   formatBillableMinutes,
+  formatInvoiceLineQuantity,
   formatCents,
   formatInvoiceRef,
 } from './invoice';

@@ -269,6 +269,8 @@ model InvoiceLine {
   startTime      String?
   endTime        String?
   lunchMinutes   Int?
+  endsNextDay    Boolean @default(false)
+  validatedMinutes Int?
   workTruck      String?
   workDate       DateTime? @db.Date
   workTicketNumber String?
