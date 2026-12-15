@@ -30,6 +30,7 @@
       "dependsOn": ["^build"]
     },
     "test": {
+      "env": ["LOCAL_TEST_DATABASE_URL"],
       "dependsOn": ["^build"]
     }
   }

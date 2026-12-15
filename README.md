@@ -54,33 +54,78 @@ npm run lint          # eslint
 npm run type-check    # tsc --noEmit
 npm test              # tests unitaires + intégration (turbo)
 npm run test:local:reset # reset DB de test jetable + seed + tests
-npm run test:e2e      # tests E2E Playwright (app + DB requises — voir e2e/)
+npm run test:e2e      # tests Chromium (API compilée + base jetable préparée)
 npm run format        # prettier --write
 ```
 
 ## Tests
 
-- **Unitaires / intégration** : `npm test` (Jest côté API, Vitest côté web/core/ui).
-  Les tests e2e de l'API (`auth.e2e.spec.ts`) tournent contre un vrai PostgreSQL —
-  lancer avec l'environnement chargé, ex. `npx dotenv-cli -e .env -- npm test`.
-- **Local reproductible** : `npm run test:local:reset` réinitialise une base jetable,
-  applique les migrations, crée l’utilisateur admin de test, puis lance `npm test`.
-  Créer d’abord une base et un rôle dédiés, tous deux nommés
-  `facturation_test_reset`. Le rôle doit être non administrateur, propriétaire
-  de cette base de test seulement. Ne jamais utiliser un serveur ou un rôle qui
-  héberge des données à conserver. Il n’y a pas de cible implicite : fournir
-  `LOCAL_TEST_DATABASE_URL` avec une adresse de boucle locale littérale et un
-  port explicite. Par exemple, avec des identifiants fictifs :
-  `postgresql://facturation_test_reset:mot-de-passe-de-test@127.0.0.1:55432/facturation_test_reset?schema=public`.
-  Autres réglages de test : `LOCAL_TEST_ADMIN_EMAIL`, `LOCAL_TEST_ADMIN_PASSWORD`,
-  `LOCAL_TEST_JWT_ACCESS_SECRET`, `LOCAL_TEST_JWT_REFRESH_SECRET`.
-  Vérifier le garde-fou sans connexion à PostgreSQL :
-  `node --test scripts/test-local-reset.test.mjs`.
-- **E2E navigateur** : `npm run test:e2e` (Playwright, Chromium embarqué). Requiert
-  l'app démarrée + DB seedée ; identifiants via `E2E_EMAIL` / `E2E_PASSWORD`.
+### Vérifier les refus sans base
 
-La **CI** (`.github/workflows/ci.yml`) exécute build + lint + type-check + tests +
-e2e contre un PostgreSQL de service.
+Depuis la racine, après `npm ci`, lancer
+`node --test scripts/test-local-reset.test.mjs scripts/test-entrypoints.test.mjs`.
+Les tests emploient des paramètres fictifs et interceptent les connexions et les
+sous-processus. Ils couvrent le reset, le contrôle CI, Jest et Playwright.
+
+### Tester l’application avec PostgreSQL
+
+Utiliser une instance PostgreSQL **jetable et isolée**. La base et le rôle doivent
+tous deux s’appeler `facturation_test_reset`. En local, réserver au test un rôle
+non administrateur propriétaire de cette seule base. Ne jamais utiliser un tunnel,
+un serveur partagé ou une base contenant des données à conserver.
+
+Dans un terminal dédié, fournir explicitement `LOCAL_TEST_DATABASE_URL` avec
+`127.0.0.1` ou `[::1]`, un port et, au besoin, le seul paramètre `?schema=public`.
+Jest et Playwright exigent la même valeur dans `DATABASE_URL`. Ni `.env`, ni
+`NODE_ENV=test`, ni la boucle locale seule n’autorisent une cible.
+
+```bash
+# Adapter le port et le mot de passe fictifs à l’instance jetable.
+export LOCAL_TEST_DATABASE_URL='postgresql://facturation_test_reset:mot-de-passe-de-test@127.0.0.1:55432/facturation_test_reset'
+export DATABASE_URL="$LOCAL_TEST_DATABASE_URL" NODE_ENV=test
+export ADMIN_EMAIL=admin@facturation.local ADMIN_PASSWORD=local-admin-password-not-for-prod
+export JWT_ACCESS_SECRET=local-test-access-secret-not-for-prod
+export JWT_REFRESH_SECRET=local-test-refresh-secret-not-for-prod
+export E2E_EMAIL="$ADMIN_EMAIL" E2E_PASSWORD="$ADMIN_PASSWORD"
+
+npm run build
+npm run test:local:reset  # efface la base dédiée, applique les migrations, seed puis npm test
+# Sur cette base préparée, pour relancer uniquement la suite API
+npm run -w @facturation/api test -- --runInBand
+
+npx playwright install chromium
+npm run test:e2e -- smoke.e2e.ts
+```
+
+Le reset ignore la cible ambiante `DATABASE_URL` et utilise exclusivement
+`LOCAL_TEST_DATABASE_URL`. Ses valeurs par défaut ci-dessus sont personnalisables
+avec `LOCAL_TEST_ADMIN_EMAIL`, `LOCAL_TEST_ADMIN_PASSWORD`,
+`LOCAL_TEST_JWT_ACCESS_SECRET` et `LOCAL_TEST_JWT_REFRESH_SECRET`. Dans ce cas,
+aligner aussi les variables de relance et les identifiants Chromium.
+
+Laisser les ports 4000 et 4001 libres. Playwright démarre puis arrête son propre
+serveur web et son API sur la base contrôlée. Il refuse une autre `E2E_BASE_URL`.
+Pour exécuter tous les scénarios avec les mêmes limites de connexion que la CI,
+lancer les quatre lots sur une base préparée dans le même terminal.
+
+```bash
+(
+  set -e
+  achats='(purchase-receipts|purchases)\.e2e\.ts'
+  for lot in 1/3 2/3 3/3; do
+    npm run test:e2e -- --shard="$lot" --grep-invert "$achats"
+  done
+  npm run test:e2e -- --grep "$achats"
+)
+```
+
+Après les essais, supprimer l’instance jetable et son stockage pour éliminer
+aussi les comptes et données fictifs restants. Fermer le terminal de test.
+La CI fournit un service PostgreSQL éphémère par job et contrôle sa cible
+avant les migrations et le seed.
+
+En production, limiter la vérification de disponibilité à une lecture de
+`GET /health` de l’API. Ne jamais y lancer les suites, le reset ou le seed de test.
 
 ## Déploiement (aperçu)
 

@@ -19,20 +19,21 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: facturation
+          POSTGRES_USER: facturation_test_reset
           POSTGRES_PASSWORD: facturation
-          POSTGRES_DB: facturation
+          POSTGRES_DB: facturation_test_reset
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U facturation -d facturation"
+          --health-cmd "pg_isready -U facturation_test_reset -d facturation_test_reset"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
     # Valeurs de TEST (pas des secrets de production) — sûres à versionner.
     env:
-      DATABASE_URL: postgresql://facturation:facturation@localhost:5432/facturation
+      LOCAL_TEST_DATABASE_URL: postgresql://facturation_test_reset:facturation@127.0.0.1:5432/facturation_test_reset
+      DATABASE_URL: postgresql://facturation_test_reset:facturation@127.0.0.1:5432/facturation_test_reset
       JWT_ACCESS_SECRET: ci-access-secret-not-for-prod
       JWT_REFRESH_SECRET: ci-refresh-secret-not-for-prod
       ADMIN_EMAIL: admin@facturation.local
@@ -65,11 +66,11 @@ jobs:
       - name: Build (turbo — génère le client Prisma + compile les packages)
         run: npm run build
 
-      - name: Apply migrations
-        run: npm run -w @facturation/db db:deploy
-
-      - name: Seed (utilisateur admin)
-        run: npm run -w @facturation/db db:seed
+      - name: Check disposable database + apply migrations + seed
+        run: |
+          node scripts/check-test-database.cjs
+          npm run -w @facturation/db db:deploy
+          npm run -w @facturation/db db:seed
 
       - name: Lint
         run: npm run lint
@@ -87,19 +88,20 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: facturation
+          POSTGRES_USER: facturation_test_reset
           POSTGRES_PASSWORD: facturation
-          POSTGRES_DB: facturation
+          POSTGRES_DB: facturation_test_reset
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U facturation -d facturation"
+          --health-cmd "pg_isready -U facturation_test_reset -d facturation_test_reset"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
     env:
-      DATABASE_URL: postgresql://facturation:facturation@localhost:5432/facturation
+      LOCAL_TEST_DATABASE_URL: postgresql://facturation_test_reset:facturation@127.0.0.1:5432/facturation_test_reset
+      DATABASE_URL: postgresql://facturation_test_reset:facturation@127.0.0.1:5432/facturation_test_reset
       JWT_ACCESS_SECRET: ci-access-secret-not-for-prod
       JWT_REFRESH_SECRET: ci-refresh-secret-not-for-prod
       ADMIN_EMAIL: admin@facturation.local
@@ -131,8 +133,9 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Apply migrations + seed
+      - name: Check disposable database + apply migrations + seed
         run: |
+          node scripts/check-test-database.cjs
           npm run -w @facturation/db db:deploy
           npm run -w @facturation/db db:seed
 
@@ -144,40 +147,16 @@ jobs:
           E2E_EMAIL: ${{ env.ADMIN_EMAIL }}
           E2E_PASSWORD: ${{ env.ADMIN_PASSWORD }}
         run: |
-          npm run -w @facturation/web dev &
-          api_pid=
           purchase_specs='(purchase-receipts|purchases)\.e2e\.ts'
           run_e2e() {
-            for i in $(seq 1 30); do
-              if curl -fsS http://localhost:4001/health >/dev/null 2>&1 &&
-                 curl -fsS http://localhost:4000 >/dev/null 2>&1; then
-                break
-              fi
-              sleep 2
-            done
-            curl -fsS http://localhost:4001/health >/dev/null
-            curl -fsS http://localhost:4000 >/dev/null
             npm run test:e2e -- --retries=0 --trace=retain-on-failure "$@"
-            stop_api
           }
-          stop_api() {
-            if [ -n "$api_pid" ]; then
-              kill "$api_pid" 2>/dev/null || true
-              wait "$api_pid" 2>/dev/null || true
-              api_pid=
-            fi
-          }
-          trap stop_api EXIT
           # Une instance par lot évite de cumuler les connexions des suites
           # dans la même fenêtre de limitation. Les migrations et le seed sont partagés.
           for shard in 1/3 2/3 3/3; do
-            (cd apps/api && API_PORT=4001 exec node dist/main.js) &
-            api_pid=$!
             run_e2e --shard="$shard" --grep-invert "$purchase_specs"
           done
           # Les rechargements d'Achats utilisent leur propre instance de l'API.
-          (cd apps/api && API_PORT=4001 exec node dist/main.js) &
-          api_pid=$!
           run_e2e --grep "$purchase_specs"
 
       - name: Upload Playwright report on failure

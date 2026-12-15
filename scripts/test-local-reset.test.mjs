@@ -39,10 +39,7 @@ const probe = `data:text/javascript,${encodeURIComponent(`
 `)}`;
 
 function run(localUrl, { mockSuccess = false } = {}) {
-  const env = { ...process.env, DATABASE_URL: target };
-  delete env.NODE_OPTIONS;
-  delete env.LOCAL_TEST_DATABASE_URL;
-  delete env.TURBO_FORCE;
+  const env = { PATH: process.env.PATH, DATABASE_URL: target, NODE_ENV: 'test' };
   if (localUrl !== undefined) env.LOCAL_TEST_DATABASE_URL = localUrl;
   const args = ['--import', probe, script];
   if (mockSuccess) args.push('--mock-success');
@@ -72,6 +69,12 @@ for (const [name, url, message] of [
     'another local role',
     target.replace('facturation_test_reset:', 'admin:'),
     /dedicated database and role/,
+  ],
+  ['localhost name', target.replace('127.0.0.1', 'localhost'), /literal loopback/],
+  [
+    'noncanonical path',
+    target.replace(/\/facturation_test_reset$/, '/other/../facturation_test_reset'),
+    /canonical PostgreSQL URL/,
   ],
   ['remote PostgreSQL', target.replace('127.0.0.1', 'db.example.test'), /literal loopback/],
   ['missing port', target.replace(':55432', ''), /explicit PostgreSQL port/],
