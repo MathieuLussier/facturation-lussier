@@ -2,6 +2,7 @@ export { createHealth } from './health';
 export type { Health } from './health';
 export { isInvoiceOverdue, quebecCivilDay } from './invoice-dates';
 
+export { passwordResetLengthError } from './auth';
 export type {
   Role,
   AuthUser,
