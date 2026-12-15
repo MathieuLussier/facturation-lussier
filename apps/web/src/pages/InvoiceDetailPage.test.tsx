@@ -46,6 +46,25 @@ const newContact: Contact = {
   name: 'Contact actualisé',
   email: 'actualise@example.invalid',
 };
+const project: Project = {
+  id: 'chantier-fictif',
+  companyId: client.id,
+  name: 'Chantier fictif',
+  status: 'ACTIF',
+  notes: null,
+  hourlyRateCents: 9500,
+  archivedAt: null,
+  billingContacts: [contact],
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+const initialLine = {
+  id: 'ligne-fictive',
+  description: 'Prestation fictive',
+  quantity: 1,
+  unitPriceCents: 1000,
+  amountCents: 1000,
+};
 const attachmentName = 'bon-fictif.pdf';
 const invoice: Invoice = {
   id: 'facture-fictive',
@@ -174,6 +193,124 @@ function renderInvoice() {
   );
 }
 
+const draft: Invoice = {
+  ...invoice,
+  status: 'BROUILLON',
+  reference: null,
+  projectId: project.id,
+  project,
+  billingContactId: null,
+  billingContact: undefined,
+  lines: [initialLine],
+};
+
+async function openComposer() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Envoyer par courriel' }));
+  return within(screen.getByRole('dialog', { name: 'Composer le courriel' }));
+}
+
+it.each([
+  {
+    name: 'choix explicite avant le chantier',
+    data: { billingContactId: newContact.id, billingContact: newContact },
+    expected: newContact.email,
+  },
+  {
+    name: 'contact sans lien explicite sur la facture',
+    data: { billingContact: newContact },
+    expected: contact.email,
+  },
+  {
+    name: 'premier courriel valide du chantier après un choix invalide',
+    data: {
+      billingContactId: newContact.id,
+      billingContact: { ...newContact, email: 'a..b@example.test' },
+      project: {
+        ...project,
+        billingContacts: [
+          { ...contact, id: 'archive', archivedAt: timestamp },
+          { ...contact, id: 'externe', companyId: 'autre-client' },
+          { ...contact, id: 'vide', email: '   ' },
+          { ...contact, id: 'valide', email: ' chantier@example.test ' },
+          contact,
+        ],
+      },
+    },
+    expected: 'chantier@example.test',
+  },
+  {
+    name: 'client si le chantier ne fournit aucune adresse valide',
+    data: { project: { ...project, billingContacts: [{ ...contact, email: 'invalide' }] } },
+    expected: client.email,
+  },
+  {
+    name: 'client si les identifiants des contacts ou du chantier ne concordent pas',
+    data: { billingContactId: contact.id, billingContact: newContact, projectId: 'autre' },
+    expected: client.email,
+  },
+])('préremplit le composeur sans envoi ($name)', async ({ data, expected }) => {
+  const { fakeFetch } = mockInvoiceApi({ ...draft, ...data });
+  renderInvoice();
+  const dialog = await openComposer();
+  expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(expected);
+  expect(dialog.queryByText(/Aucune adresse courriel/)).toBeNull();
+  expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+});
+
+it('laisse le champ vide et garde la saisie ponctuelle dans le composeur ouvert', async () => {
+  const { fakeFetch } = mockInvoiceApi({
+    ...draft,
+    project: { ...project, billingContacts: [] },
+    client: { ...client, email: 'invalide' },
+  });
+  renderInvoice();
+  const dialog = await openComposer();
+  const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
+  expect(to.value).toBe('');
+  expect(dialog.getByText(/Aucune adresse courriel/)).toBeDefined();
+  for (const value of ['', 'a@example.test, b@example.test']) {
+    fireEvent.change(to, { target: { value } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+    expect(dialog.getByRole('alert').textContent).toContain('adresse courriel valide');
+  }
+  fireEvent.change(to, { target: { value: 'essai@example.test' } });
+  expect(dialog.getByRole('region', { name: 'Récapitulatif avant envoi' }).textContent).toContain(
+    'essai@example.test',
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Annuler' }));
+  const next = await openComposer();
+  expect(next.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe('');
+  expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+});
+
+it('rouvre le composeur avec le contact du chantier effectivement enregistré', async () => {
+  const other = { ...project, id: 'chantier-b', name: 'Chantier B', billingContacts: [newContact] };
+  const { edits, fakeFetch, finishSave } = mockInvoiceApi(draft, [project, other]);
+  renderInvoice();
+  const first = await openComposer();
+  expect(first.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(contact.email);
+  fireEvent.click(first.getByRole('button', { name: 'Annuler' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Modifier' }));
+  await screen.findByRole('option', { name: other.name });
+  fireEvent.change(screen.getByLabelText('Projet'), { target: { value: other.id } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+  expect(edits).toEqual([expect.objectContaining({ projectId: other.id })]);
+  const savedContact = { ...newContact, email: 'enregistre@example.test' };
+  await finishSave(
+    Response.json({
+      ...draft,
+      updatedAt: savedTimestamp,
+      projectId: other.id,
+      project: { ...other, billingContacts: [savedContact] },
+    }),
+  );
+  const reopened = await openComposer();
+  expect(reopened.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(
+    savedContact.email,
+  );
+  expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
+});
+
 it('garde les composeurs fermés jusqu’au retour en lecture avec le contact enregistré', async () => {
   const { fakeFetch, edits, finishSave, setStored } = mockInvoiceApi(invoice);
   renderInvoice();
@@ -260,25 +397,6 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
 });
 
 it('ouvre la dernière version et préserve le prix enregistré lors de la modification d’une note', async () => {
-  const project: Project = {
-    id: 'chantier-fictif',
-    companyId: client.id,
-    name: 'Chantier fictif',
-    status: 'ACTIF',
-    notes: null,
-    hourlyRateCents: 9500,
-    archivedAt: null,
-    billingContacts: [contact],
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  };
-  const initialLine = {
-    id: 'ligne-fictive',
-    description: 'Prestation fictive',
-    quantity: 1,
-    unitPriceCents: 1000,
-    amountCents: 1000,
-  };
   const displayed = { ...invoice, projectId: project.id, project, lines: [initialLine] };
   const currentLine = { ...initialLine, unitPriceCents: 2500, amountCents: 2500 };
   const latest = {
@@ -373,6 +491,16 @@ it.each([
       updatedAt: savedTimestamp,
       billingContactId: newContact.id,
       billingContact: undefined,
+    }),
+    status: 'ENVOYEE',
+  },
+  {
+    name: 'succès sans les contacts du chantier',
+    result: Response.json({
+      ...invoice,
+      updatedAt: savedTimestamp,
+      projectId: project.id,
+      project: { ...project, billingContacts: undefined },
     }),
     status: 'ENVOYEE',
   },

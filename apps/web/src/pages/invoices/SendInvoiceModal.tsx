@@ -8,6 +8,7 @@ import {
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
 import { invoiceSendError } from '../../lib/invoice-errors';
+import { recipientEmail, suggestedInvoiceRecipient } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
   fetchInvoiceAttachmentBlob,
@@ -77,6 +78,7 @@ export function SendInvoiceModal({
     null,
   );
 
+  const suggestedRecipient = suggestedInvoiceRecipient(invoice);
   const attachments = invoice.attachments ?? [];
   const invoicePdfName = `facture-${invoice.reference ?? invoice.number}.pdf`;
 
@@ -92,13 +94,13 @@ export function SendInvoiceModal({
     initializedFor.current = draftKey;
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
-    setTo(invoice.billingContact?.email ?? invoice.client?.email ?? '');
+    setTo(suggestedRecipient);
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
     setError('');
     setPreview(null);
-  }, [open, invoice, mode]);
+  }, [open, invoice, mode, suggestedRecipient]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -118,8 +120,9 @@ export function SendInvoiceModal({
   const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
   const submit = async (): Promise<void> => {
     if (sendWarning) return;
-    if (!to.trim()) {
-      setError('Saisissez une adresse courriel de destinataire.');
+    const recipient = recipientEmail(to);
+    if (!recipient) {
+      setError('Saisissez une adresse courriel valide pour le destinataire.');
       return;
     }
     if (
@@ -130,7 +133,7 @@ export function SendInvoiceModal({
     setSubmitting(true);
     setError('');
     try {
-      const payload = { to: to.trim(), subject, body, attachmentIds };
+      const payload = { to: recipient, subject, body, attachmentIds };
       if (mode === 'send') {
         await sendInvoice(invoice.id, { ...payload, resend: resend.current });
       } else {
@@ -146,7 +149,6 @@ export function SendInvoiceModal({
     }
   };
 
-  const noEmail = !invoice.billingContact?.email && !invoice.client?.email;
   const sender = invoice.client?.companyName ?? 'Votre entreprise';
 
   return (
@@ -157,9 +159,9 @@ export function SendInvoiceModal({
       title={mode === 'send' ? 'Composer le courriel' : 'Composer le rappel'}
     >
       <div className="space-y-3">
-        {noEmail && (
+        {!suggestedRecipient && (
           <p className="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-sm text-warning">
-            Ce client n'a pas d'adresse courriel. Saisissez-en une ci-dessous.
+            Aucune adresse courriel valide à proposer. Saisissez-en une pour cet envoi.
           </p>
         )}
         {(sendWarning || error) && (
