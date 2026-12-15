@@ -857,9 +857,14 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     attachments={attachments}
                     usedIds={usedAttachmentIds}
                     onChange={(workTicket) => {
+                      const previous = l.workTicket;
+                      const number = previous?.number?.trim();
+                      // Le premier scan complète le bon sur lequel le total a été validé.
                       if (
-                        l.workTicket?.workDate !== workTicket?.workDate ||
-                        l.workTicket?.truck !== workTicket?.truck
+                        previous?.workDate !== workTicket?.workDate ||
+                        previous?.truck !== workTicket?.truck ||
+                        (number && number !== workTicket?.number?.trim()) ||
+                        (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
                       ) {
                         setWorkPeriod(i, { validatedMinutes: undefined });
                       }

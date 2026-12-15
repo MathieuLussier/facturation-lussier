@@ -354,10 +354,17 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
   const ticket = await browser.newPage();
   await ticket.setContent('<p>Bon N41 — Camion A — 31 octobre 2026 — Total validé 12 h 31</p>');
   const file = { name: 'bon-N41.pdf', mimeType: 'application/pdf', buffer: await ticket.pdf() };
+  await ticket.setContent('<p>Bon N42 — Camion A — 31 octobre 2026 — Total validé 12 h 31</p>');
+  const otherFile = { ...file, buffer: await ticket.pdf() };
   await ticket.close();
-  const [attachment] = await read<{ id: string }[]>(
-    page.request.post(`/api/invoices/${draft.id}/attachments`, { headers, multipart: { file } }),
-  );
+  const endpoint = `/api/invoices/${draft.id}`;
+  const upload = (scan: typeof file) =>
+    read<{ id: string }[]>(
+      page.request.post(`${endpoint}/attachments`, { headers, multipart: { file: scan } }),
+    );
+  const [attachment] = await upload(file);
+  const [, replacement] = await upload(otherFile);
+  expect(replacement.id).not.toBe(attachment.id);
   const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
   await reopenDraft(page, draft.id, client);
   await edit();
@@ -365,7 +372,9 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
   await line.getByLabel('Camion ou plaque').fill('A');
   const date = line.getByLabel('Date des travaux');
   await date.fill('2026-12-10');
-  await line.getByLabel('Numéro du bon').fill('N41');
+  const number = line.getByLabel('Numéro du bon');
+  const scan = line.getByLabel('Pièce jointe du bon');
+  await number.fill('N40');
   await line.getByLabel('Début').fill('19:00');
   await line.getByLabel('Fin', { exact: true }).fill('07:00');
   const duration = line.getByLabel('Durée facturable');
@@ -375,6 +384,8 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
   await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
   await expect(line.getByText(/avant l’heure de début/)).toBeVisible();
   await nextDay.check();
+  await expect(duration).toHaveValue('11 h 30');
+  await number.fill('N41');
   await expect(duration).toHaveValue('11 h 30');
   await expect(subtotal(page)).toHaveText('1 526,63 $');
   const ordinary = await save(page, draft.id);
@@ -400,7 +411,9 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
     await expect(duration).toHaveValue('12 h 31');
     await expect(subtotal(page)).toHaveText('1 661,59 $');
   }
-  await line.getByLabel('Pièce jointe du bon').selectOption(attachment.id);
+  await scan.selectOption(attachment.id);
+  await expect(manual).toHaveValue('751');
+  await expect(subtotal(page)).toHaveText('1 661,59 $');
   const saved = await save(page, draft.id);
   expect(saved.lines).toMatchObject([
     {
@@ -440,6 +453,46 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
     '1 661,59 $',
   ]);
   await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+
+  await edit();
+  await number.fill(' N41 ');
+  await scan.selectOption(attachment.id);
+  await expect(manual).toHaveValue('751');
+  let writes = 0;
+  await page.route('**' + endpoint, async (route) => {
+    if (route.request().method() === 'PATCH') writes++;
+    await route.continue();
+  });
+  const requireNewTotal = async () => {
+    await expect(manual).toHaveValue('');
+    await expect(duration).toHaveValue('');
+    await expect(line.getByText('—', { exact: true })).toBeVisible();
+    await expect(subtotal(page)).toHaveText('—');
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(line.getByRole('alert')).toContainText('total net validé sur le bon');
+    expect(writes).toBe(0);
+    await manual.fill('751');
+    await expect(duration).toHaveValue('12 h 31');
+    await expect(subtotal(page)).toHaveText('1 661,59 $');
+  };
+  await number.fill('N42');
+  await requireNewTotal();
+  // Les deux scans portent le même nom de fichier.
+  await scan.selectOption(replacement.id);
+  await requireNewTotal();
+  const replaced = await save(page, draft.id);
+  expect(writes).toBe(1);
+  expect(replaced.lines).toEqual([
+    {
+      ...saved.lines[0],
+      workTicket: { ...saved.lines[0].workTicket, number: 'N42', attachmentId: replacement.id },
+    },
+  ]);
+  expect(await reopenDraft(page, draft.id, client)).toEqual(replaced);
+  await edit();
+  await expect(manual).toHaveValue('751');
+  await expect(number).toHaveValue('N42');
+  await expect(scan).toHaveValue(replacement.id);
 });
 
 test('ajoute la nuit du samedi dans les journées du camion sans dédoubler la ligne', async ({
