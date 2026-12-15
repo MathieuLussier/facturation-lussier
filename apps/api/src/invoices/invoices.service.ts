@@ -504,6 +504,7 @@ export class InvoicesService {
 
       const projectId = data.projectId ?? null;
       const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
+      const hasIssuedTrip = tickets.some((ticket) => ticket.doubleTripMinutes != null);
       const pricedLines = lines.map((line, i) => {
         const { doubleTrip, ...ticket } = tickets[i]!;
         return { ...priceInvoiceLine(line, i, doubleTrip, project), ...ticket };
@@ -519,7 +520,8 @@ export class InvoicesService {
           projectId: data.projectId ?? null,
           billingContactId: data.billingContactId ?? null,
           issueDate,
-          dueDate,
+          // Conserver l’échéance exacte de la version émise lors d’une simple correction.
+          dueDate: hasIssuedTrip ? undefined : dueDate,
           notes: data.notes ?? null,
           updatedAt,
           subtotalCents: totals.subtotalCents,

@@ -244,6 +244,84 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     );
 
+    it('corrige les autres lignes sans réévaluer le voyage émis ni remplacer le PDF transmis', async () => {
+      const project = await db.project.create({
+        data: {
+          companyId: clientId,
+          name: 'Chantier fictif',
+          doubleTripEnabled: true,
+          doubleTripRateBps: 2000,
+        },
+      });
+      const draft = await read();
+      const service = {
+        description: 'Transport A',
+        workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+        quantity: 9,
+        unitPriceCents: 13273,
+      };
+      const dated = '2030-01-20T14:30:00.000Z';
+      const prepared = await invoices.update(invoiceId, {
+        expectedUpdatedAt: draft.updatedAt,
+        projectId: project.id,
+        dueDate: dated,
+        lines: [line, service],
+      });
+      const id = prepared.lines[1]!.id;
+      await invoices.update(invoiceId, {
+        expectedUpdatedAt: prepared.updatedAt,
+        projectId: project.id,
+        dueDate: dated,
+        lines: [
+          line,
+          {
+            ...service,
+            id,
+            workTicket: {
+              truck: 'A',
+              workDate: '2026-12-14',
+              attachmentId: draft.attachments![0]!.id,
+            },
+            doubleTrip: { minutes: 180, expectedRateBps: 2000 },
+          },
+        ],
+      });
+      const renderer = new InvoicePdfService();
+      const generate = jest.spyOn(renderer, 'generate');
+      await mailing.sendInvoice(invoiceId, firstEmail, renderer, issuer, mail, sender);
+      const sent = await read();
+      const transmitted = sendMail.mock.calls[0]![0].attachments[0].content as Buffer;
+      const original = Buffer.from(transmitted);
+      expect(original.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(sent.lines[1]!.doubleTrip).toEqual({ minutes: 180, rateBps: 2000, amountCents: 7964 });
+      await db.project.update({ where: { id: project.id }, data: { doubleTripRateBps: 2500 } });
+      const saved = await invoices.update(invoiceId, {
+        expectedUpdatedAt: sent.updatedAt,
+        projectId: project.id,
+        notes: 'Note corrigée',
+        lines: [
+          { ...service, id, description: 'Libellé corrigé' },
+          { ...line, quantity: 2 },
+        ],
+      });
+      expect(saved).toMatchObject({
+        status: 'ENVOYEE',
+        reference: sent.reference,
+        dueDate: dated,
+        emailTrace: sent.emailTrace,
+        statusHistory: sent.statusHistory,
+        attachments: sent.attachments,
+        notes: 'Note corrigée',
+        subtotalCents: 119457 + 7964 + 20000,
+        project: { doubleTripRateBps: 2500 },
+      });
+      expect(saved.lines[0]).toEqual({ ...sent.lines[1], description: 'Libellé corrigé' });
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(generate.mock.calls[0]![0].lines[1]!.description).toBe(service.description);
+      expect(transmitted.equals(original)).toBe(true);
+      await expectPersisted(saved);
+    });
+
     it('autorise la correction avant paiement sans renvoi ni changement d’échéance', async () => {
       await issue();
       const sent = await read();

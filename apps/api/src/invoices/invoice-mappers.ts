@@ -218,9 +218,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     statusHistory: row.statusHistory?.map(toStatusHistoryEntry),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     deletable: row.status === 'BROUILLON',
-    editable:
-      row.status === 'BROUILLON' ||
-      (row.status === 'ENVOYEE' && !row.lines?.some((line) => line.doubleTripMinutes != null)),
+    editable: row.status === 'BROUILLON' || row.status === 'ENVOYEE',
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

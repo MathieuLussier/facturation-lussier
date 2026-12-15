@@ -46,6 +46,7 @@ export {
   computeLineAmountCents,
   computeHourlyLineAmountCents,
   priceDoubleTrip,
+  ISSUED_DOUBLE_TRIP_ERROR,
   formatDoubleTripRate,
   doubleTripDescription,
   computeInvoiceTotals,

@@ -259,6 +259,65 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
+it('corrige la facture envoyée avec le supplément historique malgré un changement de taux', async () => {
+  const project: Project = {
+    id: 'chantier-fictif',
+    companyId: client.id,
+    name: 'Chantier fictif',
+    status: 'ACTIF',
+    notes: null,
+    hourlyRateCents: 12500,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2500,
+    archivedAt: null,
+    billingContacts: [contact],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const base = {
+    id: 'intervention-a',
+    description: 'Transport A',
+    quantity: 9,
+    unitPriceCents: 13273,
+    workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+  };
+  const line = {
+    ...base,
+    amountCents: 119457,
+    workTicket: { truck: 'A', workDate: '2026-12-14' },
+    doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+  };
+  const sent = { ...invoice, projectId: project.id, project, lines: [line], dueDate: timestamp };
+  const { edits, fakeFetch, finishSave } = mockInvoiceApi(sent, [project]);
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  expect(
+    screen.getByText(/Voyage en double · A · 2026-12-14 · 3 h 00 · 20 % · 79,64/),
+  ).toBeDefined();
+  expect(screen.getByText('1 274,21 $')).toBeDefined();
+  expect(screen.getByLabelText<HTMLInputElement>('Prix unit. ($)').readOnly).toBe(true);
+  expect(screen.getByLabelText<HTMLInputElement>('Fin').readOnly).toBe(true);
+  expect(screen.getByLabelText<HTMLSelectElement>('Échéance').disabled).toBe(true);
+  expect(screen.queryByLabelText('Durée en double (minutes)')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Libellé corrigé' } });
+  fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Note corrigée' } });
+  fireEvent.click(save);
+  expect(edits).toEqual([
+    expect.objectContaining({
+      notes: 'Note corrigée',
+      lines: [{ ...base, description: 'Libellé corrigé' }],
+    }),
+  ]);
+  expect(edits[0]).not.toHaveProperty('dueDate');
+  const message =
+    'Après envoi, le voyage en double, son tarif horaire et sa plage de travail doivent rester inchangés.';
+  await finishSave(Response.json({ message }, { status: 409 }));
+  expect(screen.getByRole('alert').textContent).toBe(message);
+  expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
+});
+
 it('ouvre la dernière version et préserve le prix enregistré lors de la modification d’une note', async () => {
   const project: Project = {
     id: 'chantier-fictif',

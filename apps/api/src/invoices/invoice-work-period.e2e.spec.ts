@@ -180,9 +180,38 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
     await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
     const sent = await read(draft.id);
-    expect(sent.editable).toBe(false);
-    await update(sent, reordered).expect(409);
+    expect(sent.editable).toBe(true);
+    const [withTrip, ordinary] = reordered;
+    const trip = interventions[1]!.doubleTrip;
+    for (const changes of [
+      { doubleTrip: null },
+      { doubleTrip: { ...trip, minutes: 15 } },
+      { doubleTrip: { ...trip, expectedRateBps: 2500 } },
+      { unitPriceCents: 12501 },
+      { workPeriod: undefined },
+      { workPeriod: { ...first.workPeriod, lunchMinutes: 45 } },
+      { workTicket: { truck: 'C', workDate: '2026-12-14' } },
+    ]) {
+      const result = await update(sent, [{ ...withTrip, ...changes }, ordinary!]).expect(409);
+      expect(result.body.message).toContain('voyage en double');
+    }
+    await update(sent, [ordinary!]).expect(409);
+    await update(sent, [withTrip!, { ...ordinary, doubleTrip: trip }]).expect(409);
     expect(await read(draft.id)).toEqual(sent);
+    const corrected = (await update(sent, reordered).expect(200)).body as Invoice;
+    expect(corrected.lines).toEqual([...sent.lines].reverse());
+    expect(corrected.totalCents).toBe(sent.totalCents);
+    const unchanged = (
+      await update(corrected, [{ ...withTrip, doubleTrip: trip }, ordinary!]).expect(200)
+    ).body as Invoice;
+    expect(unchanged.lines).toEqual(corrected.lines);
+    for (const status of ['PAYEE', 'ANNULEE'] as const) {
+      await db.invoice.update({ where: { id: draft.id }, data: { status } });
+      const locked = await read(draft.id);
+      expect(locked.editable).toBe(false);
+      await update(locked, reordered).expect(409);
+      expect(await read(draft.id)).toEqual(locked);
+    }
     expect(sendInvoiceEmail).not.toHaveBeenCalled();
   });
 

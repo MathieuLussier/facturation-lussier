@@ -53,6 +53,9 @@ export interface InvoiceWorkTicket {
   attachmentId?: string;
 }
 
+export const ISSUED_DOUBLE_TRIP_ERROR =
+  'Après envoi, le voyage en double, son tarif horaire et sa plage de travail doivent rester inchangés.';
+
 export interface DoubleTripInput {
   minutes: number;
   /** Contrôle de concurrence uniquement. Le serveur consulte le chantier pour le calcul. */
