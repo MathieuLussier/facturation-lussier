@@ -78,7 +78,14 @@ export function SendInvoiceModal({
     null,
   );
 
-  const suggestedRecipient = suggestedInvoiceRecipient(invoice);
+  const suggestedRecipient =
+    mode === 'send'
+      ? suggestedInvoiceRecipient(invoice)
+      : (invoice.billingContact?.email ?? invoice.client?.email ?? '');
+  const noEmail =
+    mode === 'send'
+      ? !suggestedRecipient
+      : !invoice.billingContact?.email && !invoice.client?.email;
   const attachments = invoice.attachments ?? [];
   const invoicePdfName = `facture-${invoice.reference ?? invoice.number}.pdf`;
 
@@ -94,7 +101,7 @@ export function SendInvoiceModal({
     initializedFor.current = draftKey;
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
-    setTo(suggestedRecipient);
+    setTo(suggestedRecipient ?? '');
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
@@ -120,9 +127,13 @@ export function SendInvoiceModal({
   const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
   const submit = async (): Promise<void> => {
     if (sendWarning) return;
-    const recipient = recipientEmail(to);
+    const recipient = mode === 'send' ? recipientEmail(to) : to.trim();
     if (!recipient) {
-      setError('Saisissez une adresse courriel valide pour le destinataire.');
+      setError(
+        mode === 'send'
+          ? 'Saisissez une adresse courriel valide pour le destinataire.'
+          : 'Saisissez une adresse courriel de destinataire.',
+      );
       return;
     }
     if (
@@ -159,9 +170,13 @@ export function SendInvoiceModal({
       title={mode === 'send' ? 'Composer le courriel' : 'Composer le rappel'}
     >
       <div className="space-y-3">
-        {!suggestedRecipient && (
+        {noEmail && (
           <p className="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-sm text-warning">
-            Aucune adresse courriel valide à proposer. Saisissez-en une pour cet envoi.
+            {mode === 'remind'
+              ? "Ce client n'a pas d'adresse courriel. Saisissez-en une ci-dessous."
+              : suggestedRecipient === null
+                ? 'Plusieurs adresses sont associées au chantier. Saisissez le destinataire de cet envoi.'
+                : 'Aucune adresse courriel valide à proposer. Saisissez-en une pour cet envoi.'}
           </p>
         )}
         {(sendWarning || error) && (

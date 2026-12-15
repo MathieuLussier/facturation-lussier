@@ -354,4 +354,43 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
       billingContactId: null,
     });
   });
+
+  await test.step('propose le destinataire du détail authentifié sans envoyer', async () => {
+    const sends: string[] = [];
+    await page.route('**/api/invoices/*/{send,remind}', (route) => {
+      sends.push(route.request().url());
+      return route.abort();
+    });
+    const checkRecipient = async (id: string, email: string) => {
+      const detail = page.waitForResponse(`**/api/invoices/${id}`);
+      await page.goto(`/invoices/${id}`);
+      expect(await (await detail).json()).toMatchObject({
+        clientId: client.id,
+        client: { id: client.id, email: 'initial@example.test' },
+        projectId: projectB.id,
+        project: { id: projectB.id, companyId: client.id },
+      });
+      await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Composer le courriel' });
+      await expect(dialog.getByLabel('À', { exact: true })).toHaveValue(email);
+      await expect(dialog.getByRole('region', { name: 'Récapitulatif avant envoi' })).toContainText(
+        email,
+      );
+      await dialog.getByRole('button', { name: 'Annuler' }).click();
+    };
+
+    await read(patch(`clients/${client.id}`, { email: 'initial@example.test' }));
+    const inherited = await post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: projectB.id,
+      lines,
+    });
+    expect(inherited.billingContactId).toBeNull();
+    await checkRecipient(inherited.id, 'initial@example.test');
+    await read(patch(`contacts/${selectedContact.id}`, { email: 'chantier@example.test' }));
+    await checkRecipient(inherited.id, 'chantier@example.test');
+    await read(patch(`contacts/${clientContact.id}`, { email: 'choix@example.test' }));
+    await checkRecipient(created.id, 'choix@example.test');
+    expect(sends).toEqual([]);
+  });
 });

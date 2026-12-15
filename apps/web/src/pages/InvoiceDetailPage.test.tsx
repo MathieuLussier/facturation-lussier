@@ -221,7 +221,7 @@ it.each([
     expected: contact.email,
   },
   {
-    name: 'premier courriel valide du chantier après un choix invalide',
+    name: 'adresse unique du chantier après un choix invalide',
     data: {
       billingContactId: newContact.id,
       billingContact: { ...newContact, email: 'a..b@example.test' },
@@ -232,7 +232,7 @@ it.each([
           { ...contact, id: 'externe', companyId: 'autre-client' },
           { ...contact, id: 'vide', email: '   ' },
           { ...contact, id: 'valide', email: ' chantier@example.test ' },
-          contact,
+          { ...contact, email: 'chantier@example.test' },
         ],
       },
     },
@@ -255,6 +255,40 @@ it.each([
   expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(expected);
   expect(dialog.queryByText(/Aucune adresse courriel/)).toBeNull();
   expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+});
+
+it.each([{ billingContacts: [contact, newContact] }, { billingContacts: [newContact, contact] }])(
+  'ne choisit pas entre plusieurs adresses distinctes du chantier',
+  async ({ billingContacts }) => {
+    const { fakeFetch } = mockInvoiceApi({ ...draft, project: { ...project, billingContacts } });
+    renderInvoice();
+    const dialog = await openComposer();
+    const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
+    expect(to.value).toBe('');
+    expect(dialog.getByText(/Plusieurs adresses/)).toBeDefined();
+    fireEvent.change(to, { target: { value: 'choix@example.test' } });
+    expect(to.value).toBe('choix@example.test');
+    expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+  },
+);
+
+it('conserve le courriel du client pour un rappel sans contact explicite', async () => {
+  const { fakeFetch } = mockInvoiceApi({
+    ...invoice,
+    billingContactId: null,
+    billingContact: undefined,
+    projectId: project.id,
+    project,
+  });
+  renderInvoice();
+  const send = await openComposer();
+  expect(send.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(contact.email);
+  fireEvent.click(send.getByRole('button', { name: 'Annuler' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Action' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
+  const reminder = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
+  expect(reminder.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(client.email);
+  expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
 it('laisse le champ vide et garde la saisie ponctuelle dans le composeur ouvert', async () => {

@@ -7,7 +7,8 @@ export function recipientEmail(value: string | null | undefined): string {
   return isEmail(email) ? email : '';
 }
 
-export function suggestedInvoiceRecipient(invoice: Invoice): string {
+// null signale plusieurs adresses de chantier possibles, '' une absence d’adresse.
+export function suggestedInvoiceRecipient(invoice: Invoice): string | null {
   const { clientId, client, billingContactId, billingContact, projectId, project } = invoice;
   if (!clientId) return '';
 
@@ -22,17 +23,21 @@ export function suggestedInvoiceRecipient(invoice: Invoice): string {
     if (email) return email;
   }
 
-  // Le chantier n'a pas de contact principal. Suivre l'ordre du détail enregistré.
   if (
     projectId &&
     project?.id === projectId &&
     project.companyId === clientId &&
     Array.isArray(project.billingContacts)
   ) {
+    // Aucun contact principal dans le modèle. L’ordre de lecture ne fixe pas la priorité.
+    let projectEmail = '';
     for (const contact of project.billingContacts) {
       const email = contactEmail(contact);
-      if (email) return email;
+      if (!email) continue;
+      if (projectEmail && projectEmail !== email) return null;
+      projectEmail = email;
     }
+    if (projectEmail) return projectEmail;
   }
   return client?.id === clientId ? recipientEmail(client.email) : '';
 }

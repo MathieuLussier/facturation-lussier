@@ -63,8 +63,14 @@ async function openInvoice(
     ...invoice,
     ...(sent && { status: 'ENVOYEE', reference: 'FAC-FICTIVE-34' }),
     ...(workTickets && {
-      client: { companyName: 'Transport fictif', email: 'initial@example.test' },
-      project: { name: 'Chantier des Pins' },
+      client: { id: invoice.clientId, companyName: 'Transport fictif', email: 'initial@example.test' },
+      projectId: 'chantier-fictif',
+      project: {
+        id: 'chantier-fictif',
+        companyId: invoice.clientId,
+        name: 'Chantier des Pins',
+        billingContacts: [],
+      },
       lines: ['A', 'B'].map((truck, index) => ({
         id: truck,
         description: 'Travaux camion ' + truck,
@@ -330,6 +336,7 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
   await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
   const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
   const summary = composer.getByRole('region', { name: 'Récapitulatif avant envoi' });
+  await expect(composer.getByLabel('À', { exact: true })).toHaveValue('initial@example.test');
   for (const value of [
     'Transport fictif',
     'Chantier des Pins',
