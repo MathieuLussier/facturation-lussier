@@ -421,6 +421,31 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
     await expect(to).toHaveValue('');
     await expect(selected).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Annuler' }).click();
+    // Une réponse tronquée à l'ouverture ne doit pas faire disparaître les deux choix.
+    await page.route(
+      `**/api/invoices/${inherited.id}`,
+      async (route) => {
+        const response = await route.fetch();
+        const detail = await response.json();
+        delete detail.project.billingContacts;
+        await route.fulfill({ response, json: detail });
+      },
+      { times: 1 },
+    );
+    const edit = page.getByRole('button', { name: 'Modifier', exact: true });
+    await edit.click();
+    await expect(page.getByRole('button', { name: 'Actualiser la facture' })).toBeVisible();
+    await expect(open).toBeDisabled();
+    await expect(dialog).toBeHidden();
+    await edit.click();
+    await page.getByRole('button', { name: 'Annuler les modifications' }).click();
+    await open.click();
+    await expect(to).toHaveValue('');
+    await expect(selected).toHaveCount(0);
+    await expect(dialog.getByRole('radio', { name: 'chantier@example.test' })).toBeVisible();
+    await expect(dialog.getByRole('radio', { name: 'second@example.test' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+
     expect((await get<Invoice>(`invoices/${inherited.id}`)).billingContactId).toBeNull();
     await read(patch(`contacts/${clientContact.id}`, { email: 'choix@example.test' }));
     await checkRecipient(created.id, 'choix@example.test');

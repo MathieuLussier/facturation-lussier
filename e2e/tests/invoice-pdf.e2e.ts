@@ -61,7 +61,11 @@ async function openInvoice(
   const origin = new URL(baseURL).origin;
   const detail = {
     ...invoice,
-    ...(sent && { status: 'ENVOYEE', reference: 'FAC-FICTIVE-34' }),
+    ...(sent && {
+      status: 'ENVOYEE',
+      reference: 'FAC-FICTIVE-34',
+      client: { id: invoice.clientId, companyName: 'Transport fictif', email: null },
+    }),
     ...(workTickets && {
       client: { id: invoice.clientId, companyName: 'Transport fictif', email: 'initial@example.test' },
       projectId: 'chantier-fictif',

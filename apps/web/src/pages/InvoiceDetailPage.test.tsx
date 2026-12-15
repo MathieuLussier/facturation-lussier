@@ -328,6 +328,56 @@ it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
   });
 });
 
+it('garde la fiche et bloque envoi et rappel si la relecture de Modifier omet les contacts du chantier', async () => {
+  const complete = {
+    ...draft,
+    status: 'ENVOYEE' as const,
+    reference: invoice.reference,
+    project: { ...project, billingContacts: [contact, newContact] },
+    notes: 'Dernière fiche complète',
+  };
+  const { fakeFetch, deferNextRead } = mockInvoiceApi(complete, [complete.project]);
+  renderInvoice();
+  const edit = await screen.findByRole('button', { name: 'Modifier' });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer par courriel' });
+  const incomplete = () =>
+    Response.json({
+      ...complete,
+      notes: 'Version incomplète',
+      project: { ...project, billingContacts: undefined },
+    });
+  const finishEditRead = deferNextRead();
+  fireEvent.click(edit);
+  expect(send.disabled).toBe(true);
+  await finishEditRead(incomplete());
+  expect(screen.queryByRole('button', { name: 'Annuler les modifications' })).toBeNull();
+  expect(screen.getByText(complete.notes)).toBeDefined();
+  expect(send.disabled).toBe(true);
+  const actions = screen.getByRole('button', { name: 'Action' });
+  fireEvent.click(actions);
+  for (const name of ['Envoyer par courriel', 'Envoyer un rappel']) {
+    const item = screen.getByRole<HTMLButtonElement>('menuitem', { name });
+    expect(item.disabled).toBe(true);
+    fireEvent.click(item);
+  }
+  fireEvent.click(actions);
+  const refresh = screen.getByRole('button', { name: 'Actualiser la facture' });
+  const retry = deferNextRead();
+  fireEvent.click(refresh);
+  await retry(incomplete());
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  fireEvent.click(refresh);
+  await waitFor(() => expect(send.disabled).toBe(false));
+  const dialog = await openComposer();
+  expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe('');
+  expect(dialog.getAllByRole('radio')).toHaveLength(2);
+  expect(dialog.queryByRole('radio', { checked: true })).toBeNull();
+  expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+});
+
 it('conserve le courriel du client pour un rappel sans contact explicite', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...invoice,
