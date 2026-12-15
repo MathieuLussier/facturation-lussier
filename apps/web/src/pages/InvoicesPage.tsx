@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Card, buttonClasses } from '@facturation/ui';
+import { Button, Card, buttonClasses } from '@facturation/ui';
 import { Layers, Plus } from 'lucide-react';
 import type { Invoice, InvoiceStatus, RecordInvoicePaymentRequest } from '@facturation/core';
 import {
@@ -15,6 +15,7 @@ import { CsvExportButton } from '../components/CsvExportButton';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
+import { GroupPaymentModal } from './invoices/GroupPaymentModal';
 import { InvoiceTable } from './invoices/InvoiceTable';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
@@ -38,6 +39,8 @@ export function InvoicesPage() {
   const [activeFilter, setActiveFilter] = useState<FilterChip>('all');
   const [groupBy, setGroupBy] = useState<InvoiceGroupBy>('none');
   const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
+  const [selected, setSelected] = useState<Set<Invoice>>(new Set());
+  const [groupPayment, setGroupPayment] = useState<Invoice[] | null>(null);
   const [paying, setPaying] = useState(false);
   const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
 
@@ -47,14 +50,29 @@ export function InvoicesPage() {
     archivedOnly: showArchived,
   };
 
-  const { data, loading, error, reload } = useApiResource(() => {
+  const { data, loading, error, reload: refresh } = useApiResource(() => {
     return listInvoices({ ...filters, pageSize: 500 });
   }, [activeFilter, showArchived]);
 
   const items = data?.items ?? [];
   const hitLimit = items.length === 500;
 
+  // On conserve les versions cochées et on repart sans sélection à chaque nouvelle liste.
+  function toggle(invoice: Invoice) {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(invoice)) next.add(invoice);
+      return next;
+    });
+  }
+
+  function reload() {
+    setSelected(new Set());
+    refresh();
+  }
+
   const handleFilterClick = (chip: FilterChip): void => {
+    if (chip !== activeFilter) setSelected(new Set());
     setActiveFilter(chip);
   };
 
@@ -125,6 +143,13 @@ export function InvoicesPage() {
           <p className="text-sm text-muted">Facturation B2B (TPS/TVQ)</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            disabled={loading || !selected.size}
+            onClick={() => setGroupPayment([...selected])}
+          >
+            Marquer comme payées{selected.size > 0 && ` (${selected.size})`}
+          </Button>
           <CsvExportButton
             path={`/invoices/export.csv${buildInvoicesQuery(filters)}`}
             fileName="factures.csv"
@@ -209,7 +234,10 @@ export function InvoicesPage() {
             type="checkbox"
             className="h-4 w-4 rounded border-border accent-brand"
             checked={showArchived}
-            onChange={(e) => setShowArchived(e.target.checked)}
+            onChange={(e) => {
+              setSelected(new Set());
+              setShowArchived(e.target.checked);
+            }}
           />
           Archivées seulement
         </label>
@@ -246,6 +274,7 @@ export function InvoicesPage() {
           <InvoiceTable
             items={items}
             groupBy={groupBy}
+            selection={{ selected, toggle }}
             onRecordPayment={setPaymentInvoice}
             onCancelInvoice={(invoice) => void handleCancel(invoice)}
             onSendReminder={(inv) => setReminderInvoice(inv)}
@@ -254,6 +283,13 @@ export function InvoicesPage() {
         )}
       </Card>
 
+      {groupPayment && (
+        <GroupPaymentModal
+          invoices={groupPayment}
+          onClose={() => setGroupPayment(null)}
+          onSubmitted={reload}
+        />
+      )}
       {paymentInvoice && (
         <PaymentModal
           open

@@ -1,6 +1,10 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { InvoiceStatus, UpdateInvoiceRequest } from '@facturation/core';
+import {
+  ISSUED_DOUBLE_TRIP_ERROR,
+  type InvoiceStatus,
+  type UpdateInvoiceRequest,
+} from '@facturation/core';
 
 type Lines = NonNullable<UpdateInvoiceRequest['lines']>;
 
@@ -19,18 +23,49 @@ export async function resolveWorkTickets(
       workDate: true,
       workTicketNumber: true,
       workAttachmentId: true,
+      doubleTripMinutes: true,
+      doubleTripRateBps: true,
+      doubleTripAmountCents: true,
+      unitPriceCents: true,
+      startTime: true,
+      endTime: true,
+      lunchMinutes: true,
+      endsNextDay: true,
+      validatedMinutes: true,
     },
   });
+  const sent = current.status === 'ENVOYEE';
   const existing = new Map(stored.map((line) => [line.id, line]));
   const seenLines = new Set<string>();
   const attachmentIds = new Set<string>();
 
-  const values = lines.map<Partial<(typeof stored)[number]>>(({ id, workTicket }) => {
+  const values = lines.map(({ id, workTicket, doubleTrip, workPeriod, unitPriceCents }) => {
     const saved = id ? existing.get(id) : undefined;
     if (id && (!saved || seenLines.has(id))) {
       throw new BadRequestException('Ligne de facture inconnue ou répétée.');
     }
     if (id) seenLines.add(id);
+    const issued = sent && saved?.doubleTripMinutes != null ? saved : null;
+    if (issued) {
+      // Une correction peut changer le libellé ou les autres lignes, jamais la base du supplément.
+      if (
+        projectId !== current.projectId ||
+        workTicket !== undefined ||
+        unitPriceCents !== issued.unitPriceCents ||
+        workPeriod?.startTime !== issued.startTime ||
+        workPeriod?.endTime !== issued.endTime ||
+        workPeriod?.lunchMinutes !== issued.lunchMinutes ||
+        (workPeriod?.endsNextDay ?? false) !== issued.endsNextDay ||
+        (workPeriod?.validatedMinutes ?? null) !== issued.validatedMinutes ||
+        (doubleTrip !== undefined &&
+          (doubleTrip?.minutes !== issued.doubleTripMinutes ||
+            doubleTrip?.expectedRateBps !== issued.doubleTripRateBps))
+      ) {
+        throw new ConflictException(ISSUED_DOUBLE_TRIP_ERROR);
+      }
+    } else if (sent && doubleTrip) {
+      throw new ConflictException(ISSUED_DOUBLE_TRIP_ERROR);
+    }
     if (workTicket !== undefined && current.status !== 'BROUILLON') {
       throw new ConflictException('Les bons de travail se modifient dans le brouillon.');
     }
@@ -53,7 +88,33 @@ export async function resolveWorkTickets(
       }
       attachmentIds.add(fields.workAttachmentId);
     }
-    return { ...fields, id };
+    const savedTrip =
+      saved?.doubleTripMinutes != null && saved.doubleTripRateBps != null
+        ? { minutes: saved.doubleTripMinutes, expectedRateBps: saved.doubleTripRateBps }
+        : null;
+    const trip = doubleTrip === undefined ? savedTrip : doubleTrip;
+    if (trip && (!fields?.workTruck || !fields.workDate)) {
+      throw new BadRequestException(
+        'Le voyage en double nécessite un camion et une date de travaux.',
+      );
+    }
+    if (trip && savedTrip && trip.expectedRateBps !== savedTrip.expectedRateBps) {
+      throw new ConflictException('Le pourcentage du voyage en double a changé.');
+    }
+    return {
+      id,
+      workTruck: fields?.workTruck,
+      workDate: fields?.workDate,
+      workTicketNumber: fields?.workTicketNumber,
+      workAttachmentId: fields?.workAttachmentId,
+      // Seuls les voyages du brouillon sont tarifés selon le chantier actuel.
+      doubleTrip: issued ? null : trip,
+      ...(issued && {
+        doubleTripMinutes: issued.doubleTripMinutes,
+        doubleTripRateBps: issued.doubleTripRateBps,
+        doubleTripAmountCents: issued.doubleTripAmountCents,
+      }),
+    };
   });
 
   if (
@@ -64,6 +125,9 @@ export async function resolveWorkTickets(
       'Les bons de travail appartiennent au chantier de cette facture.',
     );
   }
+  if (sent && stored.some((line) => line.doubleTripMinutes != null && !seenLines.has(line.id))) {
+    throw new ConflictException(ISSUED_DOUBLE_TRIP_ERROR);
+  }
   const removesTicketLine = stored.some((line) => line.workTruck && !seenLines.has(line.id));
   if (removesTicketLine && current.status !== 'BROUILLON') {
     throw new ConflictException('Une intervention avec un bon doit être conservée après envoi.');
@@ -73,6 +137,15 @@ export async function resolveWorkTickets(
       'Rouvrez le formulaire pour confirmer le retrait des bons de travail.',
     );
   }
+  await lockWorkAttachments(tx, invoiceId, attachmentIds);
+  return values;
+}
+
+export async function lockWorkAttachments(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  attachmentIds: Set<string>,
+) {
   if (attachmentIds.size) {
     // Une suppression simultanée attend la fin de cette sauvegarde.
     const owned = await tx.$queryRaw<{ id: string }[]>`
@@ -84,5 +157,4 @@ export async function resolveWorkTickets(
       throw new BadRequestException('Choisissez une pièce jointe de cette facture.');
     }
   }
-  return values;
 }

@@ -148,6 +148,7 @@ enum InvoiceStatus {
 /** Mode d'encaissement enregistré lorsqu'une facture est marquée payée. */
 enum PaymentMethod {
   VIREMENT
+  DEPOT_DIRECT
   CHEQUE
   CARTE
   COMPTANT
@@ -271,6 +272,9 @@ model InvoiceLine {
   lunchMinutes   Int?
   endsNextDay    Boolean @default(false)
   validatedMinutes Int?
+  doubleTripMinutes Int?
+  doubleTripRateBps Int?
+  doubleTripAmountCents Int?
   workTruck      String?
   workDate       DateTime? @db.Date
   workTicketNumber String?
@@ -342,6 +346,8 @@ model Project {
   status          ProjectStatus @default(ACTIF)
   notes           String?
   hourlyRateCents Int?
+  doubleTripEnabled Boolean @default(false)
+  doubleTripRateBps Int?
   archivedAt      DateTime?
   billingContacts Contact[]     @relation("ProjectBillingContacts")
   invoices        Invoice[]

@@ -97,6 +97,15 @@ function toLine(l: DbLine): InvoiceLine {
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
+    ...(l.doubleTripMinutes != null &&
+      l.doubleTripRateBps != null &&
+      l.doubleTripAmountCents != null && {
+        doubleTrip: {
+          minutes: l.doubleTripMinutes,
+          rateBps: l.doubleTripRateBps,
+          amountCents: l.doubleTripAmountCents,
+        },
+      }),
     ...(l.startTime != null && l.endTime != null && l.lunchMinutes != null
       ? {
           workPeriod: {
@@ -169,6 +178,8 @@ function toProject(p: DbProjectWithContacts): Project {
     status: p.status as ProjectStatus,
     notes: p.notes,
     hourlyRateCents: p.hourlyRateCents,
+    doubleTripEnabled: p.doubleTripEnabled,
+    doubleTripRateBps: p.doubleTripRateBps,
     billingContacts: (p.billingContacts ?? []).map(toContact),
     archivedAt: p.archivedAt ? p.archivedAt.toISOString() : null,
     createdAt: p.createdAt.toISOString(),

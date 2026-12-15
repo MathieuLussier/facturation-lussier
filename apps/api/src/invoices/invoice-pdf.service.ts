@@ -4,6 +4,9 @@ import * as path from 'path';
 import * as fs from 'fs';
 import {
   formatInvoiceLineQuantity,
+  formatBillableMinutes,
+  doubleTripDescription,
+  formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
@@ -22,6 +25,7 @@ const STATUS_LABEL: Record<InvoiceStatus, string> = {
 
 const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   VIREMENT: 'Virement bancaire',
+  DEPOT_DIRECT: 'Dépôt direct',
   CHEQUE: 'Chèque',
   CARTE: 'Carte',
   COMPTANT: 'Comptant',
@@ -176,18 +180,31 @@ export class InvoicePdfService {
     const summaryHeight = totalsHeight + 8 + legalHeight;
 
     doc.fontSize(9);
-    const rows = invoice.lines.map((l) => {
-      const quantity = formatInvoiceLineQuantity(l);
-      const numbers = [quantity, formatCents(l.unitPriceCents), formatCents(l.amountCents)];
+    const makeRow = (description: string, quantity: string, rate: string, amountCents: number) => {
+      const numbers = [quantity, rate, formatCents(amountCents)];
       const cells = numberColumns.map((column, index) => ({ ...column, text: numbers[index]! }));
       const numberHeight = Math.max(
         ...cells.map(({ text, width }) => doc.heightOfString(text, { width })),
       );
       const rowHeight = Math.max(
         numberHeight,
-        doc.heightOfString(l.description, { width: descriptionWidth }),
+        doc.heightOfString(description, { width: descriptionWidth }),
       );
-      return { description: l.description, cells, numberHeight, rowHeight };
+      return { description, cells, numberHeight, rowHeight };
+    };
+    const rows = invoice.lines.flatMap((l) => {
+      const quantity = formatInvoiceLineQuantity(l);
+      const base = makeRow(l.description, quantity, formatCents(l.unitPriceCents), l.amountCents);
+      if (!l.doubleTrip || !l.workTicket) return [base];
+      return [
+        base,
+        makeRow(
+          doubleTripDescription(l.workTicket),
+          formatBillableMinutes(l.doubleTrip.minutes),
+          formatDoubleTripRate(l.doubleTrip.rateBps),
+          l.doubleTrip.amountCents,
+        ),
+      ];
     });
 
     // Réduire seulement l'espace entre les rangées si cela permet de garder

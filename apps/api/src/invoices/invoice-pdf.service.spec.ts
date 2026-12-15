@@ -132,6 +132,40 @@ describe('InvoicePdfService', () => {
     }
   });
 
+  it('rend chaque majoration une seule fois avec le camion et la date de la ligne', async () => {
+    const lines = ['A', 'B'].map((truck, index) => ({
+      id: truck,
+      description: 'Transport ' + truck,
+      quantity: 9,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      workTicket: { truck, workDate: '2026-12-14' },
+      unitPriceCents: index ? 12500 : 13273,
+      amountCents: index ? 112500 : 119457,
+      doubleTrip: { minutes: index ? 120 : 180, rateBps: 2000, amountCents: index ? 5000 : 7964 },
+    }));
+    const pdf = await new InvoicePdfService().generate(
+      {
+        ...invoice,
+        lines,
+        subtotalCents: 244921,
+        gstCents: 12246,
+        qstCents: 24431,
+        totalCents: 281598,
+      },
+      issuer,
+    );
+    const rows = firstPageTextRows(pdf);
+    const first = rows.findIndex(([label]) => label === 'Transport A');
+    expect(rows.slice(first, first + 4)).toEqual([
+      ['Transport A', '9 h 00', '132,73 $', '1 194,57 $'],
+      ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+      ['Transport B', '9 h 00', '125,00 $', '1 125,00 $'],
+      ['Voyage en double · B · 2026-12-14', '2 h 00', '20 %', '50,00 $'],
+    ]);
+    expect(rows.filter(([label]) => label?.startsWith('Voyage en double'))).toHaveLength(2);
+    expect(rows).toContainEqual(['Sous-total', '2 449,21 $']);
+  });
+
   it('génère un buffer PDF valide', async () => {
     const buf = await new InvoicePdfService().generate(invoice, issuer);
     expect(buf.length).toBeGreaterThan(500);
@@ -274,6 +308,8 @@ describe('InvoicePdfService', () => {
         status: 'ACTIF',
         notes: null,
         hourlyRateCents: null,
+        doubleTripEnabled: false,
+        doubleTripRateBps: null,
         archivedAt: null,
         billingContacts: [],
         createdAt: invoice.createdAt,

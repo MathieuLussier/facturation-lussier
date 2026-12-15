@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { computeInvoiceTotals, computeLineAmountCents, formatCents } from './invoice';
+import {
+  computeInvoiceTotals,
+  computeLineAmountCents,
+  formatCents,
+  priceDoubleTrip,
+} from './invoice';
 
 describe('computeLineAmountCents', () => {
   it('arrondit quantité × prix unitaire au cent', () => {
@@ -43,4 +48,27 @@ describe('formatCents', () => {
   it('formate un montant en devise canadienne', () => {
     expect(formatCents(11498)).toContain('114,98');
   });
+});
+
+describe('Voyage en double', () => {
+  it.each([
+    [180, 13273, 2000, 7964],
+    [120, 12500, 2000, 5000],
+    [150, 12500, 1500, 4688],
+    [150, 12500, 2500, 7813],
+    [15, 12500, 1250, 391],
+    [15, 12500, 0, 0],
+  ])(
+    'arrondit une seule fois (%i min, %i cents, %i points de base)',
+    (minutes, price, rateBps, amountCents) => {
+      expect(
+        priceDoubleTrip(
+          { minutes, expectedRateBps: rateBps },
+          { doubleTripEnabled: true, doubleTripRateBps: rateBps },
+          540,
+          price,
+        ),
+      ).toEqual({ minutes, rateBps, amountCents });
+    },
+  );
 });

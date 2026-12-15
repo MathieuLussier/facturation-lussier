@@ -39,11 +39,13 @@ export function OvernightFields({
   id,
   draft,
   requiresManualTotal,
+  readOnly,
   onChange,
 }: {
   id: string;
   draft: WorkPeriodDraft;
   requiresManualTotal?: boolean;
+  readOnly?: boolean;
   onChange: (changes: Partial<WorkPeriodDraft>) => void;
 }) {
   return (
@@ -51,6 +53,7 @@ export function OvernightFields({
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
+          disabled={readOnly}
           checked={draft.endsNextDay ?? false}
           onChange={(e) => onChange({ endsNextDay: e.target.checked })}
         />
@@ -66,6 +69,7 @@ export function OvernightFields({
             id={id}
             label="Total validé sur le bon (minutes)"
             inputMode="numeric"
+            readOnly={readOnly}
             value={draft.validatedMinutes ?? ''}
             onChange={(e) => onChange({ validatedMinutes: e.target.value })}
           />

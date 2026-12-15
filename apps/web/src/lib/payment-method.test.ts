@@ -8,7 +8,14 @@ describe('payment-method', () => {
     }
   });
 
-  it('expose les 5 modes attendus', () => {
-    expect(PAYMENT_METHODS).toEqual(['VIREMENT', 'CHEQUE', 'CARTE', 'COMPTANT', 'AUTRE']);
+  it('expose le dépôt direct sans remplacer le virement', () => {
+    expect(PAYMENT_METHODS).toEqual([
+      'VIREMENT',
+      'DEPOT_DIRECT',
+      'CHEQUE',
+      'CARTE',
+      'COMPTANT',
+      'AUTRE',
+    ]);
   });
 });

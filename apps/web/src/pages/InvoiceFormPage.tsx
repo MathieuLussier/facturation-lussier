@@ -5,6 +5,12 @@ import {
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
+  priceDoubleTrip,
+  type DoubleTripInput,
+  type DoubleTrip,
+  doubleTripDescription,
+  formatDoubleTripRate,
+  ISSUED_DOUBLE_TRIP_ERROR,
   formatBillableMinutes,
   formatCents,
   type Client,
@@ -19,7 +25,7 @@ import {
 import { invoiceLoadError, invoiceSaveError, invoiceSaveRequiresReread } from '../lib/invoice-errors';
 import { listClients } from '../lib/clients';
 import { listContacts } from '../lib/contacts';
-import { listProjects } from '../lib/projects';
+import { listProjects, parseHourlyRate } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
 import {
@@ -31,6 +37,7 @@ import {
   type WorkPeriodDraft,
 } from './invoices/OvernightFields';
 import { WorkDaysDialog } from './invoices/WorkDaysDialog';
+import { DoubleTripFields } from './invoices/DoubleTripFields';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
 import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
 
@@ -39,6 +46,8 @@ type LinePrice = { value: string; source: 'project' | 'catalog' | 'manual' | 'sa
 interface LineDraft {
   id?: string;
   workTicket?: InvoiceWorkTicket | null;
+  doubleTrip?: DoubleTripInput | null;
+  issuedTrip?: DoubleTrip;
   description: string;
   quantity: string;
   isHourly: boolean;
@@ -62,10 +71,15 @@ const HOURLY_UNITS = new Set(['h', 'heure', 'heures']);
 const SELECT_CLASS =
   'block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50';
 
-function savedLineDraft(line: Invoice['lines'][number]): LineDraft {
+function savedLineDraft(line: Invoice['lines'][number], sent = false): LineDraft {
   return {
     id: line.id,
     workTicket: line.workTicket,
+    issuedTrip: sent ? line.doubleTrip : undefined,
+    doubleTrip:
+      !sent && line.doubleTrip
+        ? { minutes: line.doubleTrip.minutes, expectedRateBps: line.doubleTrip.rateBps }
+        : undefined,
     description: line.description,
     quantity: String(line.quantity),
     isHourly: Boolean(line.workPeriod),
@@ -222,7 +236,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           setDueDate(inv.dueDate.slice(0, 10));
         }
         setNotes(inv.notes ?? '');
-        setLines(inv.lines.length > 0 ? inv.lines.map(savedLineDraft) : [{ ...EMPTY_LINE }]);
+        setLines(
+          inv.lines.length > 0
+            ? inv.lines.map((line) => savedLineDraft(line, inv.status === 'ENVOYEE'))
+            : [{ ...EMPTY_LINE }],
+        );
       } catch (err) {
         if (active) setError(invoiceLoadError(err));
       }
@@ -251,8 +269,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const selectedProject = projectOptions.find((project) => project.id === projectId);
   const invoiceReady = !isEdit || invoice !== null;
   const attachments = embedded?.attachments ?? invoice?.attachments ?? [];
+  const hasIssuedTrip = lines.some((line) => line.issuedTrip);
   const savedWorkTickets = invoice?.lines.some((line) => line.workTicket);
-  const hasWorkTickets = savedWorkTickets || lines.some((line) => line.workTicket);
+  const hasWorkTickets = savedWorkTickets || lines.some((line) => line.workTicket || line.doubleTrip);
   const canEditTickets =
     invoice?.status === 'BROUILLON' && Boolean(projectId && projectId === invoice.projectId);
   const usedAttachmentIds = new Set(
@@ -261,9 +280,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
   const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
-  const displayedLines = (headerOnlyInvoice?.lines.map(savedLineDraft) ?? lines).map((line) =>
-    !line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line,
-  );
+  const displayedLines = (
+    headerOnlyInvoice?.lines.map((line) => savedLineDraft(line)) ?? lines
+  ).map((line) => (!line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line));
   const selectionLoading = !invoiceReady || (clientId && !clients) || (projectId && !projects);
   const hourlyRateCents = selectedProject?.hourlyRateCents ?? null;
   const hourlyUnitPrice = hourlyRateCents === null ? null : centsToInput(hourlyRateCents);
@@ -344,10 +363,31 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       ? null
       : computeHourlyLineAmountCents(period.billableMinutes, price);
   });
+  const doubleTripRate = selectedProject?.doubleTripEnabled
+    ? selectedProject.doubleTripRateBps
+    : null;
+  const trips = displayedLines.map((line, i) => {
+    if (line.issuedTrip) return line.issuedTrip;
+    if (!line.doubleTrip) return null;
+    if (!line.workTicket?.truck.trim() || !line.workTicket.workDate) {
+      return { error: 'Le voyage en double nécessite un camion et une date de travaux.' };
+    }
+    const price = parseHourlyRate(line.unitPrice?.value ?? '');
+    if (price === null) return { error: 'Indiquez un taux horaire valide sur la ligne.' };
+    return priceDoubleTrip(
+      line.doubleTrip,
+      selectedProject,
+      workPeriods[i]?.billableMinutes ?? null,
+      price,
+    );
+  });
   const totals =
     headerOnlyInvoice ??
-    (amounts.every((amount) => amount !== null)
-      ? computeInvoiceTotalsFromAmounts(amounts)
+    (amounts.every((amount) => amount !== null) && !trips.some((trip) => trip && 'error' in trip)
+      ? computeInvoiceTotalsFromAmounts([
+          ...amounts,
+          ...trips.flatMap((trip) => (trip && 'amountCents' in trip ? [trip.amountCents] : [])),
+        ])
       : undefined);
 
   const onProjectChange = (id: string): void => {
@@ -468,7 +508,13 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           setError(`Ligne ${index + 1} — choisissez une pièce encore jointe à cette facture.`);
           return;
         }
+        const trip = trips[index];
+        if (trip && 'error' in trip) {
+          setError(`Ligne ${index + 1} — ${trip.error}`);
+          return;
+        }
         invoiceLines.push({
+          ...(line.doubleTrip !== undefined && { doubleTrip: line.doubleTrip }),
           ...(hasWorkTickets && line.id && { id: line.id }),
           ...(invoice?.status === 'BROUILLON' && (ticket || savedWorkTickets) && {
             workTicket: ticket ?? null,
@@ -512,7 +558,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         billingContactId: selectedBillingContactId || undefined,
         notes: notes.trim() || undefined,
         issueDate: issueDate ? new Date(issueDate).toISOString() : undefined,
-        dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
+        dueDate: !hasIssuedTrip && dueDate ? new Date(dueDate).toISOString() : undefined,
         lines: invoiceLines,
       };
       const inv = invoice
@@ -668,7 +714,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   if (term === '') setDueDate('');
                   else if (term !== 'custom') setDueDate(addDays(issueDate, Number(term)));
                 }}
-                disabled={submitting || !invoiceReady}
+                disabled={submitting || !invoiceReady || hasIssuedTrip}
                 className={SELECT_CLASS}
               >
                 {PAYMENT_TERMS.map((t) => (
@@ -683,7 +729,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   type="date"
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
-                  disabled={submitting || !invoiceReady}
+                  disabled={submitting || !invoiceReady || hasIssuedTrip}
                   className={`${SELECT_CLASS} mt-1`}
                 />
               )}
@@ -730,7 +776,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 aria-label={`Ligne ${i + 1}`}
                 className="grid grid-cols-12 items-end gap-2"
               >
-                {products.length > 0 && (
+                {!l.issuedTrip && products.length > 0 && (
                   <div className="col-span-12">
                     <select
                       aria-label="Choisir un produit du catalogue"
@@ -782,6 +828,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 <div className={l.workPeriod ? 'col-span-4 sm:col-span-2' : 'col-span-2'}>
                   <Input
                     id={`line-price-${i}`}
+                    readOnly={Boolean(l.issuedTrip)}
                     label={i === 0 ? 'Prix unit. ($)' : ''}
                     type="text"
                     inputMode="decimal"
@@ -814,6 +861,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   <div className="col-span-12 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <Input
                       id={`line-start-${i}`}
+                      readOnly={Boolean(l.issuedTrip)}
                       label="Début"
                       type="time"
                       value={l.workPeriod.startTime}
@@ -821,6 +869,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     />
                     <Input
                       id={`line-end-${i}`}
+                      readOnly={Boolean(l.issuedTrip)}
                       label="Fin"
                       type="time"
                       value={l.workPeriod.endTime}
@@ -828,6 +877,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     />
                     <Input
                       id={`line-lunch-${i}`}
+                      readOnly={Boolean(l.issuedTrip)}
                       label="Lunch (minutes)"
                       inputMode="numeric"
                       value={l.workPeriod.lunchMinutes}
@@ -837,6 +887,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       <OvernightFields
                         id={`validated-minutes-${i}`}
                         draft={l.workPeriod}
+                        readOnly={Boolean(l.issuedTrip)}
                         requiresManualTotal={workPeriods[i]?.requiresManualTotal}
                         onChange={(changes) => setWorkPeriod(i, changes)}
                       />
@@ -848,29 +899,50 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     )}
                   </div>
                 )}
+                {l.issuedTrip && l.workTicket && (
+                  <div className="col-span-12 rounded-lg border border-border p-3 text-sm">
+                    <p>
+                      {doubleTripDescription(l.workTicket)} · {formatBillableMinutes(l.issuedTrip.minutes)}
+                      {' · '}{formatDoubleTripRate(l.issuedTrip.rateBps)}
+                      {' · '}{formatCents(l.issuedTrip.amountCents)}
+                    </p>
+                    <p className="text-xs text-muted">{ISSUED_DOUBLE_TRIP_ERROR}</p>
+                  </div>
+                )}
                 {canEditTickets && (
-                  <WorkTicketFields
-                    index={i}
-                    projectId={projectId}
-                    lineId={l.id}
-                    ticket={l.workTicket}
-                    attachments={attachments}
-                    usedIds={usedAttachmentIds}
-                    onChange={(workTicket) => {
-                      const previous = l.workTicket;
-                      const number = previous?.number?.trim();
-                      // Le premier scan complète le bon sur lequel le total a été validé.
-                      if (
-                        previous?.workDate !== workTicket?.workDate ||
-                        previous?.truck !== workTicket?.truck ||
-                        (number && number !== workTicket?.number?.trim()) ||
-                        (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
-                      ) {
-                        setWorkPeriod(i, { validatedMinutes: undefined });
-                      }
-                      setLine(i, { workTicket });
-                    }}
-                  />
+                  <>
+                    <WorkTicketFields
+                      index={i}
+                      projectId={projectId}
+                      lineId={l.id}
+                      ticket={l.workTicket}
+                      attachments={attachments}
+                      usedIds={usedAttachmentIds}
+                      onChange={(workTicket) => {
+                        const previous = l.workTicket;
+                        const number = previous?.number?.trim();
+                        // Le premier scan complète le bon sur lequel le total a été validé.
+                        if (
+                          previous?.workDate !== workTicket?.workDate ||
+                          previous?.truck !== workTicket?.truck ||
+                          (number && number !== workTicket?.number?.trim()) ||
+                          (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
+                        ) {
+                          setWorkPeriod(i, { validatedMinutes: undefined });
+                        }
+                        setLine(i, { workTicket });
+                      }}
+                    />
+                    <DoubleTripFields
+                      index={i}
+                      rateBps={l.workPeriod && l.workTicket ? doubleTripRate : null}
+                      input={l.doubleTrip}
+                      preview={trips[i]}
+                      billableMinutes={workPeriods[i]?.billableMinutes}
+                      showErrors={showWorkPeriodErrors}
+                      onChange={(doubleTrip) => setLine(i, { doubleTrip })}
+                    />
+                  </>
                 )}
               </div>
             ))}
