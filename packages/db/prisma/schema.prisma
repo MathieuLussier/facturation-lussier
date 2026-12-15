@@ -225,6 +225,7 @@ model InvoiceEmailReservation {
   reference            String?
   sequenceYear         Int?
   sequenceNo           Int?
+  needsVerification    Boolean  @default(false)
   acceptedAttemptOrder BigInt?
   acceptedAt           DateTime?
   acceptedRecipients   String[] @default([])
@@ -382,6 +383,9 @@ model Purchase {
   declaredGstCreditCents Int?
   declaredQstCreditCents Int?
   receiptRef             String?
+  receiptId              String?
+  receiptFileName        String?
+  receiptMimeType        String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 

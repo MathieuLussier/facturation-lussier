@@ -91,6 +91,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     const response = await create([manual, hourly]).expect(201);
     const created = response.body as Invoice;
     expect(created).toMatchObject({
+      emailNeedsVerification: false,
       subtotalCents: 118163,
       lines: [
         { ...manual, amountCents: 9750 },
@@ -106,6 +107,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     );
     const saved = result.body as Invoice;
     expect(saved).toMatchObject({
+      emailNeedsVerification: false,
       subtotalCents: 117941,
       lines: [
         { ...manual, amountCents: 9750 },

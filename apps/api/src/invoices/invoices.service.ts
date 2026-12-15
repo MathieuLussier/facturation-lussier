@@ -342,10 +342,10 @@ export class InvoicesService {
         createdById,
         lines: { create: lines },
       },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
 
-    return toInvoice({ ...row, statusHistory: [] });
+    return toInvoice(row);
   }
 
   private async lockForMutation(tx: Prisma.TransactionClient, id: string) {
@@ -535,7 +535,7 @@ export class InvoicesService {
       const invoice = await this.lockForMutation(tx, id);
       if (invoice.status !== 'BROUILLON') {
         throw new ConflictException(
-          'Seules les factures en brouillon peuvent être supprimées. Archivez plutôt cette facture.',
+          'Cette facture n’est plus un brouillon et ne peut pas être supprimée. Actualisez la page.',
         );
       }
       // La cascade supprime les lignes, puis les fichiers sont retirés du disque.
