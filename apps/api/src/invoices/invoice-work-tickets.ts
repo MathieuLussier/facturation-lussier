@@ -133,6 +133,15 @@ export async function resolveWorkTickets(
       'Rouvrez le formulaire pour confirmer le retrait des bons de travail.',
     );
   }
+  await lockWorkAttachments(tx, invoiceId, attachmentIds);
+  return values;
+}
+
+export async function lockWorkAttachments(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  attachmentIds: Set<string>,
+) {
   if (attachmentIds.size) {
     // Une suppression simultanée attend la fin de cette sauvegarde.
     const owned = await tx.$queryRaw<{ id: string }[]>`
@@ -144,5 +153,4 @@ export async function resolveWorkTickets(
       throw new BadRequestException('Choisissez une pièce jointe de cette facture.');
     }
   }
-  return values;
 }

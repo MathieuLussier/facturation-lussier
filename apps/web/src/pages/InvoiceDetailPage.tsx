@@ -16,6 +16,7 @@ import {
 } from '@facturation/core';
 import {
   archiveInvoice,
+  attachWorkTicket,
   cancelInvoice,
   deleteInvoice,
   downloadInvoicePdf,
@@ -122,6 +123,26 @@ export function InvoiceDetailPage() {
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
     );
   }, [id, invoiceData, refreshAttempt]);
+
+  const associateTicket = async (lineId: string, attachmentId: string): Promise<void> => {
+    if (!invoice || invoice.id !== id || busy) return;
+    setBusy(true);
+    try {
+      const saved = await attachWorkTicket(invoice, lineId, attachmentId);
+      setInvoice((current) => {
+        if (current?.id !== saved.id) return current;
+        return current.attachments === invoice.attachments
+          ? saved
+          : { ...saved, attachments: current.attachments };
+      });
+      notify('Bon associé à l’intervention. Aucun courriel envoyé.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Actualisez la facture avant de réessayer.', 'error');
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
@@ -350,6 +371,18 @@ export function InvoiceDetailPage() {
     });
     closeEditing(saved.id);
   };
+
+  const canAttachTicket =
+    invoice?.status === 'ENVOYEE' &&
+    invoice.id === id &&
+    invoice.projectId &&
+    !invoice.archivedAt &&
+    !invoice.paidAt &&
+    !staleInvoice;
+  const linkedIds = new Set(invoice?.lines.map((line) => line.workTicket?.attachmentId));
+  const availableTickets = invoice?.attachments?.filter(
+    (item) => item.invoiceId === id && !linkedIds.has(item.id),
+  ) ?? [];
 
   const sendWarning = invoice && invoiceSendWarning(invoice);
   const canSend =
@@ -612,8 +645,20 @@ export function InvoiceDetailPage() {
                               ticket={l.workTicket}
                               attachments={invoice.attachments ?? []}
                               compare={invoice.status === 'BROUILLON'}
+                              available={availableTickets}
+                              disabled={busy || loadingEdit}
+                              onAssociate={
+                                canAttachTicket && !l.workTicket.attachmentId
+                                  ? (attachmentId) => void associateTicket(l.id, attachmentId)
+                                  : undefined
+                              }
                               onPreview={(attachment) =>
-                                previewAttachment(attachment, invoice.status === 'BROUILLON' ? l : undefined)
+                                previewAttachment(
+                                  attachment,
+                                  invoice.status === 'BROUILLON' || !l.workTicket?.attachmentId
+                                    ? l
+                                    : undefined,
+                                )
                               }
                             />
                           ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
