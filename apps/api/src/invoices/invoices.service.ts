@@ -342,10 +342,10 @@ export class InvoicesService {
         createdById,
         lines: { create: lines },
       },
-      include: INCLUDE_FULL,
+      include: INCLUDE_DETAIL,
     });
 
-    return toInvoice({ ...row, statusHistory: [] });
+    return toInvoice(row);
   }
 
   private async lockForMutation(tx: Prisma.TransactionClient, id: string) {

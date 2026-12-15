@@ -26,6 +26,7 @@ import {
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
 import { invoiceLoadError } from '../lib/invoice-errors';
+import { invoiceSendWarning } from '../lib/invoice-view';
 import { showInvoicePdf } from '../lib/invoice-pdf';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
@@ -346,7 +347,9 @@ export function InvoiceDetailPage() {
     closeEditing(saved.id);
   };
 
-  const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
+  const sendWarning = invoice && invoiceSendWarning(invoice);
+  const canSend =
+    invoice !== null && !sendWarning && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
   const openEmailComposer = (mode: 'send' | 'remind'): void => {
     if (
       emailActionsDisabled ||
@@ -424,6 +427,7 @@ export function InvoiceDetailPage() {
               />
               <InvoiceActionsMenu
                 invoice={invoice}
+                canSend={canSend}
                 busy={busy || loadingEdit}
                 editDisabled={refreshing}
                 emailActionsDisabled={emailActionsDisabled}
@@ -449,6 +453,17 @@ export function InvoiceDetailPage() {
             overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {sendWarning && (
+        <div role="alert" className="rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <h2 className="font-semibold">{sendWarning}</h2>
+          <p className="text-sm">
+            {invoice?.emailNeedsVerification
+              ? 'Le serveur de courriel n’a confirmé ni l’acceptation ni le refus du message. Le numéro reste réservé. Vérifiez l’envoi manuellement.'
+              : 'Un envoi peut être en cours. Actualisez la fiche et vérifiez la tentative avec votre équipe.'}
+          </p>
         </div>
       )}
 
@@ -529,6 +544,12 @@ export function InvoiceDetailPage() {
                   <dt className="text-muted">Référence</dt>
                   <dd className="text-right text-fg">{invoice.reference ?? '—'}</dd>
                 </div>
+                {invoice.reservedReference && (
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted">Référence réservée</dt>
+                    <dd className="text-right font-medium text-fg">{invoice.reservedReference}</dd>
+                  </div>
+                )}
               </dl>
 
               {/* Dates */}

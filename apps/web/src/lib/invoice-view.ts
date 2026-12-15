@@ -15,6 +15,12 @@ export function formatInvoiceNumber(n: number): string {
   return `FAC-${String(n).padStart(4, '0')}`;
 }
 
+export function invoiceSendWarning(invoice: Invoice): string | null {
+  if (invoice.emailNeedsVerification) return 'Envoi à vérifier';
+  if (invoice.emailSendBlocked) return 'Vérification requise, aucun nouvel envoi possible';
+  return null;
+}
+
 export interface DueLabelResult {
   text: string;
   overdue: boolean;

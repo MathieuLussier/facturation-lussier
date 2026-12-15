@@ -46,7 +46,7 @@ const draft: Invoice = {
 
 async function mockInvoiceApi(
   page: Page,
-  outcomes: Array<'SUCCEEDED' | 'FAILED'>,
+  outcomes: Array<'SUCCEEDED' | 'FAILED' | 'UNCONFIRMED' | 'BLOCKED'>,
   initialInvoice: Invoice = draft,
 ) {
   await mockBrowserResume(page.context(), test.info().project.use.baseURL!);
@@ -69,14 +69,18 @@ async function mockInvoiceApi(
       if (!outcome) return route.fulfill({ status: 500 });
       const { to, subject } = route.request().postDataJSON();
       const succeeded = outcome === 'SUCCEEDED';
+      const blocked = outcome === 'UNCONFIRMED' || outcome === 'BLOCKED';
       invoice = {
         ...invoice,
+        emailNeedsVerification: outcome === 'UNCONFIRMED',
+        emailSendBlocked: blocked,
+        reservedReference: blocked ? 'FAC-2026-0001' : null,
         ...(succeeded && { status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
         emailTrace: {
           attemptedAt: succeeded ? successTime : failureTime,
           recipients: [to],
           subject,
-          outcome,
+          outcome: succeeded ? 'SUCCEEDED' : 'FAILED',
           errorMessage: succeeded ? null : internalDetail,
           lastSuccessAt: succeeded ? successTime : (invoice.emailTrace?.lastSuccessAt ?? null),
         },
@@ -98,6 +102,56 @@ async function compose(page: Page, to: string, subject: string) {
   await dialog.getByLabel('Objet').fill(subject);
   return dialog;
 }
+
+const neutralWarning = 'Vérification requise, aucun nouvel envoi possible';
+
+for (const outcome of ['UNCONFIRMED', 'BLOCKED'] as const) {
+  const warning = outcome === 'UNCONFIRMED' ? 'Envoi à vérifier' : neutralWarning;
+  test(`conserve « ${warning} » sans renvoyer à l’actualisation`, async ({ page }) => {
+    let sends = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === `/api${invoicePath}/send`)
+        sends++;
+    });
+    await mockInvoiceApi(page, [outcome]);
+    const dialog = await compose(page, 'incertain@example.test', 'Essai fictif');
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    await send.click();
+    await expect(dialog.getByRole('alert')).toHaveText(warning);
+    await expect(send).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+
+    const alert = page.getByRole('alert').filter({ hasText: warning });
+    await expect(alert).toBeVisible();
+    await page.reload();
+    await expect(alert).toBeVisible();
+    if (outcome === 'UNCONFIRMED') {
+      await expect(alert).toContainText('Le numéro reste réservé');
+    } else {
+      await expect(page.getByText('Envoi à vérifier')).toHaveCount(0);
+    }
+    await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
+    await expect(page.getByText('Référence réservée').locator('..')).toContainText('FAC-2026-0001');
+    await expect(page.getByText('Référence', { exact: true }).locator('..')).toContainText('—');
+    await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Envoyer par courriel' })).toHaveCount(0);
+    expect(sends).toBe(1);
+  });
+}
+
+test('la référence seule ne bloque pas la finalisation d’une acceptation', async ({ page }) => {
+  await mockInvoiceApi(page, [], {
+    ...draft,
+    emailNeedsVerification: false,
+    emailSendBlocked: false,
+    reservedReference: 'FAC-2026-0001',
+  });
+  await expect(page.getByText('Référence réservée')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toBeEnabled();
+});
 
 test('actualise le dernier essai après un rejet et conserve la saisie du composeur', async ({
   page,
@@ -146,6 +200,7 @@ test('actualise le dernier essai après un rejet et conserve la saisie du compos
   await expect(page.getByText(internalDetail)).toBeHidden();
   await expect(trace.locator('time')).toHaveAttribute('datetime', failureTime);
   await expect(trace).not.toContainText('Dernier envoi réussi');
+  await expect(page.getByText('Envoi à vérifier')).toHaveCount(0);
   expect(sendRequests).toBe(1);
 });
 

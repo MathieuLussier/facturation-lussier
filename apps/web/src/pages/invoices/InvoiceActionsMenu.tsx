@@ -18,6 +18,7 @@ interface InvoiceActionsMenuProps {
   invoice: Invoice;
   busy?: boolean;
   editDisabled?: boolean;
+  canSend: boolean;
   emailActionsDisabled: boolean;
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
@@ -63,6 +64,7 @@ export function InvoiceActionsMenu({
   invoice,
   busy,
   editDisabled,
+  canSend,
   emailActionsDisabled,
   onRecordPayment,
   onCancelInvoice,
@@ -96,8 +98,6 @@ export function InvoiceActionsMenu({
     setOpen(false);
     fn();
   };
-
-  const canSend = invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE';
 
   return (
     <div ref={ref} className="relative inline-block">
