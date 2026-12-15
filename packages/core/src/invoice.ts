@@ -56,7 +56,23 @@ export interface InvoiceWorkTicket {
   attachmentId?: string;
 }
 
+export const ISSUED_DOUBLE_TRIP_ERROR =
+  'Après envoi, le voyage en double, son tarif horaire et sa plage de travail doivent rester inchangés.';
+
+export interface DoubleTripInput {
+  minutes: number;
+  /** Contrôle de concurrence uniquement. Le serveur consulte le chantier pour le calcul. */
+  expectedRateBps: number;
+}
+
+export interface DoubleTrip {
+  minutes: number;
+  rateBps: number;
+  amountCents: number;
+}
+
 export interface InvoiceLine {
+  doubleTrip?: DoubleTrip;
   workTicket?: InvoiceWorkTicket;
   id: string;
   description: string;
@@ -180,7 +196,12 @@ export interface UpdateInvoiceRequest {
   issueDate?: string;
   dueDate?: string | null;
   notes?: string | null;
-  lines?: (CreateInvoiceLineInput & { id?: string; workTicket?: InvoiceWorkTicket | null })[];
+  lines?: (CreateInvoiceLineInput & {
+    id?: string;
+    workTicket?: InvoiceWorkTicket | null;
+    /** Omettre pour conserver la saisie, envoyer null pour la retirer. */
+    doubleTrip?: DoubleTripInput | null;
+  })[];
 }
 
 export interface RecordInvoicePaymentRequest {
@@ -255,8 +276,52 @@ export function validateInvoiceWorkPeriod(
   return { billableMinutes: duration - lunchMinutes };
 }
 
-export function computeHourlyLineAmountCents(minutes: number, unitPriceCents: number): number {
-  return Math.round((minutes * unitPriceCents) / 60);
+export function computeHourlyLineAmountCents(
+  minutes: number,
+  unitPriceCents: number,
+  rateBps = 10_000,
+): number {
+  // Toutes les valeurs restent entières jusqu’à la division finale, même pour la majoration.
+  return Math.round((minutes * unitPriceCents * rateBps) / (60 * 10_000));
+}
+
+export function priceDoubleTrip(
+  input: DoubleTripInput,
+  project: Pick<Project, 'doubleTripEnabled' | 'doubleTripRateBps'> | null | undefined,
+  billableMinutes: number | null,
+  unitPriceCents: number,
+): DoubleTrip | { error: string } {
+  const rateBps = project?.doubleTripRateBps;
+  if (!project?.doubleTripEnabled || rateBps == null) {
+    return {
+      error: 'Le chantier doit autoriser les voyages en double et préciser le pourcentage.',
+    };
+  }
+  if (rateBps !== input.expectedRateBps) {
+    return { error: 'Le pourcentage du chantier a changé. Vérifiez le voyage en double.' };
+  }
+  const { minutes } = input;
+  if (!Number.isInteger(minutes) || minutes <= 0 || minutes % 15 !== 0) {
+    return { error: 'Saisissez une durée positive par tranches de 15 minutes.' };
+  }
+  if (billableMinutes === null || minutes > billableMinutes) {
+    return {
+      error: 'Le voyage en double doit être inclus dans la durée facturable de la ligne horaire.',
+    };
+  }
+  return {
+    minutes,
+    rateBps,
+    amountCents: computeHourlyLineAmountCents(minutes, unitPriceCents, rateBps),
+  };
+}
+
+export function formatDoubleTripRate(rateBps: number): string {
+  return (rateBps / 100).toLocaleString('fr-CA') + ' %';
+}
+
+export function doubleTripDescription(ticket: InvoiceWorkTicket): string {
+  return `Voyage en double · ${ticket.truck} · ${ticket.workDate}`;
 }
 
 export function formatBillableMinutes(minutes: number): string {

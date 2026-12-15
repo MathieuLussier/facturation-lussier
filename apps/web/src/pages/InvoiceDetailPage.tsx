@@ -1,8 +1,10 @@
-import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
   formatBillableMinutes,
+  doubleTripDescription,
+  formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
@@ -14,6 +16,7 @@ import {
 } from '@facturation/core';
 import {
   archiveInvoice,
+  attachWorkTicket,
   cancelInvoice,
   deleteInvoice,
   downloadInvoicePdf,
@@ -120,6 +123,26 @@ export function InvoiceDetailPage() {
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
     );
   }, [id, invoiceData, refreshAttempt]);
+
+  const associateTicket = async (lineId: string, attachmentId: string): Promise<void> => {
+    if (!invoice || invoice.id !== id || busy) return;
+    setBusy(true);
+    try {
+      const saved = await attachWorkTicket(invoice, lineId, attachmentId);
+      setInvoice((current) => {
+        if (current?.id !== saved.id) return current;
+        return current.attachments === invoice.attachments
+          ? saved
+          : { ...saved, attachments: current.attachments };
+      });
+      notify('Bon associé à l’intervention. Aucun courriel envoyé.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Actualisez la facture avant de réessayer.', 'error');
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
@@ -348,6 +371,18 @@ export function InvoiceDetailPage() {
     });
     closeEditing(saved.id);
   };
+
+  const canAttachTicket =
+    invoice?.status === 'ENVOYEE' &&
+    invoice.id === id &&
+    invoice.projectId &&
+    !invoice.archivedAt &&
+    !invoice.paidAt &&
+    !staleInvoice;
+  const linkedIds = new Set(invoice?.lines.map((line) => line.workTicket?.attachmentId));
+  const availableTickets = invoice?.attachments?.filter(
+    (item) => item.invoiceId === id && !linkedIds.has(item.id),
+  ) ?? [];
 
   const sendWarning = invoice && invoiceSendWarning(invoice);
   const canSend =
@@ -601,26 +636,48 @@ export function InvoiceDetailPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {invoice.lines.map((l) => (
-                    <tr key={l.id} className="text-fg">
-                      <td className="px-4 py-3">
-                        {l.description}
-                        {l.workTicket ? (
-                          <WorkTicketDetail
-                            ticket={l.workTicket}
-                            attachments={invoice.attachments ?? []}
-                            compare={invoice.status === 'BROUILLON'}
-                            onPreview={(attachment) =>
-                              previewAttachment(attachment, invoice.status === 'BROUILLON' ? l : undefined)
-                            }
-                          />
-                        ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
-                          <p className="mt-1 text-xs text-muted">Pièce manquante</p>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
-                    </tr>
+                    <Fragment key={l.id}>
+                      <tr className="text-fg">
+                        <td className="px-4 py-3">
+                          {l.description}
+                          {l.workTicket ? (
+                            <WorkTicketDetail
+                              ticket={l.workTicket}
+                              attachments={invoice.attachments ?? []}
+                              compare={invoice.status === 'BROUILLON'}
+                              available={availableTickets}
+                              disabled={busy || loadingEdit}
+                              onAssociate={
+                                canAttachTicket && !l.workTicket.attachmentId
+                                  ? (attachmentId) => void associateTicket(l.id, attachmentId)
+                                  : undefined
+                              }
+                              onPreview={(attachment) =>
+                                previewAttachment(
+                                  attachment,
+                                  invoice.status === 'BROUILLON' || !l.workTicket?.attachmentId
+                                    ? l
+                                    : undefined,
+                                )
+                              }
+                            />
+                          ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
+                            <p className="mt-1 text-xs text-muted">Pièce manquante</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
+                      </tr>
+                      {l.doubleTrip && l.workTicket && (
+                        <tr className="text-fg">
+                          <td className="px-4 py-3">{doubleTripDescription(l.workTicket)}</td>
+                          <td className="px-4 py-3 text-right">{formatBillableMinutes(l.doubleTrip.minutes)}</td>
+                          <td className="px-4 py-3 text-right">{formatDoubleTripRate(l.doubleTrip.rateBps)}</td>
+                          <td className="px-4 py-3 text-right">{formatCents(l.doubleTrip.amountCents)}</td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
