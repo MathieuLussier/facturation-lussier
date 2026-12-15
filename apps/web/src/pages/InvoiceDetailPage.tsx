@@ -314,7 +314,7 @@ export function InvoiceDetailPage() {
       const latest = await getInvoice(invoice.id, {
         signal: request.signal,
         cache: 'no-store',
-        requireComplete: staleInvoice !== null,
+        requireComplete: true,
       });
       if (request.signal.aborted) return;
       setInvoice((current) => {
@@ -330,7 +330,9 @@ export function InvoiceDetailPage() {
       }
       setEditingInvoice(latest);
     } catch (err) {
-      if (!request.signal.aborted) notify(invoiceLoadError(err), 'error');
+      if (request.signal.aborted) return;
+      markInvoiceStale(invoice.id);
+      notify(invoiceLoadError(err), 'error');
     } finally {
       if (editLoad.current === request) {
         editLoad.current = null;
