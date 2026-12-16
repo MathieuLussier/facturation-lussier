@@ -21,6 +21,8 @@ const request = require('supertest') as (app: unknown) => import('supertest').Su
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as () => import('express').RequestHandler;
 import { AppModule } from '../app.module';
+import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from './auth.service';
 
 /** Guard no-op qui laisse passer toutes les requetes (bypass throttler pour tests). */
@@ -121,6 +123,134 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
   // POST /auth/login
   // -------------------------------------------------------------------------
+
+  it('réinitialise un compte admissible et révoque ses sessions à la confirmation', async () => {
+    const email = `reset-${Date.now()}@example.invalid`;
+    const password = 'Fictif-initial-81';
+    const nextPassword = 'Fictif-modifie-81';
+    const user = await authService.createUser({ email, name: 'Essai 81', password, role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address });
+    const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: nextPassword });
+    const login = (value: string) => api.post('/auth/login').send({ email, password: value });
+    try {
+      const session = await login(password).expect(200);
+      const absent = await ask('inconnu@example.invalid').expect(204);
+      expect(mail).toHaveBeenCalledTimes(0);
+      const known = await ask(email).expect(204);
+      expect(known.text).toBe(absent.text);
+      await ask(email).expect(204);
+      expect(mail).toHaveBeenCalledTimes(1);
+      const firstToken = mail.mock.calls[0][1];
+      await login(password).expect(200);
+      await db.user.update({ where: { id: user.id }, data: { resetExpiresAt: new Date(0) } });
+      await confirm(firstToken).expect(400);
+      await ask(email).expect(204);
+      const token = mail.mock.calls[1][1];
+      await api.post('/auth/password-reset/confirm').send({ token, password: 'court' }).expect(400);
+      await confirm(token).expect(204);
+      await confirm(token).expect(400);
+      await login(password).expect(401);
+      await api.get('/auth/me').set('Authorization', `Bearer ${session.body.accessToken}`).expect(401);
+      await api.post('/auth/refresh').set('X-Session-Resume', session.body.resumeProof)
+        .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`).expect(401);
+      await login(nextPassword).expect(200);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('permet une nouvelle demande après un refus certain et conserve un lien incertain', async () => {
+    const email = `reprise-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Reprise', password: 'Essai-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset')
+      .mockRejectedValueOnce(new PasswordResetNotDelivered()).mockRejectedValue(new Error());
+    const release = jest.spyOn(authService, 'releasePasswordReset');
+    const ask = () => request(app.getHttpServer()).post('/auth/password-reset/request').send({ email }).expect(204);
+    try {
+      const refused = await ask();
+      expect(release).toHaveBeenCalledTimes(1);
+      await release.mock.results[0].value;
+      const unknown = await ask();
+      expect(unknown.text).toBe(refused.text);
+      expect(mail).toHaveBeenCalledTimes(2);
+      await authService.releasePasswordReset(mail.mock.calls[0][1]);
+      await ask();
+      expect(mail).toHaveBeenCalledTimes(2);
+      await request(app.getHttpServer()).post('/auth/password-reset/confirm')
+        .send({ token: mail.mock.calls[1][1], password: 'Modifie-fictif' }).expect(204);
+    } finally {
+      release.mockRestore();
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('préserve le lien pour la même adresse et l’efface au changement ou à la désactivation', async () => {
+    const email = `edition-${Date.now()}@example.invalid`;
+    const newEmail = `nouvelle-${email}`;
+    const user = await authService.createUser({ email, name: 'Édition', password: 'Initial-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      const admin = await api.post('/auth/login').send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }).expect(200);
+      const edit = (fields: object) => api.patch(`/users/${user.id}`)
+        .set('Authorization', `Bearer ${admin.body.accessToken}`).send(fields).expect(200);
+      const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address }).expect(204);
+      const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: 'Modifie-fictif' });
+      const reservation = () => db.user.findUniqueOrThrow({
+        where: { id: user.id }, select: { resetTokenHash: true, resetExpiresAt: true },
+      });
+      const cleared = { resetTokenHash: null, resetExpiresAt: null };
+      await ask(email);
+      const initial = await reservation();
+      expect(initial.resetExpiresAt).toBeInstanceOf(Date);
+      await edit({ email: email.toUpperCase(), name: 'Nouveau nom' });
+      expect(await reservation()).toEqual(initial);
+      await confirm(mail.mock.calls[0][1]).expect(204);
+
+      await ask(email);
+      await edit({ email: newEmail });
+      expect(await reservation()).toEqual(cleared);
+      await confirm(mail.mock.calls[1][1]).expect(400);
+
+      await ask(newEmail);
+      await edit({ isActive: false });
+      expect(await reservation()).toEqual(cleared);
+      await edit({ isActive: true });
+      await confirm(mail.mock.calls[2][1]).expect(400);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it.each([
+    ['ascii', 'a'.repeat(72)],
+    ['unicode', 'é'.repeat(36)],
+  ])('refuse 73 octets puis accepte 72 avec le même lien (%s)', async (suffix, valid) => {
+    const email = `octets-${suffix}-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Essai', password: 'Initial-fictif', role: 'MEMBER' });
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      await api.post('/auth/password-reset/request').send({ email }).expect(204);
+      const token = mail.mock.calls[0][1];
+      const confirm = (password: string) => api.post('/auth/password-reset/confirm').send({ token, password });
+      const refused = await confirm(valid + 'a').expect(400);
+      expect(refused.body.message).toBe('Le nouveau mot de passe doit contenir au maximum 72 octets UTF-8.');
+      await confirm(valid).expect(204);
+      await confirm(valid).expect(400);
+    } finally {
+      mail.mockRestore();
+      await app.get(PrismaService).client.user.delete({ where: { id: user.id } });
+    }
+  });
 
   describe('POST /auth/login', () => {
     it('200 + accessToken + cookie refresh httpOnly avec identifiants valides', async () => {

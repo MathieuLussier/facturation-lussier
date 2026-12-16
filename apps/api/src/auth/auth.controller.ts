@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Post,
   Req,
   Res,
@@ -20,6 +21,8 @@ import type { AuthTokens, MeResponse } from '@facturation/core';
 import { AuthService } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
+import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
+import { ConfirmPasswordResetDto, RequestPasswordResetDto } from './dto/password-reset.dto';
 import { LoginDto } from './dto/login.dto';
 import type { AuthenticatedSession } from './jwt.strategy';
 
@@ -40,7 +43,35 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly config: ConfigService,
+    private readonly mail: MailService,
   ) {}
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Post('password-reset/request')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async requestPasswordReset(@Body() dto: RequestPasswordResetDto): Promise<void> {
+    const email = dto.email.toLowerCase();
+    const token = await this.authService.issuePasswordReset(email);
+    if (token) {
+      void this.mail.sendPasswordReset(email, token).catch(async (error: unknown) => {
+        if (error instanceof PasswordResetNotDelivered) {
+          await this.authService.releasePasswordReset(token);
+        }
+        Logger.warn('Échec de livraison du courriel de réinitialisation.', 'AuthController');
+      }).catch(() => {
+        Logger.warn('Libération du lien de réinitialisation non confirmée.', 'AuthController');
+      });
+    }
+  }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Post('password-reset/confirm')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  confirmPasswordReset(@Body() dto: ConfirmPasswordResetDto): Promise<void> {
+    return this.authService.confirmPasswordReset(dto.token, dto.password);
+  }
 
   // ---------------------------------------------------------------------------
   // POST /auth/login

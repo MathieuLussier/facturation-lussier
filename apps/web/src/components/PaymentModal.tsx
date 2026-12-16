@@ -48,37 +48,13 @@ export function PaymentModal({ open, onClose, totalCents, onConfirm, busy }: Pay
         <p className="text-sm text-fg">
           Montant à régler en totalité <strong>{formatCents(totalCents)}</strong>
         </p>
-        <div className="flex flex-col gap-1">
-          <label htmlFor="pay-date" className="text-sm font-medium text-fg">
-            Date du paiement
-          </label>
-          <input
-            id="pay-date"
-            type="date"
-            value={paidAt}
-            onChange={(e) => setPaidAt(e.target.value)}
-            disabled={busy}
-            className={FIELD_CLASS}
-          />
-        </div>
-        <div className="flex flex-col gap-1">
-          <label htmlFor="pay-method" className="text-sm font-medium text-fg">
-            Mode de paiement
-          </label>
-          <select
-            id="pay-method"
-            value={method}
-            onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-            disabled={busy}
-            className={FIELD_CLASS}
-          >
-            {PAYMENT_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {PAYMENT_METHOD_LABEL[m]}
-              </option>
-            ))}
-          </select>
-        </div>
+        <PaymentFields
+          paidAt={paidAt}
+          setPaidAt={setPaidAt}
+          method={method}
+          setMethod={setMethod}
+          busy={busy}
+        />
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             Annuler
@@ -94,5 +70,57 @@ export function PaymentModal({ open, onClose, totalCents, onConfirm, busy }: Pay
         </div>
       </div>
     </Modal>
+  );
+}
+
+export function PaymentFields({
+  paidAt,
+  setPaidAt,
+  method,
+  setMethod,
+  busy,
+  grouped,
+}: {
+  paidAt: string;
+  setPaidAt: (value: string) => void;
+  method: PaymentMethod;
+  setMethod: (value: PaymentMethod) => void;
+  busy?: boolean;
+  grouped?: boolean;
+}) {
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <label htmlFor="pay-date" className="text-sm font-medium text-fg">
+          {grouped ? 'Date réelle de réception' : 'Date du paiement'}
+        </label>
+        <input
+          id="pay-date"
+          type="date"
+          value={paidAt}
+          onChange={(e) => setPaidAt(e.target.value)}
+          disabled={busy}
+          className={FIELD_CLASS}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <label htmlFor="pay-method" className="text-sm font-medium text-fg">
+          Mode de paiement
+        </label>
+        <select
+          id="pay-method"
+          value={method}
+          onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+          disabled={busy}
+          className={FIELD_CLASS}
+        >
+          {PAYMENT_METHODS.map((m) => (
+            <option key={m} value={m}>
+              {PAYMENT_METHOD_LABEL[m]}
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
   );
 }

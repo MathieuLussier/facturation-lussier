@@ -7,6 +7,7 @@ import { AppLayout } from './components/AppLayout';
 import { ToastProvider } from './components/Toast';
 import { ConfirmProvider } from './components/Confirm';
 import { HomePage } from './pages/HomePage';
+import { PasswordResetPage } from './pages/PasswordResetPage';
 import { LoginPage } from './pages/LoginPage';
 import { UsersPage } from './pages/UsersPage';
 import { ClientsPage } from './pages/ClientsPage';
@@ -40,6 +41,9 @@ const app = (
         <Routes>
           {/* Route publique */}
           <Route path="/login" element={<LoginPage />} />
+
+          <Route path="/mot-de-passe-oublie" element={<PasswordResetPage confirm={false} />} />
+          <Route path="/reinitialisation" element={<PasswordResetPage confirm />} />
 
           {/* Routes protégées sous la coquille d'application */}
           <Route

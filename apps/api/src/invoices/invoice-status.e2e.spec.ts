@@ -219,6 +219,99 @@ describe('Actions de facture (PostgreSQL)', () => {
       .toMatch(/;"2026-02-03";"CHEQUE"$/);
   });
 
+  function groupPayment() {
+    return request(app.getHttpServer()).post('/invoices/payments').set('Authorization', authorization);
+  }
+
+  const deposit = { paidAt: '2026-12-11', paymentMethod: 'DEPOT_DIRECT' };
+
+  function selection(invoice: Awaited<ReturnType<typeof createInvoice>>) {
+    return {
+      id: invoice.id,
+      amountCents: invoice.totalCents,
+      expectedUpdatedAt: invoice.updatedAt.toISOString(),
+    };
+  }
+
+  it('valide la session, le mode, la date et chaque sélection avant tout paiement', async () => {
+    const sent = await createInvoice('ENVOYEE', true);
+    const item = selection(sent);
+    const body = { ...deposit, invoices: [item] };
+    await request(app.getHttpServer()).post('/invoices/payments').send(body).expect(401);
+    for (const invalid of [
+      { paymentMethod: 'INCONNU' },
+      { paidAt: '2026-02-30' },
+      { invoices: [] },
+      { invoices: [item, item] },
+      { invoices: [item, { ...item, id: 'autre', expectedUpdatedAt: undefined }] },
+      { invoices: [{ ...item, amountCents: -1 }] },
+      { invoices: [null] },
+    ]) {
+      await groupPayment().send({ ...body, ...invalid }).expect(400);
+    }
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toEqual(sent);
+    expect(await history(sent.id)).toEqual([]);
+  });
+
+  it('signale les factures inadmissibles et les changements sans écraser de paiement', async () => {
+    const sent = () => createInvoice('ENVOYEE', true);
+    const changed = await sent();
+    const amount = await sent();
+    const paid = await sent();
+    const other = await sent();
+    const draft = await createInvoice('BROUILLON', true);
+    const cancelled = await createInvoice('ANNULEE', true);
+    const inconsistent = await db.invoice.update({
+      where: { id: (await sent()).id },
+      data: { paidAt, paymentMethod: 'CHEQUE' },
+    });
+    const correction = await request(app.getHttpServer())
+      .patch(`/invoices/${changed.id}`)
+      .set('Authorization', authorization)
+      .send({ notes: 'Correction fictive', expectedUpdatedAt: changed.updatedAt.toISOString() })
+      .expect(200);
+    expect(correction.body).toMatchObject({ status: changed.status, totalCents: changed.totalCents });
+    await action(paid.id, 'payment').send(payment).expect(200);
+    const before = await db.invoice.findUniqueOrThrow({ where: { id: paid.id } });
+    const invoices = [
+      selection(changed),
+      { ...selection(amount), amountCents: amount.totalCents - 1 },
+      ...[paid, draft, cancelled, inconsistent, other].map(selection),
+    ];
+    const response = await groupPayment().send({ ...deposit, invoices }).expect(200);
+    expect(response.body).toEqual([
+      { id: changed.id, recorded: false, reason: expect.stringContaining('modifiée') },
+      { id: amount.id, recorded: false, reason: expect.stringContaining('intégral') },
+      ...[paid, draft, cancelled, inconsistent].map(({ id }) => ({
+        id, recorded: false, reason: expect.any(String),
+      })),
+      { id: other.id, recorded: true },
+    ]);
+    for (const invoice of [amount, draft, cancelled, inconsistent, before]) {
+      expect(await db.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).toEqual(invoice);
+    }
+    expect(await history(paid.id)).toHaveLength(1);
+    expect(await history(changed.id)).toEqual([]);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: changed.id } })).toMatchObject({
+      status: 'ENVOYEE', notes: 'Correction fictive', paidAt: null, paymentMethod: null,
+    });
+    expect(await history(other.id)).toEqual([
+      expect.objectContaining({ previousStatus: 'ENVOYEE', newStatus: 'PAYEE', actorId: userId }),
+    ]);
+  });
+
+  it('sérialise deux confirmations concurrentes et conserve une seule transition', async () => {
+    const sent = await createInvoice('ENVOYEE', true);
+    const body = { ...deposit, invoices: [selection(sent)] };
+    const responses = await Promise.all([groupPayment().send(body), groupPayment().send(body)]);
+    expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+    expect(responses.map(({ body }) => body[0].recorded).sort()).toEqual([false, true]);
+    expect(await history(sent.id)).toHaveLength(1);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: sent.id } })).toMatchObject({
+      paidAt: new Date(deposit.paidAt), paymentMethod: deposit.paymentMethod, status: 'PAYEE',
+    });
+  });
+
   it('annule une facture envoyée en préservant sa référence, ses dates et ses montants', async () => {
     const sent = await createInvoice('ENVOYEE');
     await request(app.getHttpServer()).patch(`/invoices/${sent.id}/cancel`).expect(401);

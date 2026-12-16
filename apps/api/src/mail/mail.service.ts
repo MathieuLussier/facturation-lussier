@@ -37,6 +37,8 @@ function isConfirmedRejection(error: unknown): boolean {
   );
 }
 
+export class PasswordResetNotDelivered extends Error {}
+
 export interface SendMailOptions {
   to: string;
   subject: string;
@@ -98,6 +100,28 @@ export class MailService {
       transport: this.transporter,
       testRecipient: mode === 'demo' ? this.getTestRecipient() : null,
     };
+  }
+
+  async sendPasswordReset(email: string, token: string): Promise<void> {
+    let submitted = false;
+    try {
+      const { transport, testRecipient } = this.getRouting();
+      if (testRecipient && testRecipient !== email) throw new PasswordResetNotDelivered();
+      const origin = this.config.get<string>('WEB_ORIGIN');
+      if (!origin) throw new PasswordResetNotDelivered();
+      const link = new URL('/reinitialisation', origin);
+      link.hash = token;
+      submitted = true;
+      await transport.sendMail({
+        from: this.from,
+        to: { name: '', address: email },
+        subject: 'Réinitialisation du mot de passe',
+        text: `Choisissez votre nouveau mot de passe dans les 15 minutes : ${link.href}`,
+      });
+    } catch (error) {
+      if (!submitted || isConfirmedRejection(error)) throw new PasswordResetNotDelivered();
+      throw new Error('Livraison de la réinitialisation non confirmée.');
+    }
   }
 
   async sendInvoiceEmail(opts: SendMailOptions): Promise<string[]> {

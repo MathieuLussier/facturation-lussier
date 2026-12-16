@@ -1,12 +1,15 @@
 import 'reflect-metadata';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { ConfigService } from '@nestjs/config';
-import type { AuthUser } from '@facturation/core';
+import type { AuthUser, Invoice } from '@facturation/core';
 import { PrismaClient } from '@prisma/client';
 import * as nodemailer from 'nodemailer';
 import PDFDocument from 'pdfkit';
 import type { IssuerService } from '../issuer/issuer.service';
 import { INVOICE_EMAIL_ERROR, MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { attachmentAbsPath } from './attachments/attachment-storage';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoiceNumberingService } from './invoice-numbering.service';
 import { InvoicePdfService } from './invoice-pdf.service';
@@ -103,6 +106,271 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   });
 
   afterAll(() => db.$disconnect());
+
+  describe('Deux onglets sur la même facture', () => {
+    const firstPool = new PrismaClient();
+    afterAll(() => firstPool.$disconnect());
+
+    const line = { description: 'Transport', quantity: 1, unitPriceCents: 10000 };
+    const contents = Buffer.from('Bon fictif');
+    const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
+    const issue = () => mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail, sender);
+    const correction = (expectedUpdatedAt: string) => ({
+      expectedUpdatedAt,
+      notes: 'Note corrigée',
+      lines: [{ ...line, quantity: 2 }],
+      dueDate: dueDate.toISOString(),
+    });
+    let path: string;
+
+    beforeEach(async () => {
+      const storedName = `bon-${invoiceId}.pdf`;
+      path = attachmentAbsPath(storedName);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, contents, { flag: 'wx' });
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          notes: 'Note initiale',
+          lines: { create: { ...line, amountCents: 10000 } },
+          attachments: {
+            create: {
+              storedName,
+              fileName: 'bon.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: contents.length,
+            },
+          },
+        },
+      });
+      sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
+    });
+
+    afterEach(async () => {
+      await rm(path, { force: true });
+    });
+
+    async function expectPersisted(saved: Invoice) {
+      expect(saved.attachments).toMatchObject([
+        { fileName: 'bon.pdf', sizeBytes: contents.length },
+      ]);
+      expect(await read()).toEqual(saved);
+      expect(await readFile(path)).toEqual(contents);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    }
+
+    // Le premier onglet a lu la fiche et sa transaction est ouverte. L’autre
+    // valide son action avant que PostgreSQL ne relise la facture sous verrou.
+    function firstTab(transition: () => Promise<void>) {
+      const paused = firstPool.$extends({
+        query: {
+          async $queryRaw({ args, query }) {
+            await transition();
+            return query(args);
+          },
+        },
+      });
+      return new InvoicesService({ client: paused } as PrismaService);
+    }
+
+    it('conserve le brouillon émis pendant la suppression et invite à actualiser', async () => {
+      const draft = await read();
+      expect(draft.deletable).toBe(true);
+      let issued!: Invoice;
+      const tab = firstTab(async () => {
+        await issue();
+        issued = await read();
+      });
+      await expect(tab.remove(invoiceId)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringMatching(/actualis/i),
+      });
+      expect(issued).toMatchObject({
+        status: 'ENVOYEE',
+        reference: expect.stringMatching(/^FAC-/),
+        deletable: false,
+        lines: draft.lines,
+        notes: draft.notes,
+        totalCents: draft.totalCents,
+        dueDate: draft.dueDate,
+        attachments: draft.attachments,
+        emailTrace: { outcome: 'SUCCEEDED' },
+        statusHistory: [{ previousStatus: 'BROUILLON', newStatus: 'ENVOYEE' }],
+      });
+      await expectPersisted(issued);
+    });
+
+    it.each(['PAYEE', 'ANNULEE'] as const)(
+      'préserve la facture devenue %s pendant la modification',
+      async (status) => {
+        await issue();
+        // La suite CSV compare les pages des factures payées actives en parallèle.
+        if (status === 'PAYEE') await invoices.archive(invoiceId);
+        const sent = await read();
+        expect(sent.editable).toBe(true);
+        let saved!: Invoice;
+        const tab = firstTab(async () => {
+          saved =
+            status === 'PAYEE'
+              ? await invoices.recordPayment(
+                  invoiceId,
+                  {
+                    amountCents: sent.totalCents,
+                    paidAt: '2026-02-03',
+                    paymentMethod: 'CHEQUE',
+                  },
+                  sender,
+                )
+              : await invoices.cancel(invoiceId, sender);
+        });
+        await expect(tab.update(invoiceId, correction(sent.updatedAt))).rejects.toMatchObject({
+          status: 409,
+          message: expect.stringMatching(/ne peut plus être modifiée/),
+        });
+        expect(saved).toMatchObject({
+          status,
+          editable: false,
+          reference: sent.reference,
+          paymentMethod: status === 'PAYEE' ? 'CHEQUE' : null,
+          paidAt: status === 'PAYEE' ? '2026-02-03T00:00:00.000Z' : null,
+          notes: sent.notes,
+          lines: sent.lines,
+          totalCents: sent.totalCents,
+          dueDate: sent.dueDate,
+          attachments: sent.attachments,
+          emailTrace: sent.emailTrace,
+        });
+        await expectPersisted(saved);
+      },
+    );
+
+    it('corrige les autres lignes sans réévaluer le voyage émis ni remplacer le PDF transmis', async () => {
+      const project = await db.project.create({
+        data: {
+          companyId: clientId,
+          name: 'Chantier fictif',
+          doubleTripEnabled: true,
+          doubleTripRateBps: 2000,
+        },
+      });
+      const draft = await read();
+      const service = {
+        description: 'Transport A',
+        workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+        quantity: 9,
+        unitPriceCents: 13273,
+      };
+      const dated = '2030-01-20T14:30:00.000Z';
+      const prepared = await invoices.update(invoiceId, {
+        expectedUpdatedAt: draft.updatedAt,
+        projectId: project.id,
+        dueDate: dated,
+        lines: [line, service],
+      });
+      const id = prepared.lines[1]!.id;
+      await invoices.update(invoiceId, {
+        expectedUpdatedAt: prepared.updatedAt,
+        projectId: project.id,
+        dueDate: dated,
+        lines: [
+          line,
+          {
+            ...service,
+            id,
+            workTicket: {
+              truck: 'A',
+              workDate: '2026-12-14',
+              attachmentId: draft.attachments![0]!.id,
+            },
+            doubleTrip: { minutes: 180, expectedRateBps: 2000 },
+          },
+        ],
+      });
+      const renderer = new InvoicePdfService();
+      const generate = jest.spyOn(renderer, 'generate');
+      await mailing.sendInvoice(invoiceId, firstEmail, renderer, issuer, mail, sender);
+      const sent = await read();
+      const transmitted = sendMail.mock.calls[0]![0].attachments[0].content as Buffer;
+      const original = Buffer.from(transmitted);
+      expect(original.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(sent.lines[1]!.doubleTrip).toEqual({ minutes: 180, rateBps: 2000, amountCents: 7964 });
+      await db.project.update({ where: { id: project.id }, data: { doubleTripRateBps: 2500 } });
+      const saved = await invoices.update(invoiceId, {
+        expectedUpdatedAt: sent.updatedAt,
+        projectId: project.id,
+        notes: 'Note corrigée',
+        lines: [
+          { ...service, id, description: 'Libellé corrigé' },
+          { ...line, quantity: 2 },
+        ],
+      });
+      expect(saved).toMatchObject({
+        status: 'ENVOYEE',
+        reference: sent.reference,
+        dueDate: dated,
+        emailTrace: sent.emailTrace,
+        statusHistory: sent.statusHistory,
+        attachments: sent.attachments,
+        notes: 'Note corrigée',
+        subtotalCents: 119457 + 7964 + 20000,
+        project: { doubleTripRateBps: 2500 },
+      });
+      expect(saved.lines[0]).toEqual({ ...sent.lines[1], description: 'Libellé corrigé' });
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(generate.mock.calls[0]![0].lines[1]!.description).toBe(service.description);
+      expect(transmitted.equals(original)).toBe(true);
+      await expectPersisted(saved);
+    });
+
+    it('préserve l’annulation validée pendant le rattachement du bon signé', async () => {
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          project: { create: { companyId: clientId, name: 'Chantier fictif' } },
+          lines: {
+            updateMany: {
+              where: {},
+              data: { workTruck: 'B', workDate: new Date('2026-12-11') },
+            },
+          },
+        },
+      });
+      await issue();
+      const sent = await read();
+      let cancelled!: Invoice;
+      const tab = firstTab(async () => {
+        cancelled = await invoices.cancel(invoiceId, sender);
+      });
+      await expect(
+        tab.attachWorkTicket(invoiceId, sent.lines[0].id, {
+          attachmentId: sent.attachments![0].id,
+          expectedUpdatedAt: sent.updatedAt,
+        }),
+      ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/actualis/i) });
+      expect(cancelled).toMatchObject({
+        status: 'ANNULEE',
+        lines: sent.lines,
+        emailTrace: sent.emailTrace,
+      });
+      await expectPersisted(cancelled);
+    });
+
+    it('autorise la correction avant paiement sans renvoi ni changement d’échéance', async () => {
+      await issue();
+      const sent = await read();
+      const saved = await invoices.update(invoiceId, correction(sent.updatedAt));
+      expect(saved).toMatchObject({
+        status: 'ENVOYEE',
+        notes: 'Note corrigée',
+        lines: [{ ...line, quantity: 2, amountCents: 20000 }],
+        dueDate: sent.dueDate,
+        attachments: sent.attachments,
+        emailTrace: sent.emailTrace,
+        statusHistory: sent.statusHistory,
+      });
+      await expectPersisted(saved);
+    });
+  });
 
   it.each(['demo', 'production'])('route la facture et le rappel en mode %s', async (mode) => {
     const box = 'capture@example.test';

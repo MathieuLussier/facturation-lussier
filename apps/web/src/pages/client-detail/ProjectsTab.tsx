@@ -26,6 +26,8 @@ interface ProjectFields {
   status: ProjectStatus;
   notes: string;
   hourlyRate: string;
+  doubleTripEnabled: boolean;
+  doubleTripRate: string;
   billingContacts: BillingContactOption[];
 }
 
@@ -34,6 +36,8 @@ const EMPTY_PROJECT: ProjectFields = {
   status: 'ACTIF',
   notes: '',
   hourlyRate: '',
+  doubleTripEnabled: false,
+  doubleTripRate: '',
   billingContacts: [],
 };
 
@@ -77,6 +81,8 @@ export function ProjectsTab({
       status: p.status,
       notes: p.notes ?? '',
       hourlyRate: p.hourlyRateCents === null ? '' : centsToInput(p.hourlyRateCents),
+      doubleTripEnabled: p.doubleTripEnabled,
+      doubleTripRate: p.doubleTripRateBps == null ? '' : String(p.doubleTripRateBps / 100).replace('.', ','),
       billingContacts: p.billingContacts,
     });
     setFormError('');
@@ -102,6 +108,16 @@ export function ProjectsTab({
       setFormError(HOURLY_RATE_ERROR);
       return;
     }
+    const rate = fields.doubleTripEnabled ? fields.doubleTripRate.trim() : '';
+    const [whole, fraction = ''] = rate.split(/[.,]/);
+    const doubleTripRateBps = rate ? Number(whole) * 100 + Number(fraction.padEnd(2, '0')) : null;
+    if (
+      doubleTripRateBps !== null &&
+      (!/^\d+(?:[.,]\d{1,2})?$/.test(rate) || doubleTripRateBps > 10_000)
+    ) {
+      setFormError('Saisissez un pourcentage entre 0 et 100 avec au plus deux décimales.');
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
@@ -112,6 +128,12 @@ export function ProjectsTab({
         status: fields.status,
         notes: trim(fields.notes),
         ...(hourlyRateCents !== editingProject?.hourlyRateCents ? { hourlyRateCents } : {}),
+        ...(fields.doubleTripEnabled !== editingProject?.doubleTripEnabled && {
+          doubleTripEnabled: fields.doubleTripEnabled,
+        }),
+        ...(fields.doubleTripEnabled && doubleTripRateBps !== editingProject?.doubleTripRateBps && {
+          doubleTripRateBps,
+        }),
         billingContactIds: fields.billingContacts.map(({ id }) => id),
       };
       if (editingProject) {
@@ -269,6 +291,26 @@ export function ProjectsTab({
             onChange={(e) => setFields((prev) => ({ ...prev, hourlyRate: e.target.value }))}
             disabled={submitting}
           />
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={fields.doubleTripEnabled}
+              disabled={submitting}
+              onChange={(e) => setFields({ ...fields, doubleTripEnabled: e.target.checked })}
+            />
+            Le chantier paie les voyages en double
+          </label>
+          {fields.doubleTripEnabled && (
+            <Input
+              id="project-double-trip-rate"
+              label="Majoration pour voyage en double (%)"
+              inputMode="decimal"
+              placeholder="Taux inconnu"
+              value={fields.doubleTripRate}
+              onChange={(e) => setFields({ ...fields, doubleTripRate: e.target.value })}
+              disabled={submitting}
+            />
+          )}
           <div className="flex flex-col gap-1">
             <label htmlFor="project-status" className="text-sm font-medium text-fg">
               Statut

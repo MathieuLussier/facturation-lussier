@@ -8,6 +8,9 @@ import {
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
+  priceDoubleTrip,
+  type DoubleTripInput,
+  type Project,
   validateInvoiceWorkPeriod,
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
@@ -17,6 +20,8 @@ import {
   type InvoiceStatus,
   type Paginated,
   type RecordInvoicePaymentRequest,
+  type RecordInvoicePaymentsRequest,
+  type InvoicePaymentResult,
   type UpdateInvoiceRequest,
 } from '@facturation/core';
 import type { Prisma } from '@prisma/client';
@@ -26,7 +31,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
-import { resolveWorkTickets } from './invoice-work-tickets';
+import type { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
+import { lockWorkAttachments, resolveWorkTickets } from './invoice-work-tickets';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -43,9 +49,15 @@ interface ListParams {
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
 
-function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
+function priceInvoiceLine(
+  line: CreateInvoiceLineInput,
+  position: number,
+  trip?: DoubleTripInput | null,
+  project?: Pick<Project, 'doubleTripEnabled' | 'doubleTripRateBps'> | null,
+): Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput {
   const { description, quantity, unitPriceCents, workPeriod } = line;
   if (workPeriod === undefined) {
+    if (trip) throw new BadRequestException('Le voyage en double nécessite une plage horaire.');
     return {
       description,
       quantity,
@@ -58,8 +70,17 @@ function priceInvoiceLine(line: CreateInvoiceLineInput, position: number) {
   if ('error' in period) {
     throw new BadRequestException(`Ligne ${position + 1} — ${period.error}`);
   }
+  const supplement = trip && priceDoubleTrip(trip, project, period.billableMinutes, unitPriceCents);
+  if (supplement && 'error' in supplement) {
+    throw new BadRequestException(`Ligne ${position + 1} — ${supplement.error}`);
+  }
   return {
     description,
+    ...(supplement && {
+      doubleTripMinutes: supplement.minutes,
+      doubleTripRateBps: supplement.rateBps,
+      doubleTripAmountCents: supplement.amountCents,
+    }),
     quantity: period.billableMinutes / 60,
     unitPriceCents,
     amountCents: computeHourlyLineAmountCents(period.billableMinutes, unitPriceCents),
@@ -324,7 +345,7 @@ export class InvoicesService {
       }
     }
 
-    const lines = data.lines.map(priceInvoiceLine);
+    const lines = data.lines.map((line, i) => priceInvoiceLine(line, i));
     const totals = computeInvoiceTotalsFromAmounts(lines.map((line) => line.amountCents));
 
     const row = await db.invoice.create({
@@ -356,9 +377,11 @@ export class InvoicesService {
         clientId: string;
         projectId: string | null;
         updatedAt: Date;
+        archivedAt: Date | null;
+        paidAt: Date | null;
       }>
     >`
-      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt"
+      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt", "archivedAt", "paidAt"
       FROM "invoices" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!current) throw new NotFoundException('Facture introuvable');
@@ -372,37 +395,118 @@ export class InvoicesService {
     return current;
   }
 
+  async attachWorkTicket(
+    id: string,
+    lineId: string,
+    { attachmentId, expectedUpdatedAt }: AttachWorkTicketDto,
+  ): Promise<Invoice> {
+    const row = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockForMutation(tx, id);
+      if (
+        current.status !== 'ENVOYEE' ||
+        current.paidAt ||
+        current.archivedAt ||
+        !current.projectId ||
+        current.updatedAt.toISOString() !== expectedUpdatedAt
+      ) {
+        throw new ConflictException('Rattachement impossible sur cette facture. Actualisez la page.');
+      }
+
+      await lockWorkAttachments(tx, id, new Set([attachmentId]));
+      const used = await tx.invoiceLine.findUnique({
+        where: { workAttachmentId_invoiceId: { invoiceId: id, workAttachmentId: attachmentId } },
+        select: { id: true },
+      });
+      if (used) {
+        throw new ConflictException('Cette pièce est déjà associée. Actualisez la page.');
+      }
+
+      // Le verrou de la facture sérialise aussi les corrections et les autres rattachements.
+      const { count } = await tx.invoiceLine.updateMany({
+        where: {
+          id: lineId,
+          invoiceId: id,
+          workTruck: { not: '' },
+          workDate: { not: null },
+          workAttachmentId: null,
+        },
+        data: { workAttachmentId: attachmentId },
+      });
+      if (!count) {
+        throw new ConflictException('Intervention absente ou déjà documentée. Actualisez la page.');
+      }
+      return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
+    });
+    return toInvoice(row);
+  }
+
   async recordPayment(
     id: string,
     payment: RecordInvoicePaymentRequest,
     actor: InvoiceStatusActor,
   ): Promise<Invoice> {
-    const paidAt = new Date(payment.paidAt);
-    if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
-
     const row = await this.prisma.client.$transaction(async (tx) => {
-      const current = await this.lockForMutation(tx, id);
-      if (current.status !== 'ENVOYEE') {
-        throw new ConflictException('Seules les factures envoyées peuvent être encaissées.');
-      }
-      if (payment.amountCents !== current.totalCents) {
-        throw new ConflictException(
-          'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
-        );
-      }
-      const paid = await tx.invoice.update({
-        where: { id },
-        data: {
-          status: 'PAYEE',
-          paidAt,
-          paymentMethod: payment.paymentMethod,
-        },
-        select: { status: true },
-      });
-      await recordInvoiceStatusTransition(tx, id, current.status, paid.status, actor);
+      await this.applyPayment(tx, id, payment, actor);
       return tx.invoice.findUniqueOrThrow({ where: { id }, include: INCLUDE_DETAIL });
     });
     return toInvoice(row);
+  }
+
+  async recordPayments(
+    { paidAt, paymentMethod, invoices }: RecordInvoicePaymentsRequest,
+    actor: InvoiceStatusActor,
+  ): Promise<InvoicePaymentResult[]> {
+    const results: InvoicePaymentResult[] = [];
+    // Une transaction par facture, historique inclus. Un conflit n'annule pas les autres paiements.
+    for (const { id, amountCents, expectedUpdatedAt } of invoices) {
+      try {
+        await this.prisma.client.$transaction((tx) =>
+          this.applyPayment(tx, id, { paidAt, paymentMethod, amountCents }, actor, expectedUpdatedAt),
+        );
+        results.push({ id, recorded: true });
+      } catch (error) {
+        if (!(error instanceof ConflictException || error instanceof NotFoundException)) throw error;
+        results.push({ id, recorded: false, reason: error.message });
+      }
+    }
+    return results;
+  }
+
+  private async applyPayment(
+    tx: Prisma.TransactionClient,
+    id: string,
+    payment: RecordInvoicePaymentRequest,
+    actor: InvoiceStatusActor,
+    expectedUpdatedAt?: string,
+  ): Promise<void> {
+    const paidAt = new Date(payment.paidAt);
+    if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Date de paiement invalide.');
+
+    const current = await this.lockForMutation(tx, id);
+    if (current.status !== 'ENVOYEE') {
+      const reasons = {
+        PAYEE: 'Cette facture est déjà payée.',
+        ANNULEE: 'Cette facture a été annulée.',
+        BROUILLON: 'Un brouillon ne peut pas être encaissé.',
+      };
+      throw new ConflictException(reasons[current.status]);
+    }
+    if (payment.amountCents !== current.totalCents) {
+      throw new ConflictException(
+        'Le paiement doit régler le montant intégral de la facture. Vérifiez le total et réessayez.',
+      );
+    }
+    if (expectedUpdatedAt !== undefined && current.updatedAt.toISOString() !== expectedUpdatedAt) {
+      throw new ConflictException(
+        'Facture modifiée depuis la sélection. Vérifiez-la avant de la sélectionner à nouveau.',
+      );
+    }
+    const paid = await tx.invoice.updateMany({
+      where: { id, paidAt: null, paymentMethod: null },
+      data: { status: 'PAYEE', paidAt, paymentMethod: payment.paymentMethod },
+    });
+    if (paid.count !== 1) throw new ConflictException('Un paiement est déjà enregistré.');
+    await recordInvoiceStatusTransition(tx, id, current.status, 'PAYEE', actor);
   }
 
   async cancel(id: string, actor: InvoiceStatusActor): Promise<Invoice> {
@@ -445,8 +549,10 @@ export class InvoicesService {
 
       let clientId = data.clientId || current.clientId;
       // Un projet fourni détermine l'entreprise.
+      const project = data.projectId
+        ? await tx.project.findUnique({ where: { id: data.projectId } })
+        : null;
       if (data.projectId) {
-        const project = await tx.project.findUnique({ where: { id: data.projectId } });
         if (!project) throw new NotFoundException('Projet introuvable');
         clientId = project.companyId;
       }
@@ -484,8 +590,14 @@ export class InvoicesService {
 
       const projectId = data.projectId ?? null;
       const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
-      const pricedLines = lines.map((line, i) => ({ ...priceInvoiceLine(line, i), ...tickets[i] }));
-      const totals = computeInvoiceTotalsFromAmounts(pricedLines.map((line) => line.amountCents));
+      const hasIssuedTrip = tickets.some((ticket) => ticket.doubleTripMinutes != null);
+      const pricedLines = lines.map((line, i) => {
+        const { doubleTrip, ...ticket } = tickets[i]!;
+        return { ...priceInvoiceLine(line, i, doubleTrip, project), ...ticket };
+      });
+      const totals = computeInvoiceTotalsFromAmounts(
+        pricedLines.map((line) => line.amountCents + (line.doubleTripAmountCents ?? 0)),
+      );
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
         where: { id },
@@ -494,7 +606,8 @@ export class InvoicesService {
           projectId: data.projectId ?? null,
           billingContactId: data.billingContactId ?? null,
           issueDate,
-          dueDate,
+          // Conserver l’échéance exacte de la version émise lors d’une simple correction.
+          dueDate: hasIssuedTrip ? undefined : dueDate,
           notes: data.notes ?? null,
           updatedAt,
           subtotalCents: totals.subtotalCents,
@@ -535,7 +648,7 @@ export class InvoicesService {
       const invoice = await this.lockForMutation(tx, id);
       if (invoice.status !== 'BROUILLON') {
         throw new ConflictException(
-          'Seules les factures en brouillon peuvent être supprimées. Archivez plutôt cette facture.',
+          'Cette facture n’est plus un brouillon et ne peut pas être supprimée. Actualisez la page.',
         );
       }
       // La cascade supprime les lignes, puis les fichiers sont retirés du disque.

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -8,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import type { AuthTokens, AuthUser } from '@facturation/core';
+import { passwordResetLengthError, type AuthTokens, type AuthUser } from '@facturation/core';
 import type { Prisma } from '@facturation/db';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -251,7 +252,7 @@ export class AuthService {
 
   // Le même verrou sérialise la connexion, la rotation et la révocation avec
   // l'UPDATE utilisateur de la réinitialisation du mot de passe.
-  private async lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  async lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
     await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${userId} FOR UPDATE`;
   }
 
@@ -344,10 +345,55 @@ export class AuthService {
     });
   }
 
+  async issuePasswordReset(email: string): Promise<string | null> {
+    const now = new Date();
+    const token = crypto.randomBytes(32).toString('base64url');
+    // Une seule demande par compte pendant la validité du lien. Les répétitions
+    // préservent le lien déjà envoyé et ne modifient pas le droit de connexion.
+    const issued = await this.prisma.client.user.updateMany({
+      where: {
+        email, isActive: true,
+        OR: [{ resetExpiresAt: null }, { resetExpiresAt: { lte: now } }],
+      },
+      data: { resetTokenHash: hashToken(token), resetExpiresAt: new Date(now.getTime() + 15 * 60_000) },
+    });
+    return issued.count ? token : null;
+  }
+
+  async releasePasswordReset(token: string): Promise<void> {
+    // Un refus tardif ne doit jamais annuler une demande plus récente.
+    await this.prisma.client.user.updateMany({
+      where: { resetTokenHash: hashToken(token) },
+      data: { resetTokenHash: null, resetExpiresAt: null },
+    });
+  }
+
+  async confirmPasswordReset(token: string, password: string): Promise<void> {
+    const lengthError = passwordResetLengthError(password);
+    if (lengthError) throw new BadRequestException(lengthError);
+    const resetTokenHash = hashToken(token);
+    const invalid = () => new BadRequestException('Lien invalide ou expiré.');
+    const user = await this.prisma.client.user.findUnique({
+      where: { resetTokenHash },
+      select: { id: true, isActive: true, resetExpiresAt: true },
+    });
+    if (!user?.isActive || !user.resetExpiresAt || user.resetExpiresAt <= new Date()) throw invalid();
+    const passwordHash = await this.hashPassword(password);
+    await this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, user.id);
+      const changed = await tx.user.updateMany({
+        where: { id: user.id, isActive: true, resetTokenHash, resetExpiresAt: { gt: new Date() } },
+        data: { passwordHash, resetTokenHash: null, resetExpiresAt: null },
+      });
+      if (!changed.count) throw invalid();
+      await this.revokeSessions(tx, user.id);
+    });
+  }
+
   async setUserPassword(userId: string, newPassword: string): Promise<void> {
     const passwordHash = await this.hashPassword(newPassword);
     await this.prisma.client.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: userId }, data: { passwordHash } });
+      await tx.user.update({ where: { id: userId }, data: { passwordHash, resetTokenHash: null, resetExpiresAt: null } });
       await this.revokeSessions(tx, userId);
     });
   }

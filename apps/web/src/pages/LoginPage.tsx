@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import { LogIn } from 'lucide-react';
 import { ApiError, ApiNetworkError } from '../lib/api';
@@ -140,6 +140,7 @@ export function LoginPage() {
                 {loading ? 'Connexion…' : 'Se connecter'}
               </Button>
             </form>
+            <Link to="/mot-de-passe-oublie" className="text-brand underline">Mot de passe oublié</Link>
           </div>
         </Card>
       </div>

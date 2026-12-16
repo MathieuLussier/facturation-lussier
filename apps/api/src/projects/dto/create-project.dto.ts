@@ -1,5 +1,7 @@
 import {
   IsArray,
+  IsBoolean,
+  ValidateIf,
   IsIn,
   IsInt,
   IsOptional,
@@ -35,6 +37,16 @@ export class CreateProjectDto {
   @Min(0)
   @Max(MAX_PROJECT_HOURLY_RATE_CENTS)
   hourlyRateCents?: number | null;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  doubleTripEnabled?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10_000)
+  doubleTripRateBps?: number | null;
 
   @IsOptional()
   @IsArray({ message: 'billingContactIds doit être un tableau' })

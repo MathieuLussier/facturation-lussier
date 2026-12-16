@@ -354,4 +354,101 @@ test('sélectionne les contacts du chantier et conserve le contact du client à 
       billingContactId: null,
     });
   });
+
+  await test.step('propose le destinataire du détail authentifié sans envoyer', async () => {
+    const sends: string[] = [];
+    await page.route('**/api/invoices/*/{send,remind}', (route) => {
+      sends.push(route.request().url());
+      return route.abort();
+    });
+    const checkRecipient = async (id: string, email: string) => {
+      const detail = page.waitForResponse(`**/api/invoices/${id}`);
+      await page.goto(`/invoices/${id}`);
+      expect(await (await detail).json()).toMatchObject({
+        clientId: client.id,
+        client: { id: client.id, email: 'initial@example.test' },
+        projectId: projectB.id,
+        project: { id: projectB.id, companyId: client.id },
+      });
+      await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Composer le courriel' });
+      await expect(dialog.getByLabel('À', { exact: true })).toHaveValue(email);
+      await expect(dialog.getByRole('radio')).toHaveCount(0);
+      await expect(dialog.getByRole('region', { name: 'Récapitulatif avant envoi' })).toContainText(
+        email,
+      );
+      await dialog.getByRole('button', { name: 'Annuler' }).click();
+    };
+
+    await read(patch(`clients/${client.id}`, { email: 'initial@example.test' }));
+    const inherited = await post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: projectB.id,
+      lines,
+    });
+    expect(inherited.billingContactId).toBeNull();
+    await checkRecipient(inherited.id, 'initial@example.test');
+    await read(patch(`contacts/${selectedContact.id}`, { email: 'chantier@example.test' }));
+    const duplicate = contacts[1]!;
+    const second = contacts[2]!;
+    await read(patch(`contacts/${duplicate.id}`, { email: 'chantier@example.test' }));
+    await read(
+      patch(`projects/${projectB.id}`, {
+        billingContactIds: [selectedContact.id, duplicate.id, second.id],
+      }),
+    );
+    await checkRecipient(inherited.id, 'chantier@example.test');
+
+    await read(patch(`contacts/${second.id}`, { email: 'second@example.test' }));
+    // Relire le chantier depuis la fiche, puis rouvrir le composeur du même brouillon.
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await page.getByRole('button', { name: 'Annuler les modifications' }).click();
+    const open = page.getByRole('button', { name: 'Envoyer par courriel' });
+    const dialog = page.getByRole('dialog', { name: 'Composer le courriel' });
+    const to = dialog.getByLabel('À', { exact: true });
+    const selected = dialog.getByRole('radio', { checked: true });
+    await open.click();
+    await expect(to).toHaveValue('');
+    await expect(selected).toHaveCount(0);
+    await expect(dialog.getByRole('radio')).toHaveCount(2);
+    await dialog.getByRole('radio', { name: 'second@example.test' }).check();
+    await expect(to).toHaveValue('second@example.test');
+    await expect(dialog.getByRole('region', { name: 'Récapitulatif avant envoi' })).toContainText(
+      'second@example.test',
+    );
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+    await open.click();
+    await expect(to).toHaveValue('');
+    await expect(selected).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+    // Une réponse tronquée à l'ouverture ne doit pas faire disparaître les deux choix.
+    await page.route(
+      `**/api/invoices/${inherited.id}`,
+      async (route) => {
+        const response = await route.fetch();
+        const detail = await response.json();
+        delete detail.project.billingContacts;
+        await route.fulfill({ response, json: detail });
+      },
+      { times: 1 },
+    );
+    const edit = page.getByRole('button', { name: 'Modifier', exact: true });
+    await edit.click();
+    await expect(page.getByRole('button', { name: 'Actualiser la facture' })).toBeVisible();
+    await expect(open).toBeDisabled();
+    await expect(dialog).toBeHidden();
+    await edit.click();
+    await page.getByRole('button', { name: 'Annuler les modifications' }).click();
+    await open.click();
+    await expect(to).toHaveValue('');
+    await expect(selected).toHaveCount(0);
+    await expect(dialog.getByRole('radio', { name: 'chantier@example.test' })).toBeVisible();
+    await expect(dialog.getByRole('radio', { name: 'second@example.test' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+
+    expect((await get<Invoice>(`invoices/${inherited.id}`)).billingContactId).toBeNull();
+    await read(patch(`contacts/${clientContact.id}`, { email: 'choix@example.test' }));
+    await checkRecipient(created.id, 'choix@example.test');
+    expect(sends).toEqual([]);
+  });
 });
