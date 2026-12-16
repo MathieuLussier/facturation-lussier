@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ARCHIVED_PROJECT_INVOICE_ERROR,
   computeHourlyLineAmountCents,
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
@@ -325,15 +326,26 @@ export class InvoicesService {
   }
 
   async create(data: CreateInvoiceRequest, createdById: string): Promise<Invoice> {
-    const db = this.prisma.client;
+    return this.prisma.client.$transaction((tx) => this.createDraft(tx, data, createdById));
+  }
+
+  private async createDraft(
+    db: Prisma.TransactionClient,
+    data: CreateInvoiceRequest,
+    createdById: string,
+  ): Promise<Invoice> {
     let clientId = data.clientId;
 
     // Si un projet est fourni, l'entreprise est dérivée du projet.
     if (data.projectId) {
-      const project = await db.project.findUnique({ where: { id: data.projectId } });
+      // Sérialiser la création avec un archivage concurrent jusqu’à l’insertion.
+      const [project] = await db.$queryRaw<Array<{ companyId: string; archivedAt: Date | null }>>`
+        SELECT "companyId", "archivedAt" FROM "projects" WHERE "id" = ${data.projectId} FOR SHARE
+      `;
       if (!project) {
         throw new NotFoundException('Projet introuvable');
       }
+      if (project.archivedAt) throw new ConflictException(ARCHIVED_PROJECT_INVOICE_ERROR);
       clientId = project.companyId;
     }
 

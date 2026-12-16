@@ -1,4 +1,4 @@
-import { ISSUED_DOUBLE_TRIP_ERROR } from '@facturation/core';
+import { ARCHIVED_PROJECT_INVOICE_ERROR, ISSUED_DOUBLE_TRIP_ERROR } from '@facturation/core';
 import { ApiError, ApiNetworkError } from './api';
 
 const RETRY_NETWORK = 'Vérifiez votre connexion Internet et réessayez.';
@@ -37,6 +37,7 @@ export function invoiceSaveError(error: unknown, isEdit: boolean): string {
       case 404:
         return 'Une donnée de la facture est introuvable. Vérifiez le client et le projet sélectionnés.';
       case 409:
+        if (!isEdit && error.message === ARCHIVED_PROJECT_INVOICE_ERROR) return error.message;
         if (error.message === ISSUED_DOUBLE_TRIP_ERROR) return error.message;
         return 'La facture a changé ou ne peut plus être modifiée. Copiez votre saisie avant d’annuler, puis rouvrez la facture pour vérifier la version enregistrée.';
     }
@@ -70,6 +71,11 @@ export function invoiceSendError(error: unknown): string {
         return 'Facture introuvable. Revenez à la liste des factures.';
       case 409:
         return 'Le courriel ne peut pas être envoyé. Vérifiez l’état de la facture.';
+      case 503:
+        if (error.code === 'INVOICE_EMAIL_NOT_ATTEMPTED') {
+          return 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.';
+        }
+        break;
       case 429:
         return 'Trop de tentatives d’envoi. Patientez avant de réessayer.';
     }
