@@ -71,6 +71,11 @@ export function invoiceSendError(error: unknown): string {
         return 'Facture introuvable. Revenez à la liste des factures.';
       case 409:
         return 'Le courriel ne peut pas être envoyé. Vérifiez l’état de la facture.';
+      case 503:
+        if (error.code === 'INVOICE_EMAIL_NOT_ATTEMPTED') {
+          return 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.';
+        }
+        break;
       case 429:
         return 'Trop de tentatives d’envoi. Patientez avant de réessayer.';
     }

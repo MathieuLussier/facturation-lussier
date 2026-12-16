@@ -103,6 +103,34 @@ async function compose(page: Page, to: string, subject: string) {
   return dialog;
 }
 
+test('un refus avant transport conserve le brouillon et la saisie sans créer de référence', async ({ page }) => {
+  await mockInvoiceApi(page, []);
+  let sends = 0;
+  await page.route(`**/api${invoicePath}/send`, (route) => {
+    sends++;
+    return route.fulfill({
+      status: 503,
+      json: { code: 'INVOICE_EMAIL_NOT_ATTEMPTED', message: internalDetail },
+    });
+  });
+  const dialog = await compose(page, 'fiction@example.test', 'Objet à conserver');
+  await dialog.locator('#send-body').fill('Corps à conserver');
+  await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.',
+  );
+  await expect(dialog.getByLabel('À', { exact: true })).toHaveValue('fiction@example.test');
+  await expect(dialog.getByLabel('Objet')).toHaveValue('Objet à conserver');
+  await expect(dialog.locator('#send-body')).toHaveValue('Corps à conserver');
+  await expect(page.getByText(internalDetail)).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await page.reload();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
+  await expect(page.getByText('Référence réservée')).toHaveCount(0);
+  await expect(page.getByText('Référence', { exact: true }).locator('..')).toContainText('—');
+  expect(sends).toBe(1);
+});
+
 const neutralWarning = 'Vérification requise, aucun nouvel envoi possible';
 
 for (const outcome of ['UNCONFIRMED', 'BLOCKED'] as const) {
@@ -142,7 +170,7 @@ for (const outcome of ['UNCONFIRMED', 'BLOCKED'] as const) {
 }
 
 test('la référence seule ne bloque pas la finalisation d’une acceptation', async ({ page }) => {
-  await mockInvoiceApi(page, [], {
+  await mockInvoiceApi(page, ['SUCCEEDED'], {
     ...draft,
     emailNeedsVerification: false,
     emailSendBlocked: false,
@@ -150,7 +178,11 @@ test('la référence seule ne bloque pas la finalisation d’une acceptation', a
   });
   await expect(page.getByText('Référence réservée')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Envoyer par courriel' })).toBeEnabled();
+  const dialog = await compose(page, 'reprise@example.test', 'Reprise');
+  await dialog.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('[aria-current="step"]')).toHaveText('Envoyée');
+  await expect(page.getByText('Référence', { exact: true }).locator('..')).toContainText('FAC-2026-0001');
 });
 
 test('actualise le dernier essai après un rejet et conserve la saisie du composeur', async ({
