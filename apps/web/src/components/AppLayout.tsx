@@ -1,7 +1,8 @@
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet } from 'react-router-dom';
 import { Button } from '@facturation/ui';
 import {
   Building2,
+  ClipboardList,
   FilePlus2,
   FileText,
   LayoutDashboard,
@@ -27,6 +28,7 @@ const BASE_NAV: NavItem[] = [
   { to: '/', label: 'Accueil', icon: LayoutDashboard, end: true },
   { to: '/clients', label: 'Clients', icon: Users },
   { to: '/invoices', label: 'Factures', icon: FileText },
+  { to: '/bons-de-travail', label: 'Bons de travail', icon: ClipboardList },
   { to: '/produits', label: 'Produits', icon: Package },
   { to: '/achats', label: 'Achats', icon: Receipt },
 ];
@@ -45,13 +47,7 @@ function navLinkClasses({ isActive }: { isActive: boolean }): string {
 
 export function AppLayout() {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
   const items = [...BASE_NAV, ...(user?.role === 'ADMIN' ? ADMIN_NAV : [])];
-
-  const handleLogout = async (): Promise<void> => {
-    await logout();
-    void navigate('/login', { replace: true });
-  };
 
   return (
     <div className="flex min-h-screen bg-canvas text-fg">
@@ -81,7 +77,7 @@ export function AppLayout() {
             variant="secondary"
             size="sm"
             className="mt-3 w-full"
-            onClick={() => void handleLogout()}
+            onClick={() => void logout()}
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
             Déconnexion

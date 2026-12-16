@@ -1,0 +1,758 @@
+import { randomUUID } from 'node:crypto';
+import { expect, type APIResponse } from '@playwright/test';
+import { PrismaClient, type InvoiceStatus } from '@prisma/client';
+import PDFDocument from 'pdfkit';
+import type { Client, Invoice, InvoiceAttachment, Project } from '@facturation/core';
+import { testWithAuthenticatedSession } from './helpers';
+
+const test = testWithAuthenticatedSession();
+test.use({ channel: 'chromium' });
+
+async function read<T>(pending: Promise<APIResponse>): Promise<T> {
+  const response = await pending;
+  await expect(response).toBeOK();
+  return response.json();
+}
+
+async function scan(truck: string, name = `bon-${truck}.pdf`) {
+  const doc = new PDFDocument();
+  doc.text(`Chantier fictif — camion ${truck} — bon 0142`);
+  doc.text('Durée inscrite : 7 h 30');
+  doc.end();
+  const chunks: Buffer[] = [];
+  for await (const chunk of doc) chunks.push(chunk);
+  return {
+    name,
+    mimeType: 'application/pdf',
+    buffer: Buffer.concat(chunks),
+  };
+}
+
+test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
+  authenticatedSession,
+  browser,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post(`/api/${path}`, { headers, data }));
+  const client = await post<Client>('clients', {
+    companyName: `Client fictif bons ${randomUUID()}`,
+  });
+  const createProject = (name: string) => post<Project>('projects', { companyId: client.id, name });
+  const project = await createProject('Chantier des deux camions');
+  const otherProject = await createProject('Autre chantier');
+  const lines = ['A', 'B'].map((truck) => ({
+    description: `Transport camion ${truck}`,
+    quantity: 8,
+    unitPriceCents: 12000,
+    workPeriod: { startTime: '07:00', endTime: '15:00', lunchMinutes: truck === 'A' ? 0 : 30 },
+  }));
+  const createDraft = (projectId: string) =>
+    post<Invoice>('invoices', { clientId: client.id, projectId, lines: [lines[0]] });
+  const draft = await createDraft(project.id);
+  const other = await createDraft(otherProject.id);
+  const endpoint = `/api/invoices/${draft.id}`;
+  const load = () => read<Invoice>(page.request.get(endpoint, { headers }));
+  const patch = (data: object) => page.request.patch(endpoint, { headers, data });
+  const commonName = 'bon-0142.pdf';
+  const fileA = await scan('A', commonName);
+  const photo = await browser.newPage();
+  await photo.setContent(
+    '<article style="background:#f0ead6;padding:24px">Bon 0142 · Camion B · 7 h 30</article>',
+  );
+  const fileB = await scan('B', commonName);
+  const photoB = {
+    name: 'bon-0142.png',
+    mimeType: 'image/png',
+    buffer: await photo.locator('article').screenshot(),
+  };
+  await photo.close();
+  const [foreign] = await read<InvoiceAttachment[]>(
+    page.request.post(`/api/invoices/${other.id}/attachments`, {
+      headers,
+      multipart: { file: await scan('autre') },
+    }),
+  );
+
+  await page.goto(`/invoices/${draft.id}`);
+  const upload = async (file: typeof fileA) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Ajouter un fichier', exact: true }).click();
+    const done = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === `${endpoint}/attachments` && r.request().method() === 'POST',
+    );
+    await (await chooser).setFiles(file);
+    const response = await done;
+    expect(response.status()).toBe(201);
+    await expect(
+      page.getByRole('button', { name: `Voir la pièce jointe : ${file.name}`, exact: true }).last(),
+    ).toBeVisible();
+    return ((await response.json()) as InvoiceAttachment[]).at(-1)!;
+  };
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const save = async () => {
+    const done = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === endpoint && r.request().method() === 'PATCH',
+    );
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    expect((await done).status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  const row = (truck: string) =>
+    page.getByRole('row').filter({ hasText: `Transport camion ${truck}` });
+  const line = (n: number) => page.getByRole('group', { name: `Ligne ${n}`, exact: true });
+  const select = (n: number) => line(n).getByLabel('Pièce jointe du bon');
+  const attachedA = await upload(fileA);
+  await expect(row('A')).toContainText('Pièce manquante');
+  await edit();
+  await page.getByRole('button', { name: '+ Ajouter une ligne horaire', exact: true }).click();
+  await line(2).locator('#line-desc-1').fill(lines[1].description);
+  await line(2).locator('#line-price-1').fill('120');
+  await line(2).getByLabel('Début', { exact: true }).fill('07:00');
+  await line(2).getByLabel('Fin', { exact: true }).fill('15:00');
+  await line(2).getByLabel('Lunch (minutes)').fill('30');
+  for (const [index, truck] of ['A', 'B'].entries()) {
+    const group = line(index + 1);
+    await group.getByRole('button', { name: 'Ajouter un bon de travail' }).click();
+    await group.getByLabel('Camion ou plaque').fill(truck);
+    await group.getByLabel('Date des travaux').fill('2026-12-07');
+    await group.getByLabel('Numéro du bon').fill('0142');
+  }
+  await expect(select(1).getByRole('option', { name: foreign.fileName })).toHaveCount(0);
+  await select(1).selectOption({ label: fileA.name });
+  await expect(select(2).getByRole('option', { name: fileA.name })).toHaveJSProperty(
+    'disabled',
+    true,
+  );
+  await save();
+  await expect(row('B')).toContainText('Pièce manquante');
+  await expect(row('B')).toContainText('Bon 0142');
+
+  const first = await load();
+  const inputs = first.lines.map(({ id, workTicket }, i) => ({ ...lines[i], id, workTicket }));
+  const version = { expectedUpdatedAt: first.updatedAt, projectId: project.id };
+  for (const attachmentId of [foreign.id, first.attachments![0].id]) {
+    const wrong = [
+      inputs[0],
+      { ...inputs[1], workTicket: { ...inputs[1].workTicket, attachmentId } },
+    ];
+    expect((await patch({ ...version, lines: wrong })).status()).toBe(400);
+  }
+  expect((await patch({ ...version, projectId: otherProject.id, lines: inputs })).status()).toBe(
+    400,
+  );
+  expect(await load()).toEqual(first);
+
+  await edit();
+  const attachedB = await upload(fileB);
+  await select(2).selectOption(attachedB.id);
+  await save();
+
+  const beforeReorder = await load();
+  const reorder = (invoice: Invoice) =>
+    patch({
+      expectedUpdatedAt: invoice.updatedAt,
+      projectId: project.id,
+      lines: invoice.lines
+        .toReversed()
+        .map(({ id, description, quantity, unitPriceCents, workPeriod, workTicket }) => ({
+          id,
+          description,
+          quantity,
+          unitPriceCents,
+          workPeriod,
+          workTicket,
+        })),
+    });
+  await expect(await reorder(beforeReorder)).toBeOK();
+  await page.reload();
+  await expect(page.getByRole('row').filter({ hasText: 'Transport camion' }).first()).toContainText(
+    'Transport camion B',
+  );
+  const saved = await load();
+  for (const [index, file] of [fileA, fileB].entries()) {
+    const truck = index === 0 ? 'A' : 'B';
+    const attachment = index === 0 ? attachedA : attachedB;
+    await page.setViewportSize({ width: index === 0 ? 1280 : 375, height: 800 });
+    expect(saved.lines[1 - index]).toMatchObject({
+      id: first.lines[index].id,
+      amountCents: index === 0 ? 96000 : 90000,
+      workTicket: { truck, workDate: '2026-12-07', number: '0142', attachmentId: attachment.id },
+    });
+    const downloaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === `${endpoint}/attachments/${attachment.id}/download`,
+    );
+    await row(truck).getByRole('button', { name: 'Voir le bon' }).click();
+    const response = await downloaded;
+    expect(response.status()).toBe(200);
+    const preview = page.getByRole('dialog', { name: commonName });
+    await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+    const details = preview.getByRole('region', { name: 'Ligne de facture' });
+    await expect(details.locator('dd')).toHaveText([
+      truck,
+      '2026-12-07',
+      '07:00',
+      '15:00',
+      index === 0 ? '0 min' : '30 min',
+      index === 0 ? '8 h 00' : '7 h 30',
+    ]);
+    const docBox = (await preview.getByRole('region', { name: 'Document' }).boundingBox())!;
+    const detailBox = (await details.boundingBox())!;
+    if (index === 0) expect(detailBox.x).toBeGreaterThanOrEqual(docBox.x + docBox.width);
+    else expect(detailBox.y).toBeGreaterThanOrEqual(docBox.y + docBox.height);
+    await preview.getByRole('button', { name: 'Zoom avant' }).click();
+    await expect(preview.getByLabel('Niveau de zoom')).toHaveText('125 %');
+    const verified = await page.request.get(response.url(), { headers });
+    expect(verified.status()).toBe(200);
+    expect((await verified.body()).equals(file.buffer)).toBe(true);
+    await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  }
+
+  expect(await load()).toEqual(saved);
+  await expect(await reorder(saved)).toBeOK();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await edit();
+  const photoAttachment = await upload(photoB);
+  await select(2).selectOption(photoAttachment.id);
+  await save();
+  await row('B').getByRole('button', { name: 'Voir le bon' }).click();
+  const photoPreview = page.getByRole('dialog', { name: photoB.name });
+  await expect(photoPreview.getByRole('img', { name: photoB.name })).toBeVisible();
+  await expect(photoPreview.getByRole('region', { name: 'Ligne de facture' })).toContainText(
+    '7 h 30',
+  );
+  await photoPreview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  const withPhoto = await load();
+  await edit();
+  await line(2).getByRole('button', { name: 'Dissocier le scan' }).click();
+  await save();
+  await expect(row('B')).toContainText('B · 2026-12-07 · Bon 0142');
+  await expect(row('B')).toContainText('Pièce manquante');
+  await expect(row('B').getByRole('button', { name: 'Voir le bon' })).toHaveCount(0);
+  await expect(row('A').getByRole('button', { name: 'Voir le bon' })).toBeVisible();
+  await edit();
+  await expect(line(2).getByLabel('Camion ou plaque')).toHaveValue('B');
+  await expect(line(2).getByLabel('Date des travaux')).toHaveValue('2026-12-07');
+  await expect(line(2).getByLabel('Numéro du bon')).toHaveValue('0142');
+  await expect(select(2)).toHaveValue('');
+  await expect(select(2).locator(`option[value="${attachedB.id}"]`)).toHaveJSProperty(
+    'disabled',
+    false,
+  );
+
+  await line(2).getByRole('button', { name: 'Supprimer le bon de cette ligne' }).click();
+  await save();
+  const removed = await load();
+  expect(removed.lines[1].id).toBe(first.lines[1].id);
+  expect(removed.lines[1].workTicket).toBeUndefined();
+  expect(removed.attachments).toEqual(withPhoto.attachments);
+});
+
+test('avertit à la saisie et conserve deux carnets sur le même chantier', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const db = new PrismaClient();
+  const client = await db.client.create({
+    data: { companyName: 'Entreprise fictive ' + randomUUID() },
+  });
+  let attachmentPath: string | undefined;
+  try {
+    const project = (name: string) => db.project.create({ data: { name, companyId: client.id } });
+    const site = await project('Chantier fictif');
+    const other = await project('Autre chantier fictif');
+    const create = (
+      status: InvoiceStatus,
+      projectId = site.id,
+      truck: string | null = 'Camion A',
+    ) =>
+      db.invoice.create({
+        data: {
+          status,
+          projectId,
+          clientId: client.id,
+          issueDate: new Date('2032-01-10'),
+          reference: status === 'BROUILLON' ? null : 'TEST-' + randomUUID(),
+          lines: {
+            create: {
+              quantity: 1,
+              description: 'Transport fictif',
+              unitPriceCents: 100,
+              amountCents: 100,
+              workDate: new Date('2032-01-08'),
+              workTruck: truck,
+              workTicketNumber: '00449',
+            },
+          },
+        },
+        include: { lines: true },
+      });
+    const sent = await create('ENVOYEE');
+    const paid = await create('PAYEE', site.id, 'Camion B');
+    await create('ANNULEE');
+    await create('ENVOYEE', other.id);
+    await create('ENVOYEE', site.id, null);
+    const draft = await create('BROUILLON', site.id, 'Camion C');
+    const line = draft.lines[0];
+    await db.invoiceLine.update({
+      where: { id: line.id },
+      data: { startTime: '08:00', endTime: '16:00', lunchMinutes: 0, workTicketNumber: null },
+    });
+    const [attachment] = await read<InvoiceAttachment[]>(
+      page.request.post(`/api/invoices/${draft.id}/attachments`, {
+        headers,
+        multipart: { file: await scan('C') },
+      }),
+    );
+    attachmentPath = `/api/invoices/${draft.id}/attachments/${attachment.id}`;
+    const endpoint = '/api/invoices/work-tickets/billed';
+    const params = { projectId: site.id, number: '00449' };
+    expect((await page.request.get(endpoint, { params })).status()).toBe(401);
+    const lookup = async (overrides: Record<string, string> = {}) => {
+      const result = await page.request.get(endpoint, {
+        headers,
+        params: { ...params, ...overrides },
+      });
+      await expect(result).toBeOK();
+      return result.json();
+    };
+    expect(await lookup({ lineId: paid.lines[0].id })).toEqual([
+      {
+        id: sent.lines[0].id,
+        invoiceId: sent.id,
+        reference: sent.reference,
+        workDate: '2032-01-08',
+        truck: 'Camion A',
+      },
+    ]);
+    expect(await lookup({ number: '449' })).toEqual([]);
+    await page
+      .getByRole('navigation')
+      .first()
+      .getByRole('link', { name: 'Factures', exact: true })
+      .click();
+    const draftRow = page
+      .getByRole('row')
+      .filter({ hasText: client.companyName })
+      .filter({ hasText: 'Brouillon' });
+    await draftRow.click();
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    const start = page.getByLabel('Début', { exact: true });
+    const end = page.getByLabel('Fin', { exact: true });
+    const lunch = page.getByLabel('Lunch (minutes)');
+    const piece = page.getByLabel('Pièce jointe du bon');
+    const number = page.getByLabel('Numéro du bon');
+    const writes: string[] = [];
+    const invoices = /\/api\/invoices(?:[/?]|$)/;
+    const context = page.context();
+    await context.route(invoices, (route) => {
+      const request = route.request();
+      if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return route.fallback();
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+      return route.abort();
+    });
+    await start.fill('07:00');
+    await end.fill('15:00');
+    await lunch.fill('31');
+    await piece.selectOption({ label: attachment.fileName });
+    const warning = page.getByRole('status').filter({ hasText: 'déjà été facturé' });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pattern = '**/work-tickets/billed?**';
+    await page.route(
+      pattern,
+      async (route) => {
+        const response = await route.fetch();
+        await hold;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    const started = page.waitForRequest((r) => r.url().includes(endpoint));
+    await number.fill('00449');
+    await started;
+    const currentResponse = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return url.pathname === endpoint && url.searchParams.get('number') === '449';
+    });
+    await number.fill('449');
+    expect(await (await currentResponse).json()).toEqual([]);
+    const oldResponse = page.waitForResponse(
+      (r) => new URL(r.url()).searchParams.get('number') === '00449',
+    );
+    release();
+    expect(await (await oldResponse).json()).toHaveLength(2);
+    await page.evaluate(() => new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    ));
+    await expect(number).toHaveValue('449');
+    await expect(warning).toHaveCount(0);
+    await number.fill('00449');
+    await expect(warning.getByRole('link')).toHaveCount(2);
+    await expect(warning).toContainText('Camion A');
+    await expect(warning).toContainText('Camion B');
+    await expect(warning).toContainText('2032-01-08');
+    const popup = page.waitForEvent('popup');
+    await warning.getByRole('link', { name: sent.reference! }).click();
+    const original = await popup;
+    await expect(original.getByRole('heading', { name: sent.reference! })).toBeVisible();
+    await original.close();
+    await expect(start).toHaveValue('07:00');
+    await expect(end).toHaveValue('15:00');
+    await expect(lunch).toHaveValue('31');
+    await expect(number).toHaveValue('00449');
+    await expect(piece).toHaveValue(attachment.id);
+    expect(writes).toEqual([]);
+    expect(await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).toMatchObject({
+      startTime: '08:00', endTime: '16:00', lunchMinutes: 0,
+      workTicketNumber: null, workAttachmentId: null,
+    });
+    await context.unroute(invoices);
+    await number.fill('');
+    await expect(warning).toHaveCount(0);
+    await number.fill('00449');
+    await expect(warning).toBeVisible();
+    const saved = page.waitForResponse((r) =>
+      new URL(r.url()).pathname === '/api/invoices/' + draft.id && r.request().method() === 'PATCH',
+    );
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    expect(
+      (await db.invoiceLine.findUniqueOrThrow({ where: { id: line.id } })).workTicketNumber,
+    ).toBe('00449');
+  } finally {
+    if (attachmentPath) await page.request.delete(attachmentPath, { headers });
+    await db.invoice.deleteMany({ where: { clientId: client.id } });
+    await db.project.deleteMany({ where: { companyId: client.id } });
+    await db.client.delete({ where: { id: client.id } });
+    await db.$disconnect();
+  }
+});
+
+test('vérifie les bons de la sélection avant le premier envoi', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const post = async <T>(resource: string, data: object): Promise<T> => {
+    const response = await page.request.post('/api/' + resource, { headers, data });
+    await expect(response).toBeOK();
+    return response.json();
+  };
+  const client = await post<Client>('clients', {
+    companyName: 'Essai ' + randomUUID(),
+    email: 'essai@example.test',
+  });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier fictif',
+  });
+  const lines = ['A', 'B'].map((truck) => ({
+    description: 'Travaux ' + truck,
+    quantity: 1,
+    unitPriceCents: 100,
+  }));
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines,
+  });
+  const endpoint = '/api/invoices/' + draft.id;
+  const ids: string[] = [];
+  for (const name of ['A.pdf', 'B.pdf', 'autre.pdf']) {
+    const response = await page.request.post(endpoint + '/attachments', {
+      headers,
+      multipart: { file: { ...(await scan(name)), name } },
+    });
+    await expect(response).toBeOK();
+    const attachments: InvoiceAttachment[] = await response.json();
+    const attachment = attachments.find((item) => item.fileName === name)!;
+    ids.push(attachment.id);
+  }
+
+  const sends: string[][] = [];
+  await page.route('**' + endpoint + '/send', async (route) => {
+    sends.push(route.request().postDataJSON().attachmentIds);
+    await route.fulfill({ status: 201, json: { sent: true, newStatus: 'ENVOYEE' } });
+  });
+  const openDraft = async () => {
+    await page
+      .getByRole('navigation')
+      .first()
+      .getByRole('link', { name: 'Factures', exact: true })
+      .click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+  };
+  await openDraft();
+  const open = () => page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+  const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+  const warning = composer.getByRole('status');
+  const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+  await open();
+  await expect(warning).toContainText('ne permettent pas de vérifier');
+  await composer.getByRole('button', { name: 'Annuler' }).click();
+
+  const attach = async (both: boolean) => {
+    const latest: Invoice = await (await page.request.get(endpoint, { headers })).json();
+    const response = await page.request.patch(endpoint, {
+      headers,
+      data: {
+        expectedUpdatedAt: latest.updatedAt,
+        projectId: project.id,
+        lines: lines.map((line, i) => ({
+          ...line,
+          id: latest.lines[i].id,
+          workTicket: {
+            truck: i ? 'B' : 'A',
+            workDate: '2026-12-07',
+            number: both || i ? '0142' : undefined,
+            attachmentId: both || !i ? ids[i] : undefined,
+          },
+        })),
+      },
+    });
+    await expect(response).toBeOK();
+    await openDraft();
+    await open();
+  };
+  await attach(false);
+  await expect(warning).toContainText('Il manque 1 bon de travail.');
+  await expect(warning).toContainText('Camion B — 2026-12-07');
+  const scanA = composer.getByLabel('Joindre A.pdf');
+  await scanA.uncheck();
+  await expect(warning).toContainText('Il manque 2 bons de travail.');
+  await scanA.check();
+  await expect(warning).not.toContainText('Camion A');
+  await composer.getByRole('button', { name: 'Revenir au brouillon' }).click();
+
+  await attach(true);
+  await expect(warning).toBeHidden();
+  await composer.getByLabel('Joindre B.pdf').uncheck();
+  await expect(warning).toContainText('Camion B');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await send.click();
+  await expect(composer).toBeVisible();
+  expect(sends).toEqual([]);
+  await scanA.uncheck();
+  let prompt = '';
+  page.once('dialog', async (dialog) => {
+    prompt = dialog.message();
+    await dialog.accept();
+  });
+  await send.click();
+  await expect(composer).toBeHidden();
+  expect(prompt).toContain('Camion A');
+  expect(prompt).toContain('Camion B');
+  expect(sends).toEqual([[ids[2]]]);
+});
+
+test('ajoute les voyages en double aux deux camions du chantier admissible', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post(`/api/${path}`, { headers, data }));
+  const client = await post<Client>('clients', { companyName: `Client double ${randomUUID()}` });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier double fictif',
+    hourlyRateCents: 12500,
+  });
+  const other = await post<Project>('projects', { companyId: client.id, name: 'Autre chantier' });
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: ['A', 'B'].map((truck) => ({
+      description: `Transport ${truck}`,
+      quantity: 9,
+      unitPriceCents: 12500,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+    })),
+  });
+  const path = `/api/invoices/${draft.id}`;
+  await read(
+    page.request.patch(path, {
+      headers,
+      data: {
+        expectedUpdatedAt: draft.updatedAt,
+        projectId: project.id,
+        lines: draft.lines.map(({ id, description, quantity, unitPriceCents, workPeriod }, i) => ({
+          id,
+          description,
+          quantity,
+          unitPriceCents,
+          workPeriod,
+          workTicket: { truck: i ? 'B' : 'A', workDate: '2026-12-14' },
+        })),
+      },
+    }),
+  );
+  const nav = page.getByRole('navigation').first();
+  const edit = async () => {
+    // Garder la session partagée du fichier pendant les trois réouvertures.
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    await expect(page.locator('#line-price-0')).toBeEnabled();
+  };
+  await edit();
+  const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
+  await expect(add).toHaveCount(0);
+
+  await nav.getByRole('link', { name: 'Clients', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Rechercher' }).fill(client.companyName);
+  await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
+  await page.getByRole('button', { name: `${client.companyName} Société`, exact: true }).click();
+  await page.getByRole('button', { name: 'Projets', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Modifier le projet' });
+  const modify = page
+    .getByRole('listitem')
+    .filter({ hasText: project.name })
+    .getByRole('button', { name: 'Modifier', exact: true });
+  await modify.click();
+  await dialog.getByLabel('Le chantier paie les voyages en double').check();
+  const percentage = dialog.getByLabel('Majoration pour voyage en double (%)');
+  await expect(percentage).toHaveValue('');
+  const saveProject = dialog.getByRole('button', { name: 'Enregistrer', exact: true });
+  await percentage.fill('100,01');
+  await saveProject.click();
+  await expect(dialog.getByRole('alert')).toContainText('entre 0 et 100');
+  await percentage.fill('100,00');
+  await saveProject.click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await read<Project>(page.request.get(`/api/projects/${project.id}`, { headers })),
+  ).toMatchObject({ doubleTripEnabled: true, doubleTripRateBps: 10000 });
+  await modify.click();
+  await expect(percentage).toHaveValue('100');
+  await percentage.fill('20');
+  await saveProject.click();
+  await expect(dialog).toBeHidden();
+  await modify.click();
+  await expect(percentage).toHaveValue('20');
+  await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await read<Project>(page.request.get(`/api/projects/${other.id}`, { headers })),
+  ).toMatchObject({ doubleTripEnabled: false, doubleTripRateBps: null });
+
+  await edit();
+  await expect(add).toHaveCount(2);
+  await page.locator('#line-price-0').fill('132,73');
+  await add.first().click();
+  await page.locator('#double-trip-0').fill('16');
+  await expect(page.getByText(/durée positive par tranches/)).toBeVisible();
+  await page.locator('#double-trip-0').fill('180');
+  await add.click();
+  await page.locator('#double-trip-1').fill('120');
+  await expect(page.getByText('79,64 $', { exact: true })).toBeVisible();
+  await expect(page.getByText('50,00 $', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 449,21 $', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  const rows = page.getByRole('row').filter({ hasText: 'Voyage en double' });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole('cell')).toHaveText([
+    'Voyage en double · A · 2026-12-14',
+    '3 h 00',
+    '20 %',
+    '79,64 $',
+  ]);
+  await expect(rows.last().getByRole('cell')).toHaveText([
+    'Voyage en double · B · 2026-12-14',
+    '2 h 00',
+    '20 %',
+    '50,00 $',
+  ]);
+  await edit();
+  await expect(page.locator('#double-trip-0')).toHaveValue('180');
+  await expect(page.locator('#double-trip-1')).toHaveValue('120');
+  await expect(add).toHaveCount(0);
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByText('2 815,98 $', { exact: true })).toBeVisible();
+});
+
+test('associe un bon signé depuis la ligne envoyée et le retrouve après relecture', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const db = new PrismaClient();
+  const client = await db.client.create({ data: { companyName: 'Client fictif ' + randomUUID() } });
+  const paths: string[] = [];
+  try {
+    const invoice = await db.invoice.create({
+      data: {
+        client: { connect: { id: client.id } },
+        project: { create: { companyId: client.id, name: 'Chantier fictif' } },
+        status: 'ENVOYEE',
+        reference: 'TEST-' + randomUUID(),
+        subtotalCents: 10000,
+        gstCents: 500,
+        qstCents: 998,
+        totalCents: 11498,
+        lines: {
+          create: ['A', 'B'].map((truck, position) => ({
+            position,
+            description: 'Transport ' + truck,
+            quantity: 1,
+            unitPriceCents: 5000,
+            amountCents: 5000,
+            workTruck: truck,
+            workDate: new Date('2026-12-11'),
+          })),
+        },
+      },
+      include: { lines: { orderBy: { position: 'asc' } } },
+    });
+    const endpoint = '/api/invoices/' + invoice.id;
+    const upload = async (truck: string) => {
+      const files = await read<InvoiceAttachment[]>(
+        page.request.post(endpoint + '/attachments', {
+          headers,
+          multipart: { file: await scan(truck, 'bon.pdf') },
+        }),
+      );
+      const last = files.at(-1)!;
+      paths.push(`${endpoint}/attachments/${last.id}`);
+      return last.id;
+    };
+    const first = await upload('A');
+    await db.invoiceLine.update({
+      where: { id: invoice.lines[0].id },
+      data: { workAttachmentId: first },
+    });
+    const second = await upload('B');
+    const writes: string[] = [];
+    await page.route('**' + endpoint + '**', async (route) => {
+      if (route.request().method() !== 'GET') writes.push(new URL(route.request().url()).pathname);
+      await route.continue();
+    });
+    await page.goto('/invoices/' + invoice.id);
+    const row = page.getByRole('row').filter({ hasText: 'Transport B' });
+    const select = row.getByRole('combobox', { name: 'Bon signé pour B le 2026-12-11' });
+    await expect(page.getByRole('combobox')).toHaveCount(1);
+    await expect(select.locator('option')).toHaveCount(2);
+    await select.selectOption(second);
+    await row.getByRole('button', { name: 'Vérifier le bon' }).click();
+    const preview = page.getByRole('dialog', { name: 'bon.pdf' });
+    await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+    await expect(preview.getByRole('region', { name: 'Ligne de facture' })).toContainText('Transport B');
+    await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    expect(writes).toEqual([]);
+    await row.getByRole('button', { name: 'Confirmer l’association' }).click();
+    await expect(row.getByRole('button', { name: 'bon.pdf' })).toBeVisible();
+    await page.reload();
+    await expect(row.getByRole('button', { name: 'bon.pdf' })).toBeVisible();
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+    expect(writes).toEqual([`${endpoint}/lines/${invoice.lines[1].id}/work-ticket`]);
+    const saved = await read<Invoice>(page.request.get(endpoint, { headers }));
+    expect(saved.lines.map((line) => line.workTicket?.attachmentId)).toEqual([first, second]);
+  } finally {
+    for (const path of paths) await page.request.delete(path, { headers });
+    await db.invoice.deleteMany({ where: { clientId: client.id } });
+    await db.client.delete({ where: { id: client.id } });
+    await db.$disconnect();
+  }
+});

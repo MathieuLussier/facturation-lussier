@@ -1,4 +1,5 @@
 import type {
+  Contact,
   CreateInvoiceRequest,
   Invoice,
   InvoiceAttachment,
@@ -6,6 +7,8 @@ import type {
   InvoiceStatus,
   Paginated,
   RecordInvoicePaymentRequest,
+  RecordInvoicePaymentsRequest,
+  InvoicePaymentResult,
   SendInvoiceRequest,
   SendInvoiceResponse,
   UpdateInvoiceRequest,
@@ -61,7 +64,7 @@ function isNullableString(value: unknown): boolean {
 }
 
 function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
-  const { client, clientId, billingContact, billingContactId } = invoice;
+  const { client, clientId, project, projectId, billingContact, billingContactId } = invoice;
   if (
     typeof clientId !== 'string' ||
     client?.id !== clientId ||
@@ -70,12 +73,31 @@ function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
   ) {
     return false;
   }
+  const hasContactData = (contact: Contact) =>
+    typeof contact?.id === 'string' &&
+    contact.companyId === clientId &&
+    isNullableString(contact.archivedAt) &&
+    isNullableString(contact.email);
+
+  // Après édition, un chantier incomplet ne doit pas déclencher un repli sur le client.
+  if (projectId === null) {
+    if (project != null) return false;
+  } else if (
+    typeof projectId !== 'string' ||
+    project?.id !== projectId ||
+    project.companyId !== clientId ||
+    !Array.isArray(project.billingContacts) ||
+    !project.billingContacts.every(hasContactData)
+  ) {
+    return false;
+  }
+
   if (billingContactId === null) return billingContact == null;
   return (
     typeof billingContactId === 'string' &&
     billingContact?.id === billingContactId &&
     typeof billingContact.name === 'string' &&
-    isNullableString(billingContact.email)
+    hasContactData(billingContact)
   );
 }
 
@@ -145,12 +167,33 @@ export async function updateInvoice(id: string, data: UpdateInvoiceRequest): Pro
   return saved;
 }
 
+export async function attachWorkTicket(
+  invoice: Pick<Invoice, 'id' | 'updatedAt'>,
+  lineId: string,
+  attachmentId: string,
+): Promise<Invoice> {
+  const response = await apiFetch<unknown>(`/invoices/${invoice.id}/lines/${lineId}/work-ticket`, {
+    method: 'PATCH',
+    body: JSON.stringify({ attachmentId, expectedUpdatedAt: invoice.updatedAt }),
+  });
+  return readInvoiceDetail(response, invoice.id);
+}
+
 export function recordInvoicePayment(
   id: string,
   payment: RecordInvoicePaymentRequest,
 ): Promise<Invoice> {
   return apiFetch<Invoice>(`/invoices/${id}/payment`, {
     method: 'PATCH',
+    body: JSON.stringify(payment),
+  });
+}
+
+export function recordInvoicePayments(
+  payment: RecordInvoicePaymentsRequest,
+): Promise<InvoicePaymentResult[]> {
+  return apiFetch<InvoicePaymentResult[]>('/invoices/payments', {
+    method: 'POST',
     body: JSON.stringify(payment),
   });
 }

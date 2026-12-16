@@ -1,8 +1,12 @@
-import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
   formatBillableMinutes,
+  doubleTripDescription,
+  formatDoubleTripRate,
+  isInvoiceOverdue,
+  quebecCivilDay,
   formatCents,
   validateInvoiceWorkPeriod,
   type Invoice,
@@ -12,6 +16,7 @@ import {
 } from '@facturation/core';
 import {
   archiveInvoice,
+  attachWorkTicket,
   cancelInvoice,
   deleteInvoice,
   downloadInvoicePdf,
@@ -24,6 +29,7 @@ import {
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
 import { invoiceLoadError } from '../lib/invoice-errors';
+import { invoiceSendWarning } from '../lib/invoice-view';
 import { showInvoicePdf } from '../lib/invoice-pdf';
 import { useApiResource } from '../lib/useApiResource';
 import { useToast } from '../components/Toast';
@@ -32,6 +38,7 @@ import { AttachmentPreviewDialog } from '../components/AttachmentPreviewDialog';
 import { PaymentModal } from '../components/PaymentModal';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
+import { WorkTicketDetail, WorkTicketLineSummary } from './invoices/WorkTicketDetail';
 import { InvoiceAttachments } from './invoices/InvoiceAttachments';
 import { InvoiceStatusBar } from './invoices/InvoiceStatusBar';
 import { PAYMENT_METHOD_LABEL } from '../lib/payment-method';
@@ -48,17 +55,11 @@ function formatLineQuantity(line: InvoiceLine): string | number {
     : line.quantity;
 }
 
-/** Une facture ENVOYEE dont l'échéance est dépassée est « en retard ». */
-function isOverdue(invoice: Invoice): boolean {
-  if (invoice.status !== 'ENVOYEE' || !invoice.dueDate) return false;
-  return new Date(invoice.dueDate) < new Date();
-}
-
 /** Ruban d'angle (façon Odoo) selon l'état de la facture. */
-function ribbonFor(invoice: Invoice): { label: string; cls: string } | null {
+function ribbonFor(invoice: Invoice, overdue: boolean): { label: string; cls: string } | null {
   if (invoice.status === 'PAYEE') return { label: 'PAYÉ', cls: 'bg-success' };
   if (invoice.status === 'ANNULEE') return { label: 'ANNULÉ', cls: 'bg-danger' };
-  if (isOverdue(invoice)) return { label: 'EN RETARD', cls: 'bg-warning' };
+  if (overdue) return { label: 'EN RETARD', cls: 'bg-warning' };
   return null;
 }
 
@@ -70,6 +71,7 @@ export function InvoiceDetailPage() {
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [preview, setPreview] = useState<{
+    line?: InvoiceLine;
     invoiceId: string;
     fileName: string;
     load: () => Promise<Blob>;
@@ -121,6 +123,26 @@ export function InvoiceDetailPage() {
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
     );
   }, [id, invoiceData, refreshAttempt]);
+
+  const associateTicket = async (lineId: string, attachmentId: string): Promise<void> => {
+    if (!invoice || invoice.id !== id || busy) return;
+    setBusy(true);
+    try {
+      const saved = await attachWorkTicket(invoice, lineId, attachmentId);
+      setInvoice((current) => {
+        if (current?.id !== saved.id) return current;
+        return current.attachments === invoice.attachments
+          ? saved
+          : { ...saved, attachments: current.attachments };
+      });
+      notify('Bon associé à l’intervention. Aucun courriel envoyé.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Actualisez la facture avant de réessayer.', 'error');
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!id) return;
@@ -176,9 +198,10 @@ export function InvoiceDetailPage() {
     });
   };
 
-  const previewAttachment = (attachment: InvoiceAttachmentType): void => {
+  const previewAttachment = (attachment: InvoiceAttachmentType, line?: InvoiceLine): void => {
     if (attachment.invoiceId !== id) return;
     setPreview({
+      line,
       invoiceId: attachment.invoiceId,
       fileName: attachment.fileName,
       load: () => fetchInvoiceAttachmentBlob(attachment.invoiceId, attachment.id),
@@ -312,7 +335,7 @@ export function InvoiceDetailPage() {
       const latest = await getInvoice(invoice.id, {
         signal: request.signal,
         cache: 'no-store',
-        requireComplete: staleInvoice !== null,
+        requireComplete: true,
       });
       if (request.signal.aborted) return;
       setInvoice((current) => {
@@ -328,7 +351,9 @@ export function InvoiceDetailPage() {
       }
       setEditingInvoice(latest);
     } catch (err) {
-      if (!request.signal.aborted) notify(invoiceLoadError(err), 'error');
+      if (request.signal.aborted) return;
+      markInvoiceStale(invoice.id);
+      notify(invoiceLoadError(err), 'error');
     } finally {
       if (editLoad.current === request) {
         editLoad.current = null;
@@ -347,7 +372,21 @@ export function InvoiceDetailPage() {
     closeEditing(saved.id);
   };
 
-  const canSend = invoice !== null && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
+  const canAttachTicket =
+    invoice?.status === 'ENVOYEE' &&
+    invoice.id === id &&
+    invoice.projectId &&
+    !invoice.archivedAt &&
+    !invoice.paidAt &&
+    !staleInvoice;
+  const linkedIds = new Set(invoice?.lines.map((line) => line.workTicket?.attachmentId));
+  const availableTickets = invoice?.attachments?.filter(
+    (item) => item.invoiceId === id && !linkedIds.has(item.id),
+  ) ?? [];
+
+  const sendWarning = invoice && invoiceSendWarning(invoice);
+  const canSend =
+    invoice !== null && !sendWarning && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
   const openEmailComposer = (mode: 'send' | 'remind'): void => {
     if (
       emailActionsDisabled ||
@@ -359,7 +398,8 @@ export function InvoiceDetailPage() {
     }
     setSendModal({ open: true, mode });
   };
-  const ribbon = invoice ? ribbonFor(invoice) : null;
+  const overdue = !!invoice && isInvoiceOverdue(invoice, quebecCivilDay(new Date()));
+  const ribbon = invoice ? ribbonFor(invoice, overdue) : null;
   const client = invoice?.client;
   const cityLine = client
     ? [client.city, client.province, client.postalCode].filter(Boolean).join(' ')
@@ -424,6 +464,7 @@ export function InvoiceDetailPage() {
               />
               <InvoiceActionsMenu
                 invoice={invoice}
+                canSend={canSend}
                 busy={busy || loadingEdit}
                 editDisabled={refreshing}
                 emailActionsDisabled={emailActionsDisabled}
@@ -446,9 +487,20 @@ export function InvoiceDetailPage() {
         <div className="flex justify-end">
           <InvoiceStatusBar
             status={invoice.status}
-            overdue={isOverdue(invoice)}
+            overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {sendWarning && (
+        <div role="alert" className="rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <h2 className="font-semibold">{sendWarning}</h2>
+          <p className="text-sm">
+            {invoice?.emailNeedsVerification
+              ? 'Le serveur de courriel n’a confirmé ni l’acceptation ni le refus du message. Le numéro reste réservé. Vérifiez l’envoi manuellement.'
+              : 'Un envoi peut être en cours. Actualisez la fiche et vérifiez la tentative avec votre équipe.'}
+          </p>
         </div>
       )}
 
@@ -484,6 +536,7 @@ export function InvoiceDetailPage() {
               key={invoiceToEdit.id}
               embedded={{
                 invoice: invoiceToEdit,
+                attachments: invoice.attachments,
                 onSaved: finishEditing,
                 onCancel: () => closeEditing(invoiceToEdit.id),
                 onRereadRequired: () => markInvoiceStale(invoiceToEdit.id),
@@ -528,6 +581,12 @@ export function InvoiceDetailPage() {
                   <dt className="text-muted">Référence</dt>
                   <dd className="text-right text-fg">{invoice.reference ?? '—'}</dd>
                 </div>
+                {invoice.reservedReference && (
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted">Référence réservée</dt>
+                    <dd className="text-right font-medium text-fg">{invoice.reservedReference}</dd>
+                  </div>
+                )}
               </dl>
 
               {/* Dates */}
@@ -539,7 +598,7 @@ export function InvoiceDetailPage() {
                 {invoice.dueDate && (
                   <div className="flex justify-between gap-4">
                     <dt className="text-muted">Date d'échéance</dt>
-                    <dd className={`text-right ${isOverdue(invoice) ? 'font-medium text-danger' : 'text-fg'}`}>
+                    <dd className={`text-right ${overdue ? 'font-medium text-danger' : 'text-fg'}`}>
                       {invoice.dueDate.slice(0, 10)}
                     </dd>
                   </div>
@@ -577,12 +636,48 @@ export function InvoiceDetailPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {invoice.lines.map((l) => (
-                    <tr key={l.id} className="text-fg">
-                      <td className="px-4 py-3">{l.description}</td>
-                      <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
-                      <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
-                    </tr>
+                    <Fragment key={l.id}>
+                      <tr className="text-fg">
+                        <td className="px-4 py-3">
+                          {l.description}
+                          {l.workTicket ? (
+                            <WorkTicketDetail
+                              ticket={l.workTicket}
+                              attachments={invoice.attachments ?? []}
+                              compare={invoice.status === 'BROUILLON'}
+                              available={availableTickets}
+                              disabled={busy || loadingEdit}
+                              onAssociate={
+                                canAttachTicket && !l.workTicket.attachmentId
+                                  ? (attachmentId) => void associateTicket(l.id, attachmentId)
+                                  : undefined
+                              }
+                              onPreview={(attachment) =>
+                                previewAttachment(
+                                  attachment,
+                                  invoice.status === 'BROUILLON' || !l.workTicket?.attachmentId
+                                    ? l
+                                    : undefined,
+                                )
+                              }
+                            />
+                          ) : invoice.status === 'BROUILLON' && l.workPeriod ? (
+                            <p className="mt-1 text-xs text-muted">Pièce manquante</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
+                        <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
+                      </tr>
+                      {l.doubleTrip && l.workTicket && (
+                        <tr className="text-fg">
+                          <td className="px-4 py-3">{doubleTripDescription(l.workTicket)}</td>
+                          <td className="px-4 py-3 text-right">{formatBillableMinutes(l.doubleTrip.minutes)}</td>
+                          <td className="px-4 py-3 text-right">{formatDoubleTripRate(l.doubleTrip.rateBps)}</td>
+                          <td className="px-4 py-3 text-right">{formatCents(l.doubleTrip.amountCents)}</td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -624,6 +719,13 @@ export function InvoiceDetailPage() {
           />
           {preview && preview.invoiceId === id && (
             <AttachmentPreviewDialog
+              details={preview.line?.workTicket && (
+                <WorkTicketLineSummary
+                  line={preview.line}
+                  ticket={preview.line.workTicket}
+                  quantity={formatLineQuantity(preview.line)}
+                />
+              )}
               fileName={preview.fileName}
               load={preview.load}
               onClose={() => setPreview(null)}

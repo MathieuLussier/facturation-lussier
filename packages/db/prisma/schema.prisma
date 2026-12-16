@@ -33,7 +33,9 @@ model User {
   isActive     Boolean        @default(true)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
-  refreshTokens   RefreshToken[]
+  resetTokenHash String? @unique
+  resetExpiresAt DateTime?
+  authSessions    AuthSession[]
   createdClients  Client[]
   createdInvoices Invoice[]
 
@@ -41,21 +43,31 @@ model User {
 }
 
 // ---------------------------------------------------------------------------
-// Tokens de rafraîchissement (stockés hachés, avec rotation + révocation)
+// Sessions et renouvellements à usage unique
 // ---------------------------------------------------------------------------
 
-model RefreshToken {
-  id        String    @id @default(cuid())
-  userId    String
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+model AuthSession {
+  id            String         @id @default(cuid())
+  userId        String
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
 
-  // Filtré par userId à chaque login (purge des tokens expirés) et à chaque
-  // révocation de sessions (updateMany where userId). Sans index → scan séquentiel.
   @@index([userId])
+  @@map("auth_sessions")
+}
+
+model RefreshToken {
+  id         String      @id @default(cuid())
+  sessionId  String
+  tokenHash  String      @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime    @default(now())
+  session    AuthSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
   @@map("refresh_tokens")
 }
 
@@ -136,6 +148,7 @@ enum InvoiceStatus {
 /** Mode d'encaissement enregistré lorsqu'une facture est marquée payée. */
 enum PaymentMethod {
   VIREMENT
+  DEPOT_DIRECT
   CHEQUE
   CARTE
   COMPTANT
@@ -213,6 +226,7 @@ model InvoiceEmailReservation {
   reference            String?
   sequenceYear         Int?
   sequenceNo           Int?
+  needsVerification    Boolean  @default(false)
   acceptedAttemptOrder BigInt?
   acceptedAt           DateTime?
   acceptedRecipients   String[] @default([])
@@ -256,8 +270,17 @@ model InvoiceLine {
   startTime      String?
   endTime        String?
   lunchMinutes   Int?
+  doubleTripMinutes Int?
+  doubleTripRateBps Int?
+  doubleTripAmountCents Int?
+  workTruck      String?
+  workDate       DateTime? @db.Date
+  workTicketNumber String?
+  workAttachmentId String?
+  workAttachment InvoiceAttachment? @relation(fields: [workAttachmentId, invoiceId], references: [id, invoiceId], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([invoiceId])
+  @@unique([workAttachmentId, invoiceId])
   @@map("invoice_lines")
 }
 
@@ -266,6 +289,7 @@ model InvoiceAttachment {
   id         String   @id @default(cuid())
   invoiceId  String
   invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  workLine   InvoiceLine?
   /** Nom affiché, éditable par l'utilisateur. */
   fileName   String
   /** Nom du fichier sur disque (unique, non exposé). */
@@ -275,6 +299,7 @@ model InvoiceAttachment {
   createdAt  DateTime @default(now())
 
   @@index([invoiceId])
+  @@unique([id, invoiceId])
   @@map("invoice_attachments")
 }
 
@@ -319,6 +344,8 @@ model Project {
   status          ProjectStatus @default(ACTIF)
   notes           String?
   hourlyRateCents Int?
+  doubleTripEnabled Boolean @default(false)
+  doubleTripRateBps Int?
   archivedAt      DateTime?
   billingContacts Contact[]     @relation("ProjectBillingContacts")
   invoices        Invoice[]
@@ -362,6 +389,9 @@ model Purchase {
   declaredGstCreditCents Int?
   declaredQstCreditCents Int?
   receiptRef             String?
+  receiptId              String?
+  receiptFileName        String?
+  receiptMimeType        String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 

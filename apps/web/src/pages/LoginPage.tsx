@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Button, Card, Input } from '@facturation/ui';
 import { LogIn } from 'lucide-react';
 import { ApiError, ApiNetworkError } from '../lib/api';
@@ -40,7 +40,7 @@ function validateForm(email: string, password: string): Record<string, string> {
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, logoutUnconfirmed, automaticRenewalAvailable } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -81,6 +81,19 @@ export function LoginPage() {
               <h1 className="text-2xl font-bold text-brand">Lussier Facturation</h1>
               <p className="mt-1 text-sm text-muted">Connectez-vous à votre compte</p>
             </div>
+
+            {!automaticRenewalAvailable && (
+              <p className="text-sm text-muted">
+                Le renouvellement automatique est indisponible dans ce navigateur. Connectez-vous
+                de nouveau dans un nouvel onglet, après un rechargement ou à l’expiration de la session.
+              </p>
+            )}
+
+            {logoutUnconfirmed && (
+              <p role="status" className="rounded-lg border border-border px-4 py-3 text-sm">
+                Déconnexion locale effectuée. La révocation de la session côté serveur reste à confirmer.
+              </p>
+            )}
 
             {globalError && (
               <div
@@ -127,6 +140,7 @@ export function LoginPage() {
                 {loading ? 'Connexion…' : 'Se connecter'}
               </Button>
             </form>
+            <Link to="/mot-de-passe-oublie" className="text-brand underline">Mot de passe oublié</Link>
           </div>
         </Card>
       </div>

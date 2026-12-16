@@ -6,6 +6,7 @@ import {
   InvoiceEmailRejectedException,
   InvoiceEmailUnconfirmedException,
   MailService,
+  PasswordResetNotDelivered,
 } from './mail.service';
 import type { ConfigService } from '@nestjs/config';
 
@@ -34,6 +35,39 @@ describe('MailService', () => {
   afterEach(() => {
     jest.clearAllMocks();
     jest.restoreAllMocks();
+  });
+
+  it('ne redirige jamais un lien personnel vers la boîte de démonstration', async () => {
+    const sendMail = jest.fn().mockResolvedValue({ accepted: [testRecipient] });
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const svc = new MailService(makeConfig({
+      ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'demo', SMTP_TEST_RECIPIENT: testRecipient,
+      WEB_ORIGIN: 'https://facturation.example.invalid',
+    }));
+    await expect(svc.sendPasswordReset('autre@example.invalid', 'jeton-fictif'))
+      .rejects.toBeInstanceOf(PasswordResetNotDelivered);
+    expect(sendMail).not.toHaveBeenCalled();
+    await svc.sendPasswordReset(testRecipient, 'jeton-fictif');
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: { name: '', address: testRecipient },
+      text: expect.stringContaining('https://facturation.example.invalid/reinitialisation#jeton-fictif'),
+    }));
+  });
+
+  it.each([
+    ['EENVELOPE', 550, true],
+    ['EMESSAGE', 451, true],
+    ['ESOCKET', 550, false],
+    ['ETIMEDOUT', undefined, false],
+  ] as const)('classe la livraison du lien (%s, %s)', async (code, responseCode, certain) => {
+    const sendMail = jest.fn().mockRejectedValue(Object.assign(new Error(), { code, responseCode }));
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    const svc = new MailService(makeConfig({
+      ...smtpConfig, SMTP_DEPLOYMENT_MODE: 'production', WEB_ORIGIN: 'https://facturation.example.invalid',
+    }));
+    const attempt = svc.sendPasswordReset(testRecipient, 'jeton-fictif');
+    if (certain) await expect(attempt).rejects.toBeInstanceOf(PasswordResetNotDelivered);
+    else await expect(attempt).rejects.toThrow('Livraison de la réinitialisation non confirmée.');
   });
 
   it.each([undefined, 'demo', 'production'])(

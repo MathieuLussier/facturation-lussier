@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { UsersService } from './users.service';
+import type { Prisma } from '@facturation/db';
 import type { AuthService } from '../auth/auth.service';
 import type { PrismaService } from '../prisma/prisma.service';
 
@@ -27,7 +28,8 @@ function makePrisma() {
   };
   const invoice = { count: jest.fn().mockResolvedValue(0) };
   const client = { count: jest.fn().mockResolvedValue(0) };
-  const prisma = { client: { user, invoice, client } } as unknown as PrismaService;
+  const tx = { user, invoice, client };
+  const prisma = { client: { ...tx, $transaction: (run: (db: typeof tx) => unknown) => run(tx) } } as unknown as PrismaService;
   return { prisma, user, invoice, client };
 }
 
@@ -40,6 +42,7 @@ function makeAuth() {
       role: u.role,
       isActive: u.isActive,
     })),
+    lockUser: jest.fn().mockResolvedValue(undefined),
     createUser: jest.fn(),
     revokeUserTokens: jest.fn().mockResolvedValue(undefined),
     setUserPassword: jest.fn().mockResolvedValue(undefined),
@@ -96,6 +99,23 @@ describe('UsersService', () => {
   });
 
   describe('update — garde-fous', () => {
+    it('compare l’adresse après verrouillage sur le client de la transaction', async () => {
+      const current = makeUser({ email: 'actuelle@example.invalid' });
+      const tx = {
+        user: {
+          findUnique: jest.fn().mockResolvedValueOnce(current).mockResolvedValueOnce(null),
+          update: jest.fn().mockResolvedValue(current),
+        },
+      };
+      jest.spyOn(p.prisma.client, '$transaction').mockImplementation((run) => run(tx as unknown as Prisma.TransactionClient));
+      await service.update('u1', { email: 'nouvelle@example.invalid' }, 'admin');
+      expect(auth.lockUser).toHaveBeenCalledWith(tx, 'u1');
+      expect(auth.lockUser.mock.invocationCallOrder[0]).toBeLessThan(tx.user.findUnique.mock.invocationCallOrder[0]);
+      expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: { email: 'nouvelle@example.invalid', resetTokenHash: null, resetExpiresAt: null },
+      }));
+    });
+
     it('lance NotFound si absent', async () => {
       p.user.findUnique.mockResolvedValue(null);
       await expect(service.update('x', { name: 'X' }, 'admin')).rejects.toBeInstanceOf(

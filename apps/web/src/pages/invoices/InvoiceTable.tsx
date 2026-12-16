@@ -11,9 +11,15 @@ import {
   type InvoiceGroupBy,
 } from '../../lib/invoice-view';
 
+interface PaymentSelection {
+  selected: ReadonlySet<Invoice>;
+  toggle: (invoice: Invoice) => void;
+}
+
 interface InvoiceTableProps {
   items: Invoice[];
   groupBy: InvoiceGroupBy;
+  selection: PaymentSelection;
   onRecordPayment: (inv: Invoice) => void;
   onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
@@ -23,6 +29,7 @@ interface InvoiceTableProps {
 export function InvoiceTable({
   items,
   groupBy,
+  selection,
   onRecordPayment,
   onCancelInvoice,
   onSendReminder,
@@ -53,7 +60,7 @@ export function InvoiceTable({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm xl:[&_th]:px-2.5 xl:[&_td]:px-2.5">
+      <table className="w-full text-sm xl:[&_th]:px-2 xl:[&_td]:px-2">
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">
             <th className="px-4 py-2.5 whitespace-nowrap">N°</th>
@@ -79,6 +86,7 @@ export function InvoiceTable({
                 onToggleCollapse={() => toggleCollapse(group.key)}
                 civilDay={civilDay}
                 browserDay={browserDay}
+                selection={selection}
                 onRecordPayment={onRecordPayment}
                 onCancelInvoice={onCancelInvoice}
                 onSendReminder={onSendReminder}
@@ -114,6 +122,7 @@ interface GroupRowsProps {
   onToggleCollapse: () => void;
   civilDay: Date;
   browserDay: number;
+  selection: PaymentSelection;
   onRecordPayment: (inv: Invoice) => void;
   onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
@@ -128,6 +137,7 @@ function GroupRows({
   onToggleCollapse,
   civilDay,
   browserDay,
+  selection,
   onRecordPayment,
   onCancelInvoice,
   onSendReminder,
@@ -163,6 +173,7 @@ function GroupRows({
             inv={inv}
             civilDay={civilDay}
             browserDay={browserDay}
+            selection={selection}
             onRecordPayment={onRecordPayment}
             onCancelInvoice={onCancelInvoice}
             onSendReminder={onSendReminder}
@@ -182,6 +193,7 @@ interface InvoiceRowProps {
   inv: Invoice;
   civilDay: Date;
   browserDay: number;
+  selection: PaymentSelection;
   onRecordPayment: (inv: Invoice) => void;
   onCancelInvoice: (inv: Invoice) => void;
   onSendReminder: (inv: Invoice) => void;
@@ -193,6 +205,7 @@ function InvoiceRow({
   inv,
   civilDay,
   browserDay,
+  selection,
   onRecordPayment,
   onCancelInvoice,
   onSendReminder,
@@ -211,8 +224,18 @@ function InvoiceRow({
       className="cursor-pointer border-b border-border transition-colors hover:bg-surface-2"
       onClick={() => onRowClick(inv.id)}
     >
-      <td className="px-4 py-2.5 whitespace-nowrap font-medium">
+      <td className="px-4 py-2.5 whitespace-nowrap font-medium" aria-label={formatInvoiceRef(inv)}>
         <span className="flex items-center gap-2">
+          {inv.status === 'ENVOYEE' && !inv.paidAt && !inv.paymentMethod && (
+            <input
+              type="checkbox"
+              aria-label={`Sélectionner ${formatInvoiceRef(inv)}`}
+              className="h-4 w-4 cursor-pointer accent-brand"
+              checked={selection.selected.has(inv)}
+              onClick={(event) => event.stopPropagation()}
+              onChange={() => selection.toggle(inv)}
+            />
+          )}
           <span className={inv.reference ? 'text-fg' : 'italic text-muted'}>
             {formatInvoiceRef(inv)}
           </span>

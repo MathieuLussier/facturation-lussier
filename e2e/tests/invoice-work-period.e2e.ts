@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import { expect, type APIResponse, type Locator, type Page } from '@playwright/test';
 import type { Client, Invoice, Product, Project } from '@facturation/core';
-import { login } from './helpers';
+import { testWithAuthenticatedSession } from './helpers';
+import { checkApiaWeek, checkWorkWeek } from './invoice-work-days';
+
+const test = testWithAuthenticatedSession();
 
 test.use({ channel: 'chromium' });
 
@@ -306,16 +309,36 @@ async function checkCatalogSwitch(page: Page, headers: Record<string, string>) {
 }
 
 test('vérifie les montants horaires à la création, à la modification et à la réouverture', async ({
-  page,
+  authenticatedSession,
 }) => {
-  const loginResponse = page.waitForResponse('**/api/auth/login');
-  await login(page);
-  const { accessToken } = await (await loginResponse).json();
-  const headers = { Authorization: `Bearer ${accessToken}` };
+  const { page, headers } = authenticatedSession;
   await test.step('saisir 449 minutes dans un brouillon vide et vérifier l’aperçu PDF', () =>
     checkSingleHourlyDraft(page, headers));
   await test.step('enregistrer un brouillon mixte et modifier uniquement le lunch', () =>
     checkMixedDraft(page, headers));
   await test.step('retrouver la plage enregistrée après un aller-retour dans le catalogue', () =>
     checkCatalogSwitch(page, headers));
+});
+
+test('ajoute la semaine des deux camions au brouillon après relecture', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const emulation = await page.context().newCDPSession(page);
+  try {
+    for (const [timezoneId, scenario] of [
+      ['America/Toronto', checkWorkWeek],
+      ['Pacific/Apia', checkApiaWeek],
+    ] as const) {
+      await test.step(timezoneId, async () => {
+        await emulation.send('Emulation.setTimezoneOverride', { timezoneId });
+        await page.reload();
+        expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe(timezoneId);
+        await scenario(page, headers);
+      });
+    }
+  } finally {
+    await emulation.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+    await emulation.detach();
+  }
 });

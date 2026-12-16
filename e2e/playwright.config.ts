@@ -9,8 +9,8 @@ import path from 'node:path';
  *
  *   npm run test:e2e
  *
- * Chaque test se connecte lui-même (le refresh token est à usage unique avec
- * rotation : un état d'auth partagé ne peut pas être réutilisé entre contextes).
+ * Certains fichiers de scénarios métier gardent une session dans la même page.
+ * Les tests de connexion gardent leurs contextes indépendants.
  */
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost:4000';
 

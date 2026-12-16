@@ -35,6 +35,13 @@ export interface AuthUser {
 // Requêtes et réponses d'authentification
 // ---------------------------------------------------------------------------
 
+/** Limite en octets du nouveau mot de passe dans le parcours « Mot de passe oublié ». */
+export function passwordResetLengthError(password: string): string | undefined {
+  if (new TextEncoder().encode(password).byteLength > 72) {
+    return 'Le nouveau mot de passe doit contenir au maximum 72 octets UTF-8.';
+  }
+}
+
 /** Corps de la requête de connexion. */
 export interface LoginRequest {
   email: string;
@@ -48,6 +55,8 @@ export interface LoginRequest {
  */
 export interface AuthTokens {
   accessToken: string;
+  /** Preuve opaque de continuité, valable uniquement avec le cookie de la même session. */
+  resumeProof: string;
   /** Durée de vie de l'access token en secondes. */
   expiresInSec: number;
 }

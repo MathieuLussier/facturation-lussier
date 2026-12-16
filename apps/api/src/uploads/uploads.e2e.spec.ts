@@ -53,14 +53,22 @@ describe('Téléversements API', () => {
   let member: string;
 
   const prisma = {
-    user: {
-      findUnique: ({ where }: { where: { id: string } }) => ({
-        id: where.id,
-        email: 'fictif@example.invalid',
-        name: 'Compte fictif',
-        role: where.id === 'admin-test' ? 'ADMIN' : 'MEMBER',
-        isActive: true,
-      }),
+    authSession: {
+      findUnique: ({ where }: { where: { id: string; userId: string } }) => {
+        const roles = { 'admin-test': 'ADMIN', 'member-test': 'MEMBER' } as const;
+        const role = roles[where.userId as keyof typeof roles];
+        if (!role || where.id !== `session-${where.userId}`) return null;
+
+        return {
+          user: {
+            id: where.userId,
+            email: 'fictif@example.invalid',
+            name: 'Compte fictif',
+            role,
+            isActive: true,
+          },
+        };
+      },
     },
     issuerProfile: {
       findFirst: (args?: { where: { logoPath: string } }) =>
@@ -98,8 +106,8 @@ describe('Téléversements API', () => {
 
     const jwt = moduleRef.get(JwtService);
     const secret = process.env.JWT_ACCESS_SECRET;
-    admin = `Bearer ${jwt.sign({ sub: 'admin-test' }, { secret })}`;
-    member = `Bearer ${jwt.sign({ sub: 'member-test' }, { secret })}`;
+    admin = `Bearer ${jwt.sign({ sub: 'admin-test', sid: 'session-admin-test' }, { secret })}`;
+    member = `Bearer ${jwt.sign({ sub: 'member-test', sid: 'session-member-test' }, { secret })}`;
 
     const doc = new PDFDocument();
     const chunks = doc.toArray();

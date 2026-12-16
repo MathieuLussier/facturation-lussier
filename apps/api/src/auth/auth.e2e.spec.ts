@@ -15,11 +15,14 @@ import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { CanActivate, ExecutionContext, ValidationPipe, type INestApplication } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { JwtService } from '@nestjs/jwt';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const request = require('supertest') as (app: unknown) => import('supertest').SuperTest<import('supertest').Test>;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as () => import('express').RequestHandler;
 import { AppModule } from '../app.module';
+import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from './auth.service';
 
 /** Guard no-op qui laisse passer toutes les requetes (bypass throttler pour tests). */
@@ -121,6 +124,134 @@ describe('Auth e2e', () => {
   // POST /auth/login
   // -------------------------------------------------------------------------
 
+  it('réinitialise un compte admissible et révoque ses sessions à la confirmation', async () => {
+    const email = `reset-${Date.now()}@example.invalid`;
+    const password = 'Fictif-initial-81';
+    const nextPassword = 'Fictif-modifie-81';
+    const user = await authService.createUser({ email, name: 'Essai 81', password, role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address });
+    const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: nextPassword });
+    const login = (value: string) => api.post('/auth/login').send({ email, password: value });
+    try {
+      const session = await login(password).expect(200);
+      const absent = await ask('inconnu@example.invalid').expect(204);
+      expect(mail).toHaveBeenCalledTimes(0);
+      const known = await ask(email).expect(204);
+      expect(known.text).toBe(absent.text);
+      await ask(email).expect(204);
+      expect(mail).toHaveBeenCalledTimes(1);
+      const firstToken = mail.mock.calls[0][1];
+      await login(password).expect(200);
+      await db.user.update({ where: { id: user.id }, data: { resetExpiresAt: new Date(0) } });
+      await confirm(firstToken).expect(400);
+      await ask(email).expect(204);
+      const token = mail.mock.calls[1][1];
+      await api.post('/auth/password-reset/confirm').send({ token, password: 'court' }).expect(400);
+      await confirm(token).expect(204);
+      await confirm(token).expect(400);
+      await login(password).expect(401);
+      await api.get('/auth/me').set('Authorization', `Bearer ${session.body.accessToken}`).expect(401);
+      await api.post('/auth/refresh').set('X-Session-Resume', session.body.resumeProof)
+        .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`).expect(401);
+      await login(nextPassword).expect(200);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('permet une nouvelle demande après un refus certain et conserve un lien incertain', async () => {
+    const email = `reprise-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Reprise', password: 'Essai-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset')
+      .mockRejectedValueOnce(new PasswordResetNotDelivered()).mockRejectedValue(new Error());
+    const release = jest.spyOn(authService, 'releasePasswordReset');
+    const ask = () => request(app.getHttpServer()).post('/auth/password-reset/request').send({ email }).expect(204);
+    try {
+      const refused = await ask();
+      expect(release).toHaveBeenCalledTimes(1);
+      await release.mock.results[0].value;
+      const unknown = await ask();
+      expect(unknown.text).toBe(refused.text);
+      expect(mail).toHaveBeenCalledTimes(2);
+      await authService.releasePasswordReset(mail.mock.calls[0][1]);
+      await ask();
+      expect(mail).toHaveBeenCalledTimes(2);
+      await request(app.getHttpServer()).post('/auth/password-reset/confirm')
+        .send({ token: mail.mock.calls[1][1], password: 'Modifie-fictif' }).expect(204);
+    } finally {
+      release.mockRestore();
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('préserve le lien pour la même adresse et l’efface au changement ou à la désactivation', async () => {
+    const email = `edition-${Date.now()}@example.invalid`;
+    const newEmail = `nouvelle-${email}`;
+    const user = await authService.createUser({ email, name: 'Édition', password: 'Initial-fictif', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      const admin = await api.post('/auth/login').send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }).expect(200);
+      const edit = (fields: object) => api.patch(`/users/${user.id}`)
+        .set('Authorization', `Bearer ${admin.body.accessToken}`).send(fields).expect(200);
+      const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address }).expect(204);
+      const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: 'Modifie-fictif' });
+      const reservation = () => db.user.findUniqueOrThrow({
+        where: { id: user.id }, select: { resetTokenHash: true, resetExpiresAt: true },
+      });
+      const cleared = { resetTokenHash: null, resetExpiresAt: null };
+      await ask(email);
+      const initial = await reservation();
+      expect(initial.resetExpiresAt).toBeInstanceOf(Date);
+      await edit({ email: email.toUpperCase(), name: 'Nouveau nom' });
+      expect(await reservation()).toEqual(initial);
+      await confirm(mail.mock.calls[0][1]).expect(204);
+
+      await ask(email);
+      await edit({ email: newEmail });
+      expect(await reservation()).toEqual(cleared);
+      await confirm(mail.mock.calls[1][1]).expect(400);
+
+      await ask(newEmail);
+      await edit({ isActive: false });
+      expect(await reservation()).toEqual(cleared);
+      await edit({ isActive: true });
+      await confirm(mail.mock.calls[2][1]).expect(400);
+    } finally {
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it.each([
+    ['ascii', 'a'.repeat(72)],
+    ['unicode', 'é'.repeat(36)],
+  ])('refuse 73 octets puis accepte 72 avec le même lien (%s)', async (suffix, valid) => {
+    const email = `octets-${suffix}-${Date.now()}@example.invalid`;
+    const user = await authService.createUser({ email, name: 'Essai', password: 'Initial-fictif', role: 'MEMBER' });
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const api = request(app.getHttpServer());
+    try {
+      await api.post('/auth/password-reset/request').send({ email }).expect(204);
+      const token = mail.mock.calls[0][1];
+      const confirm = (password: string) => api.post('/auth/password-reset/confirm').send({ token, password });
+      const refused = await confirm(valid + 'a').expect(400);
+      expect(refused.body.message).toBe('Le nouveau mot de passe doit contenir au maximum 72 octets UTF-8.');
+      await confirm(valid).expect(204);
+      await confirm(valid).expect(400);
+    } finally {
+      mail.mockRestore();
+      await app.get(PrismaService).client.user.delete({ where: { id: user.id } });
+    }
+  });
+
   describe('POST /auth/login', () => {
     it('200 + accessToken + cookie refresh httpOnly avec identifiants valides', async () => {
       const res = await request(app.getHttpServer())
@@ -211,7 +342,7 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
 
   describe('POST /auth/refresh', () => {
-    it('200 + nouvel accessToken avec cookie refresh valide', async () => {
+    it('exige la preuve de reprise et la conserve lors de la rotation du cookie', async () => {
       const loginRes = await request(app.getHttpServer())
         .post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
@@ -220,13 +351,21 @@ describe('Auth e2e', () => {
       const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
       expect(refreshCookieValue).not.toBeNull();
 
+      const renew = () => request(app.getHttpServer()).post('/auth/refresh')
+        .set('Cookie', `refresh_token=${refreshCookieValue}`);
+      expect((await renew().expect(401)).headers['set-cookie']).toBeUndefined();
+      expect((await renew().set('X-Session-Resume', 'preuve-fictive-invalide').expect(401)).headers['set-cookie'])
+        .toBeUndefined();
+
       const refreshRes = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes.body).toHaveProperty('accessToken');
       expect(refreshRes.body).toHaveProperty('expiresInSec');
+      expect(refreshRes.body.resumeProof).toBe(loginRes.body.resumeProof);
 
       // Rotation : un nouveau cookie refresh doit etre emis
       const newCookie = extractCookie(refreshRes, 'refresh_token');
@@ -243,6 +382,7 @@ describe('Auth e2e', () => {
       await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', 'refresh_token=totally-invalid-token')
+        .set('X-Session-Resume', 'a'.repeat(43))
         .expect(401);
     });
 
@@ -252,7 +392,7 @@ describe('Auth e2e', () => {
     // Avant correctif : le refresh token etait signe sans jti.
     // Deux tokens emis dans la meme seconde avaient le meme payload
     // => meme tokenHash => collision @unique => 500.
-    // Correctif : jti: crypto.randomUUID() dans generateTokenPair.
+    // Correctif : jti: crypto.randomUUID() dans issueTokenPair.
     // ------------------------------------------------------------------
 
     it('non-regression : login PUIS refresh immediat (meme seconde) → 200', async () => {
@@ -268,6 +408,7 @@ describe('Auth e2e', () => {
       const refreshRes = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes.body).toHaveProperty('accessToken');
@@ -279,33 +420,37 @@ describe('Auth e2e', () => {
       const refreshRes2 = await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookie2}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(200);
 
       expect(refreshRes2.body).toHaveProperty('accessToken');
     });
 
-    it('non-regression : reutilisation du meme refresh token → 401', async () => {
-      const loginRes = await request(app.getHttpServer())
-        .post('/auth/login')
+    it('un seul renouvellement concurrent réussit et sa session seule est révoquée', async () => {
+      const http = request(app.getHttpServer());
+      const signIn = () => http.post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
         .expect(200);
+      const renew = (cookie: string | null, proof: string) => http.post('/auth/refresh')
+        .set('Cookie', `refresh_token=${cookie}`).set('X-Session-Resume', proof);
+      const me = (token: string) => http.get('/auth/me').set('Authorization', `Bearer ${token}`);
 
-      const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
-      expect(refreshCookieValue).not.toBeNull();
+      const [firstSession, independentSession] = await Promise.all([signIn(), signIn()]);
+      const cookie = extractCookie(firstSession, 'refresh_token');
+      expect(cookie).toBeTruthy();
 
-      // Premier refresh : consomme le token, emet un nouveau
-      await request(app.getHttpServer())
-        .post('/auth/refresh')
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(200);
+      const responses = await Promise.all([renew(cookie, firstSession.body.resumeProof), renew(cookie, firstSession.body.resumeProof)]);
+      expect(responses.map((res) => res.status).sort()).toEqual([200, 401]);
+      const [success] = responses.filter((res) => res.status === 200);
+      const rotatedCookie = extractCookie(success, 'refresh_token');
+      expect(rotatedCookie).toBeTruthy();
+      expect(rotatedCookie).not.toBe(cookie);
 
-      // Deuxieme refresh avec le MEME token revoque → 401
-      const reuseRes = await request(app.getHttpServer())
-        .post('/auth/refresh')
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(401);
-
-      expect(reuseRes.body).toHaveProperty('message');
+      await me(firstSession.body.accessToken).expect(401);
+      await me(success.body.accessToken).expect(401);
+      await renew(rotatedCookie, firstSession.body.resumeProof).expect(401);
+      await me(independentSession.body.accessToken).expect(200);
+      await renew(extractCookie(independentSession, 'refresh_token'), independentSession.body.resumeProof).expect(200);
     });
   });
 
@@ -314,35 +459,19 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
 
   describe('POST /auth/logout', () => {
-    it('204 + cookie efface apres logout', async () => {
-      const loginRes = await request(app.getHttpServer())
-        .post('/auth/login')
+    it('efface le cookie et révoque le Bearer déjà signé', async () => {
+      const http = request(app.getHttpServer());
+      const loginRes = await http.post('/auth/login')
         .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
         .expect(200);
+      const bearer = `Bearer ${loginRes.body.accessToken}`;
 
-      const { accessToken } = loginRes.body as { accessToken: string };
-      const refreshCookieValue = extractCookie(loginRes, 'refresh_token');
-      expect(refreshCookieValue).not.toBeNull();
+      const logoutRes = await http.post('/auth/logout').set('Authorization', bearer).expect(204);
 
-      const logoutRes = await request(app.getHttpServer())
-        .post('/auth/logout')
-        .set('Authorization', `Bearer ${accessToken}`)
-        .set('Cookie', `refresh_token=${refreshCookieValue}`)
-        .expect(204);
-
-      // Cookie doit etre efface (max-age=0)
-      const cookieHeader = logoutRes.headers['set-cookie'] as string[] | string | undefined;
-      if (cookieHeader) {
-        const cookies = Array.isArray(cookieHeader) ? cookieHeader : [cookieHeader];
-        const refreshCookie = cookies.find((c) => c.startsWith('refresh_token='));
-        if (refreshCookie) {
-          const parts = refreshCookie.toLowerCase().split(';').map((s) => s.trim());
-          const isCleared = parts.some(
-            (p) => p === 'max-age=0' || p.startsWith('expires=thu, 01 jan 1970'),
-          );
-          expect(isCleared).toBe(true);
-        }
-      }
+      expect(logoutRes.headers['set-cookie']).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^refresh_token=;.*Max-Age=0/i)]),
+      );
+      await http.get('/auth/me').set('Authorization', bearer).expect(401);
     });
 
     it('refresh avec token revoque apres logout → 401', async () => {
@@ -365,7 +494,108 @@ describe('Auth e2e', () => {
       await request(app.getHttpServer())
         .post('/auth/refresh')
         .set('Cookie', `refresh_token=${refreshCookieValue}`)
+        .set('X-Session-Resume', loginRes.body.resumeProof)
         .expect(401);
+    });
+  });
+
+  describe('POST /auth/logout/session', () => {
+    const origin = process.env.WEB_ORIGIN ?? 'http://localhost:4000';
+
+    async function loginSession() {
+      const http = request(app.getHttpServer());
+      const response = await http.post('/auth/login')
+        .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
+        .expect(200);
+      const accessToken = response.body.accessToken as string;
+      const refresh = extractCookie(response, 'refresh_token');
+      expect(refresh).toBeTruthy();
+      return { accessToken, resumeProof: response.body.resumeProof as string, cookie: `refresh_token=${refresh}` };
+    }
+
+    function expiredAccess(accessToken: string): string {
+      const jwt = new JwtService();
+      const { sub, sid } = jwt.decode(accessToken) as { sub: string; sid: string };
+      return jwt.sign({ sub, sid }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: -1 });
+    }
+
+    it.each(['expiré', 'absent'])('révoque uniquement la session du cookie avec un accès %s', async (access) => {
+      const http = request(app.getHttpServer());
+      const [target, other] = await Promise.all([loginSession(), loginSession()]);
+      const logout = http.post('/auth/logout/session').set('Origin', origin).set('Cookie', target.cookie);
+      if (access === 'expiré') {
+        const bearer = `Bearer ${expiredAccess(target.accessToken)}`;
+        await http.get('/auth/me').set('Authorization', bearer).expect(401);
+        logout.set('Authorization', bearer);
+      }
+
+      const response = await logout.expect(204);
+      expect(response.text).toBe('');
+      expect(response.headers['set-cookie']).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^refresh_token=;.*Max-Age=0/i)]),
+      );
+      await http.get('/auth/me').set('Authorization', `Bearer ${target.accessToken}`).expect(401);
+      await http.post('/auth/refresh').set('Cookie', target.cookie)
+        .set('X-Session-Resume', target.resumeProof).expect(401);
+      await http.post('/auth/refresh').set('Cookie', other.cookie)
+        .set('X-Session-Resume', other.resumeProof).expect(200);
+    });
+
+    it('conserve le cookie d’une reconnexion issue d’une autre session', async () => {
+      const http = request(app.getHttpServer());
+      const [previous, current] = await Promise.all([loginSession(), loginSession()]);
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', current.cookie)
+        .set('Authorization', `Bearer ${expiredAccess(previous.accessToken)}`)
+        .expect(401);
+
+      const bearerLogout = await http.post('/auth/logout').set('Cookie', current.cookie)
+        .set('Authorization', `Bearer ${previous.accessToken}`).expect(204);
+      expect(bearerLogout.headers['set-cookie']).toBeUndefined();
+      await http.post('/auth/refresh').set('Cookie', current.cookie)
+        .set('X-Session-Resume', current.resumeProof).expect(200);
+    });
+
+    it('renouvelle seulement si le cookie correspond à la preuve ou à l’accès précédent', async () => {
+      const http = request(app.getHttpServer());
+      const [previous, current] = await Promise.all([loginSession(), loginSession()]);
+      const renew = (accessToken: string) => http.post('/auth/refresh')
+        .set('Cookie', current.cookie).set('Authorization', `Bearer ${expiredAccess(accessToken)}`);
+
+      await renew(previous.accessToken).expect(401);
+      const mismatched = await http.post('/auth/refresh').set('Cookie', current.cookie)
+        .set('X-Session-Resume', previous.resumeProof).expect(401);
+      expect(mismatched.headers['set-cookie']).toBeUndefined();
+      await renew(current.accessToken).expect(200);
+    });
+
+    it('exige une origine autorisée et un cookie vérifié avant de confirmer', async () => {
+      const http = request(app.getHttpServer());
+      const session = await loginSession();
+      await http.post('/auth/logout/session').set('Cookie', session.cookie).expect(403);
+      await http.post('/auth/logout/session')
+        .set('Origin', 'https://exemple.invalid').set('Cookie', session.cookie).expect(403);
+      await http.post('/auth/logout/session').set('Origin', origin).expect(401);
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', 'refresh_token=invalide').expect(401);
+      await http.post('/auth/refresh').set('Cookie', session.cookie)
+        .set('X-Session-Resume', session.resumeProof).expect(200);
+    });
+
+    it('révoque aussi le successeur si le renouvellement précède la révocation', async () => {
+      const http = request(app.getHttpServer());
+      const session = await loginSession();
+      const renew = (cookie: string) => http.post('/auth/refresh').set('Cookie', cookie)
+        .set('X-Session-Resume', session.resumeProof);
+      const rotation = await renew(session.cookie).expect(200);
+      const successor = extractCookie(rotation, 'refresh_token');
+      expect(successor).toBeTruthy();
+
+      await http.post('/auth/logout/session')
+        .set('Origin', origin).set('Cookie', session.cookie)
+        .set('Authorization', `Bearer ${expiredAccess(session.accessToken)}`).expect(204);
+      await renew(`refresh_token=${successor}`).expect(401);
+      await http.get('/auth/me').set('Authorization', `Bearer ${rotation.body.accessToken}`).expect(401);
     });
   });
 
@@ -413,6 +643,40 @@ describe('Auth e2e', () => {
         .get('/users')
         .expect(401);
     });
+  });
+
+  it('la réinitialisation retire les accès et renouvellements des sessions précédentes', async () => {
+    const http = request(app.getHttpServer());
+    const email = `issue48-reset-${Date.now()}@example.test`;
+    const initialPassword = 'MotDePasseFictifAvant48!';
+    const newPassword = 'MotDePasseFictifApres48!';
+    const signIn = (email: string, password: string) => http.post('/auth/login').send({ email, password });
+    const me = (token: string) => http.get('/auth/me').set('Authorization', `Bearer ${token}`);
+    const user = await authService.createUser({
+      email, password: initialPassword, name: 'Compte fictif de réinitialisation', role: 'MEMBER',
+    });
+    const admin = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD).expect(200);
+    const before = await Promise.all([
+      signIn(email, initialPassword).expect(200),
+      signIn(email, initialPassword).expect(200),
+    ]);
+
+    await http.patch(`/users/${user.id}/password`)
+      .set('Authorization', `Bearer ${admin.body.accessToken}`)
+      .send({ password: newPassword })
+      .expect(204);
+
+    for (const session of before) {
+      await me(session.body.accessToken).expect(401);
+      await http.post('/auth/refresh')
+        .set('Cookie', `refresh_token=${extractCookie(session, 'refresh_token')}`)
+        .set('X-Session-Resume', session.body.resumeProof)
+        .expect(401);
+    }
+    await me(admin.body.accessToken).expect(200);
+    await signIn(email, initialPassword).expect(401);
+    const after = await signIn(email, newPassword).expect(200);
+    await me(after.body.accessToken).expect(200);
   });
 
   // -------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 export { createHealth } from './health';
 export type { Health } from './health';
-export { quebecCivilDay } from './invoice-dates';
+export { isInvoiceOverdue, quebecCivilDay } from './invoice-dates';
 
+export { passwordResetLengthError } from './auth';
 export type {
   Role,
   AuthUser,
@@ -37,18 +38,19 @@ export type {
 } from './contact';
 
 export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
-export type {
-  Project,
-  ProjectStatus,
-  CreateProjectRequest,
-  UpdateProjectRequest,
-} from './project';
+export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
 
 export {
+  PAYMENT_METHODS,
   GST_RATE,
   QST_RATE,
   computeLineAmountCents,
   computeHourlyLineAmountCents,
+  priceDoubleTrip,
+  ARCHIVED_PROJECT_INVOICE_ERROR,
+  ISSUED_DOUBLE_TRIP_ERROR,
+  formatDoubleTripRate,
+  doubleTripDescription,
   computeInvoiceTotals,
   computeInvoiceTotalsFromAmounts,
   validateInvoiceWorkPeriod,
@@ -59,7 +61,11 @@ export {
 export type {
   Invoice,
   InvoiceLine,
+  DoubleTrip,
+  DoubleTripInput,
   InvoiceWorkPeriod,
+  WorkTicketResult,
+  InvoiceWorkTicket,
   InvoiceAttachment,
   InvoiceEmailTrace,
   InvoiceStatus,
@@ -71,8 +77,10 @@ export type {
   CreateInvoiceRequest,
   UpdateInvoiceRequest,
   RecordInvoicePaymentRequest,
+  RecordInvoicePaymentsRequest,
+  InvoicePaymentResult,
   SendInvoiceRequest,
   SendInvoiceResponse,
 } from './invoice';
 
-export type { Purchase, PurchaseInput } from './purchase';
+export type { Purchase, PurchaseInput, PurchaseReceipt } from './purchase';

@@ -23,11 +23,14 @@ import { MailService } from '../mail/mail.service';
 import { InvoicesService } from './invoices.service';
 import { InvoiceMailingService } from './invoice-mailing.service';
 import { InvoicePdfService } from './invoice-pdf.service';
+import { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
+import { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
+import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
-import { RecordInvoicePaymentDto } from './dto/record-invoice-payment.dto';
+import { RecordInvoicePaymentDto, RecordInvoicePaymentsDto } from './dto/record-invoice-payment.dto';
 
 @ApiTags('Invoices')
 @Controller('invoices')
@@ -43,6 +46,18 @@ export class InvoicesController {
   @Get()
   list(@Query() query: ListInvoicesQuery): Promise<Paginated<Invoice>> {
     return this.invoices.list(query);
+  }
+
+  @Get('work-tickets/billed')
+  @Header('Cache-Control', 'private, no-store')
+  billedWorkTickets(@Query() query: BilledWorkTicketsQuery) {
+    return this.invoices.billedWorkTickets(query);
+  }
+
+  @Get('work-tickets')
+  @Header('Cache-Control', 'private, no-store')
+  searchWorkTickets(@Query() query: SearchWorkTicketsQuery) {
+    return this.invoices.searchWorkTickets(query);
   }
 
   // Doit rester AVANT @Get(':id') sinon « stats » serait capturé comme un id.
@@ -108,6 +123,15 @@ export class InvoicesController {
     return this.invoices.update(id, dto);
   }
 
+  @Patch(':id/lines/:lineId/work-ticket')
+  attachWorkTicket(
+    @Param('id') id: string,
+    @Param('lineId') lineId: string,
+    @Body() dto: AttachWorkTicketDto,
+  ): Promise<Invoice> {
+    return this.invoices.attachWorkTicket(id, lineId, dto);
+  }
+
   @Patch(':id/payment')
   recordPayment(
     @Param('id') id: string,
@@ -115,6 +139,12 @@ export class InvoicesController {
     @CurrentUser() user: AuthUser,
   ): Promise<Invoice> {
     return this.invoices.recordPayment(id, dto, user);
+  }
+
+  @Post('payments')
+  @HttpCode(HttpStatus.OK)
+  recordPayments(@Body() dto: RecordInvoicePaymentsDto, @CurrentUser() user: AuthUser) {
+    return this.invoices.recordPayments(dto, user);
   }
 
   @Patch(':id/cancel')

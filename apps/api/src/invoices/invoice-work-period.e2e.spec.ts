@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { Invoice } from '@facturation/core';
+import PDFDocument from 'pdfkit';
+import type { Invoice, InvoiceAttachment } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { InvoicePdfService } from './invoice-pdf.service';
 
 const manual = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
 const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
@@ -29,7 +31,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MailService)
-      .useValue({ sendInvoiceEmail })
+      .useValue({ resolveRecipient: (to: string) => to, sendInvoiceEmail })
       .compile();
     app = module.createNestApplication();
     app.useGlobalPipes(
@@ -83,6 +85,174 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     return result.body as Invoice;
   };
 
+  const configure = (data: object) =>
+    api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
+
+  it('accepte +100 %, refuse +100,01 % et arrondit le supplément au cent à la sauvegarde', async () => {
+    await configure({ doubleTripEnabled: true, doubleTripRateBps: 10000 }).expect(200);
+    try {
+      await configure({ doubleTripRateBps: 10001 }).expect(400);
+      const project = await api().get(`/projects/${projectId}`).set({ authorization }).expect(200);
+      expect(project.body).toMatchObject({ doubleTripEnabled: true, doubleTripRateBps: 10000 });
+
+      const line = {
+        ...hourly,
+        unitPriceCents: 13273,
+        workPeriod: { startTime: '07:00', endTime: '08:00', lunchMinutes: 0 },
+      };
+      const draft = (await create([line]).expect(201)).body as Invoice;
+      const intervention = (expectedRateBps: number) => ({
+        ...line,
+        id: draft.lines[0]!.id,
+        workTicket: { truck: 'A', workDate: '2026-12-15' },
+        doubleTrip: { minutes: 30, expectedRateBps },
+      });
+      await update(draft, [intervention(10001)]).expect(400);
+      await update(draft, [intervention(10000)]).expect(200);
+      expect(await read(draft.id)).toMatchObject({
+        subtotalCents: 19910,
+        lines: [
+          {
+            amountCents: 13273,
+            doubleTrip: { minutes: 30, rateBps: 10000, amountCents: 6637 },
+          },
+        ],
+      });
+    } finally {
+      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    }
+  });
+
+  it('valide et conserve une majoration taxable par intervention dans le brouillon', async () => {
+    const draft = (await create([hourly, hourly]).expect(201)).body as Invoice;
+    const interventions = ['A', 'B'].map((truck, index) => ({
+      ...hourly,
+      id: draft.lines[index]!.id,
+      unitPriceCents: index ? 12500 : 13273,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      workTicket: { truck, workDate: '2026-12-14' },
+      doubleTrip: { minutes: index ? 120 : 180, expectedRateBps: 2000 },
+    }));
+    const first = interventions[0]!;
+    await update(draft, interventions).expect(400);
+    await configure({ doubleTripRateBps: 2000 }).expect(200);
+    await update(draft, interventions).expect(400);
+    const unknown = await configure({ doubleTripEnabled: true, doubleTripRateBps: null }).expect(
+      200,
+    );
+    expect(unknown.body.doubleTripRateBps).toBeNull();
+    await update(draft, interventions).expect(400);
+    for (const doubleTripRateBps of [-1, 10001, 2.5, '2000']) {
+      await configure({ doubleTripRateBps }).expect(400);
+    }
+    await configure({ doubleTripRateBps: 2000 }).expect(200);
+    for (const minutes of [0, -15, 14, 15.5, 555, '15', null]) {
+      await update(draft, [{ ...first, doubleTrip: { ...first.doubleTrip, minutes } }]).expect(400);
+    }
+    await update(draft, [{ ...first, workTicket: null }]).expect(400);
+    await update(draft, [{ ...first, workPeriod: undefined }]).expect(400);
+    await update(draft, [{ ...first, doubleTrip: { minutes: 60, expectedRateBps: 3000 } }]).expect(
+      400,
+    );
+    await update(draft, [{ ...first, doubleTrip: { ...first.doubleTrip, amountCents: 1 } }]).expect(
+      400,
+    );
+    await update(draft, [first, first]).expect(400);
+    expect((await read(draft.id)).lines).toEqual(draft.lines);
+
+    const saved = (await update(draft, interventions).expect(200)).body as Invoice;
+    const expected = {
+      subtotalCents: 244921,
+      gstCents: 12246,
+      qstCents: 24431,
+      totalCents: 281598,
+      lines: [
+        {
+          id: first.id,
+          quantity: 9,
+          amountCents: 119457,
+          workTicket: first.workTicket,
+          doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+        },
+        {
+          quantity: 9,
+          amountCents: 112500,
+          workTicket: interventions[1]!.workTicket,
+          doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5000 },
+        },
+      ],
+    };
+    expect(saved).toMatchObject(expected);
+    const again = (await update(saved, interventions).expect(200)).body as Invoice;
+    expect(await read(again.id)).toMatchObject(expected);
+    const reordered = interventions
+      .map(({ id, workPeriod, unitPriceCents }) => ({
+        ...hourly,
+        id,
+        workPeriod,
+        unitPriceCents,
+      }))
+      .reverse();
+    const moved = (await update(again, reordered).expect(200)).body as Invoice;
+    expect(moved.lines).toEqual([...saved.lines].reverse());
+    const nextDay = {
+      ...first,
+      id: undefined,
+      workTicket: { truck: 'A', workDate: '2026-12-15' },
+      doubleTrip: { minutes: 15, expectedRateBps: 2000 },
+    };
+    const extended = (await update(moved, [...interventions, nextDay]).expect(200)).body as Invoice;
+    expect(extended.lines[2]).toMatchObject({
+      workTicket: nextDay.workTicket,
+      doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
+    });
+    const removed = (
+      await update(extended, [{ ...first, doubleTrip: null }, interventions[1]!]).expect(200)
+    ).body as Invoice;
+    expect(removed.lines[0]).not.toHaveProperty('doubleTrip');
+    expect(removed.subtotalCents).toBe(244921 - 7964);
+
+    await configure({ doubleTripRateBps: 2500 }).expect(200);
+    await update(removed, interventions).expect(400);
+    expect((await read(draft.id)).lines).toEqual(removed.lines);
+    await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+    const sent = await read(draft.id);
+    expect(sent.editable).toBe(true);
+    const [withTrip, ordinary] = reordered;
+    const trip = interventions[1]!.doubleTrip;
+    for (const changes of [
+      { doubleTrip: null },
+      { doubleTrip: { ...trip, minutes: 15 } },
+      { doubleTrip: { ...trip, expectedRateBps: 2500 } },
+      { unitPriceCents: 12501 },
+      { workPeriod: undefined },
+      { workPeriod: { ...first.workPeriod, lunchMinutes: 45 } },
+      { workTicket: { truck: 'C', workDate: '2026-12-14' } },
+    ]) {
+      const result = await update(sent, [{ ...withTrip, ...changes }, ordinary!]).expect(409);
+      expect(result.body.message).toContain('voyage en double');
+    }
+    await update(sent, [ordinary!]).expect(409);
+    await update(sent, [withTrip!, { ...ordinary, doubleTrip: trip }]).expect(409);
+    expect(await read(draft.id)).toEqual(sent);
+    const corrected = (await update(sent, reordered).expect(200)).body as Invoice;
+    expect(corrected.lines).toEqual([...sent.lines].reverse());
+    expect(corrected.totalCents).toBe(sent.totalCents);
+    const unchanged = (
+      await update(corrected, [{ ...withTrip, doubleTrip: trip }, ordinary!]).expect(200)
+    ).body as Invoice;
+    expect(unchanged.lines).toEqual(corrected.lines);
+    for (const status of ['PAYEE', 'ANNULEE'] as const) {
+      await db.invoice.update({ where: { id: draft.id }, data: { status } });
+      const locked = await read(draft.id);
+      expect(locked.editable).toBe(false);
+      await update(locked, reordered).expect(409);
+      expect(await read(draft.id)).toEqual(locked);
+    }
+    expect(sendInvoiceEmail).not.toHaveBeenCalled();
+  });
+
   it('calcule le demi-cent à partir des minutes et conserve la ligne manuelle à la mise à jour', async () => {
     await api()
       .post('/invoices')
@@ -91,6 +261,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     const response = await create([manual, hourly]).expect(201);
     const created = response.body as Invoice;
     expect(created).toMatchObject({
+      emailNeedsVerification: false,
       subtotalCents: 118163,
       lines: [
         { ...manual, amountCents: 9750 },
@@ -106,6 +277,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     );
     const saved = result.body as Invoice;
     expect(saved).toMatchObject({
+      emailNeedsVerification: false,
       subtotalCents: 117941,
       lines: [
         { ...manual, amountCents: 9750 },
@@ -156,6 +328,167 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(await read(created.id)).toEqual(created);
   });
 
+  it('recherche les bons renseignés avec la session membre et limite les champs retournés', async () => {
+    const invoice = (await create([hourly, hourly, hourly, manual, hourly]).expect(201))
+      .body as Invoice;
+    const scan = await db.invoiceAttachment.create({
+      data: {
+        invoiceId: invoice.id,
+        fileName: 'sans-numero.pdf',
+        storedName: randomUUID(),
+        mimeType: 'application/pdf',
+        sizeBytes: 100,
+      },
+      select: { id: true, fileName: true },
+    });
+    const workDate = '2033-01-12';
+    const lines = invoice.lines.map(({ id }, i) =>
+      i === 3
+        ? { ...manual, id }
+        : {
+            ...hourly,
+            id,
+            workTicket: {
+              truck: 'Camion ' + i,
+              workDate,
+              ...(i === 4 ? { attachmentId: scan.id } : { number: i < 2 ? '0142' : '142' }),
+            },
+          },
+    );
+    await update(invoice, lines).expect(200);
+    const search = '/invoices/work-tickets';
+    await api().get(search).query({ number: '0142' }).expect(401);
+    for (const query of [{}, { workDate: '2033-02-30' }, { number: '0142', workDate }]) {
+      await api().get(search).query(query).set({ authorization }).expect(400);
+    }
+    const results = (
+      await api().get(search).query({ number: '0142' }).set({ authorization }).expect(200)
+    ).body;
+    expect(results).toEqual(
+      invoice.lines.slice(0, 2).map(({ id }, i) => ({
+        id,
+        truck: 'Camion ' + i,
+        workDate,
+        number: '0142',
+        project: 'Chantier fictif horaire',
+        invoiceId: invoice.id,
+        reference: null,
+        attachment: null,
+      })),
+    );
+    const dated = await api().get(search).query({ workDate }).set({ authorization }).expect(200);
+    expect(dated.body).toEqual([
+      ...results,
+      { ...results[0], id: invoice.lines[2].id, truck: 'Camion 2', number: '142' },
+      {
+        id: invoice.lines[4].id,
+        truck: 'Camion 4',
+        workDate,
+        project: 'Chantier fictif horaire',
+        invoiceId: invoice.id,
+        reference: null,
+        attachment: scan,
+      },
+    ]);
+  });
+
+  it('permet au membre de consulter le bon facturé avec les mêmes droits que la facture', async () => {
+    const invoice = (await create([manual]).expect(201)).body as Invoice;
+    const line = invoice.lines[0];
+    const reference = 'TEST-' + randomUUID();
+    await db.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        reference,
+        status: 'ENVOYEE',
+        lines: {
+          update: {
+            where: { id: line.id },
+            data: {
+              workTicketNumber: '00449',
+              workTruck: 'Camion fictif',
+              workDate: new Date('2032-02-03'),
+            },
+          },
+        },
+      },
+    });
+    const path = '/invoices/work-tickets/billed';
+    const lookup = (number: string) =>
+      api().get(path).query({ projectId, number }).set({ authorization });
+    await lookup('   ').expect(400);
+    await lookup('449').expect(200, []);
+    await lookup('00449').expect(200, [
+      {
+        id: line.id,
+        invoiceId: invoice.id,
+        reference,
+        truck: 'Camion fictif',
+        workDate: '2032-02-03',
+      },
+    ]);
+    expect((await read(invoice.id)).reference).toBe(reference);
+  });
+
+  it('préserve le numéro et la ligne si le scan disparaît ou si la facture est envoyée', async () => {
+    const invoice = (await create([manual, hourly]).expect(201)).body as Invoice;
+    const other = (await create([hourly]).expect(201)).body as Invoice;
+    const document = await db.invoiceAttachment.create({
+      data: {
+        invoiceId: invoice.id,
+        fileName: 'bon-0142.pdf',
+        storedName: randomUUID(),
+        mimeType: 'application/pdf',
+        sizeBytes: 100,
+      },
+    });
+    const ticket = {
+      truck: 'B',
+      workDate: '2026-12-07',
+      number: '0142',
+      attachmentId: document.id,
+    };
+    const id = invoice.lines[1].id;
+    const inputs = [
+      { ...hourly, id, workTicket: ticket },
+      { ...manual, id: invoice.lines[0].id },
+    ];
+    const linked = (await update(invoice, inputs).expect(200)).body as Invoice;
+    expect(linked.lines[0]).toMatchObject({ id, workTicket: ticket });
+    await update(linked, [manual, hourly]).expect(409);
+    await update(linked, [{ ...hourly, id: other.lines[0].id }]).expect(400);
+    // Même une écriture SQL directe est limitée à la facture de la pièce.
+    await expect(
+      db.invoiceLine.update({
+        where: { id: other.lines[0].id },
+        data: { workAttachmentId: document.id },
+      }),
+    ).rejects.toMatchObject({ code: 'P2003' });
+    expect(await read(linked.id)).toEqual(linked);
+
+    await db.invoice.update({ where: { id: linked.id }, data: { status: 'ENVOYEE' } });
+    const sent = await read(linked.id);
+    await update(sent, [{ ...hourly, id, workTicket: null }]).expect(409);
+    await update(sent, [manual]).expect(409);
+    const saved = (
+      await edit(sent, {
+        projectId,
+        notes: 'Note après envoi',
+        lines: [manual, { ...hourly, id }],
+      }).expect(200)
+    ).body as Invoice;
+    expect(saved.lines[1]).toMatchObject({ id, workTicket: ticket });
+
+    await db.invoiceAttachment.delete({ where: { id: document.id } });
+    const detached = await read(saved.id);
+    expect(detached.lines[1].id).toBe(id);
+    expect(detached.lines[1].workTicket).toEqual({
+      truck: 'B',
+      workDate: '2026-12-07',
+      number: '0142',
+    });
+  });
+
   it.each([{ withProject: false }, { withProject: true }])(
     'refuse une version périmée et conserve la facture enregistrée (%j)',
     async ({ withProject }) => {
@@ -203,4 +536,169 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       expect(sendInvoiceEmail).not.toHaveBeenCalled();
     },
   );
+
+  describe('Bon signé reçu après envoi', () => {
+    const route = (id: string, line: string) => `/invoices/${id}/lines/${line}/work-ticket`;
+    const attach = (invoice: Invoice, line: string, attachmentId: string) =>
+      api()
+        .patch(route(invoice.id, line))
+        .set({ authorization })
+        .send({ attachmentId, expectedUpdatedAt: invoice.updatedAt });
+
+    it('complète uniquement le dixième bon, sans modifier le PDF ni le dernier envoi', async () => {
+      const draft = (await create(Array(10).fill(hourly)).expect(201)).body as Invoice;
+      const path = `/invoices/${draft.id}`;
+      const scans: string[] = [];
+      const upload = async (index: number) => {
+        const doc = new PDFDocument();
+        doc.text(`Bon fictif signé — intervention ${index + 1}`);
+        doc.end();
+        const chunks: Buffer[] = [];
+        for await (const chunk of doc) chunks.push(chunk);
+        const buffer = Buffer.concat(chunks);
+        const result = await api()
+          .post(path + '/attachments')
+          .set({ authorization })
+          .attach('file', buffer, 'bon.pdf')
+          .expect(201);
+        const uploaded = (result.body as InvoiceAttachment[]).find((a) => !scans.includes(a.id))!;
+        scans.push(uploaded.id);
+        return buffer;
+      };
+
+      // PDFKit intègre l'heure de création dans le document et son identifiant.
+      const pdf = app.get(InvoicePdfService);
+      const render = pdf.generate.bind(pdf);
+      const generate = jest.spyOn(pdf, 'generate').mockImplementation((invoice) => {
+        jest.useFakeTimers({ now: new Date('2026-12-11T18:00:00Z'), doNotFake: ['nextTick'] });
+        try {
+          return render(invoice, null);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+      try {
+        for (let i = 0; i < 9; i++) await upload(i);
+        const lines = draft.lines.map(({ id }, i) => ({
+          id,
+          ...hourly,
+          workTicket: {
+            truck: i % 2 ? 'B' : 'A',
+            workDate: `2026-12-${String(7 + Math.floor(i / 2)).padStart(2, '0')}`,
+            attachmentId: scans[i],
+          },
+        }));
+        await edit(draft, { projectId, lines, dueDate: '2027-01-10' }).expect(200);
+        const to = 'client-fictif@example.test';
+        sendInvoiceEmail.mockResolvedValueOnce([to]);
+        await api()
+          .post(path + '/send')
+          .set({ authorization })
+          .send({ to, subject: 'Semaine fictive', attachmentIds: scans })
+          .expect(201);
+        const message = sendInvoiceEmail.mock.calls[0][0];
+        expect(message.extraAttachments).toHaveLength(9);
+        const issued = Buffer.from(message.pdfBuffer);
+        expect(issued.subarray(0, 5).toString()).toBe('%PDF-');
+        const sent = await read(draft.id);
+        expect(sent.emailTrace?.lastSuccessAt).toBeTruthy();
+        expect(sent.lines.filter((l) => l.workTicket?.attachmentId)).toHaveLength(9);
+        const last = sent.lines[9];
+        expect(last.workTicket).toEqual({ truck: 'B', workDate: '2026-12-11' });
+
+        const tenth = await upload(9);
+        const before = await read(draft.id);
+        expect(before).toEqual({
+          ...sent,
+          attachments: [...sent.attachments!, expect.objectContaining({ id: scans[9] })],
+        });
+        await attach(before, last.id, scans[0]).expect(409);
+        await attach(before, sent.lines[0].id, scans[9]).expect(409);
+        await update(before, lines).expect(409);
+        expect(await read(draft.id)).toEqual(before);
+
+        const results = await Promise.all([
+          attach(before, last.id, scans[9]),
+          attach(before, last.id, scans[9]),
+        ]);
+        expect(results.map((response) => response.status).sort()).toEqual([200, 409]);
+        const reopened = await read(draft.id);
+        expect(reopened).toEqual(results.find((response) => response.status === 200)!.body);
+        expect(reopened).toEqual({
+          ...before,
+          lines: [
+            ...before.lines.slice(0, 9),
+            { ...last, workTicket: { ...last.workTicket, attachmentId: scans[9] } },
+          ],
+        });
+        const file = await api()
+          .get(`${path}/attachments/${scans[9]}/download`)
+          .set({ authorization })
+          .expect(200);
+        expect(file.body).toEqual(tenth);
+        expect(sendInvoiceEmail).toHaveBeenCalledTimes(1);
+        expect(generate).toHaveBeenCalledTimes(1);
+        expect(message.pdfBuffer).toEqual(issued);
+        expect(await pdf.generate(reopened, null)).toEqual(issued);
+      } finally {
+        generate.mockRestore();
+        sendInvoiceEmail.mockReset();
+        for (const id of scans) {
+          await api().delete(`${path}/attachments/${id}`).set({ authorization }).expect(200);
+        }
+      }
+    }, 30_000);
+
+    it('refuse une pièce ou ligne incompatible, un autre état et une version périmée', async () => {
+      const ticket = { truck: 'A', workDate: '2026-12-07' };
+      const prepare = async () => {
+        const invoice = (await create([hourly, manual]).expect(201)).body as Invoice;
+        await update(invoice, [{ ...hourly, workTicket: ticket }, manual]).expect(200);
+        await db.invoiceAttachment.create({
+          data: {
+            invoiceId: invoice.id,
+            fileName: 'bon.pdf',
+            storedName: randomUUID(),
+            mimeType: 'application/pdf',
+            sizeBytes: 100,
+          },
+        });
+        return read(invoice.id);
+      };
+      const draft = await prepare();
+      const other = await prepare();
+      const attachmentId = draft.attachments![0].id;
+      const line = draft.lines[0].id;
+      await api().patch(route(draft.id, line)).expect(401);
+      await attach(draft, line, attachmentId).expect(409);
+      expect(await read(draft.id)).toEqual(draft);
+
+      await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+      const sent = await read(draft.id);
+      await api()
+        .patch(route(sent.id, line))
+        .set({ authorization })
+        .send({ attachmentId, expectedUpdatedAt: sent.updatedAt, notes: 'Ajout interdit' })
+        .expect(400);
+      await attach({ ...sent, updatedAt: '2000-01-01T00:00:00.000Z' }, line, attachmentId).expect(409);
+      await attach(sent, line, other.attachments![0].id).expect(400);
+      await attach(sent, other.lines[0].id, attachmentId).expect(409);
+      await attach(sent, sent.lines[1].id, attachmentId).expect(409);
+      expect(await read(sent.id)).toEqual(sent);
+      expect(await read(other.id)).toEqual(other);
+
+      for (const data of [
+        { archivedAt: new Date() },
+        { archivedAt: null, paidAt: new Date() },
+        { status: 'PAYEE' as const, archivedAt: new Date() },
+        { status: 'ANNULEE' as const, paidAt: null, archivedAt: null },
+      ]) {
+        await db.invoice.update({ where: { id: sent.id }, data });
+        const before = await read(sent.id);
+        await attach(before, line, attachmentId).expect(409);
+        expect(await read(sent.id)).toEqual(before);
+      }
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    });
+  });
 });

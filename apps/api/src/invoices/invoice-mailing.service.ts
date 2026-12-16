@@ -19,6 +19,7 @@ import { IssuerService } from '../issuer/issuer.service';
 import {
   INVOICE_EMAIL_ERROR,
   InvoiceEmailRejectedException,
+  InvoiceEmailUnconfirmedException,
   MailService,
 } from '../mail/mail.service';
 import { InvoicePdfService } from './invoice-pdf.service';
@@ -121,7 +122,18 @@ export class InvoiceMailingService {
       return SENT;
     }
 
-    const to = mail.resolveRecipient(dto.to);
+    // Seul ce contrôle précède à la fois la réservation et tout appel au transport.
+    let to: string;
+    try {
+      to = mail.resolveRecipient(dto.to);
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'INVOICE_EMAIL_NOT_ATTEMPTED',
+        message: 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.',
+      });
+    }
     const token = await this.reserveSend(id);
     let prepared: { reference: PreparedReference; allocated?: InvoiceNumber } | undefined;
     let result: TransportResult | undefined;
@@ -182,6 +194,9 @@ export class InvoiceMailingService {
         !(result.error instanceof InvoiceEmailRejectedException)
       ) {
         keepReservation = true;
+        if (result.error instanceof InvoiceEmailUnconfirmedException) {
+          await this.markForVerification(id, token);
+        }
         this.logger.warn(
           `Acceptation SMTP non confirmée pour ${id} (${prepared.reference.reference}).`,
         );
@@ -212,6 +227,19 @@ export class InvoiceMailingService {
           keepReservation || rejectedDraft ? undefined : token,
         );
       }
+    }
+  }
+
+  // La réservation existe aussi pendant l’envoi. Distinguer un résultat inconnu
+  // par un marqueur indépendant de l’écriture du rang et de la trace.
+  private async markForVerification(invoiceId: string, token: string): Promise<void> {
+    try {
+      await this.prisma.client.invoiceEmailReservation.update({
+        where: { invoiceId, token, acceptedAttemptOrder: null },
+        data: { needsVerification: true },
+      });
+    } catch {
+      this.logger.warn(`Impossible de confirmer l’enregistrement de l’alerte pour ${invoiceId}.`);
     }
   }
 

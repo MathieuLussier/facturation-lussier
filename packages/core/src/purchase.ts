@@ -14,4 +14,10 @@ export interface PurchaseInput {
 
 export interface Purchase extends Required<PurchaseInput> {
   id: string;
+  receipt: PurchaseReceipt | null;
+}
+
+export interface PurchaseReceipt {
+  id: string;
+  fileName: string;
 }
