@@ -122,7 +122,18 @@ export class InvoiceMailingService {
       return SENT;
     }
 
-    const to = mail.resolveRecipient(dto.to);
+    // Seul ce contrôle précède à la fois la réservation et tout appel au transport.
+    let to: string;
+    try {
+      to = mail.resolveRecipient(dto.to);
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'INVOICE_EMAIL_NOT_ATTEMPTED',
+        message: 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.',
+      });
+    }
     const token = await this.reserveSend(id);
     let prepared: { reference: PreparedReference; allocated?: InvoiceNumber } | undefined;
     let result: TransportResult | undefined;

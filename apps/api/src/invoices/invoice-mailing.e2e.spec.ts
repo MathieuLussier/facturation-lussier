@@ -398,19 +398,31 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(await readHistory()).toEqual(history);
   });
 
-  it.each([undefined, 'invalide'])(
-    'refuse la démo avant réservation et numérotation',
-    async (box) => {
+  it.each([
+    ['sans hôte', () => new MailService({ get: () => undefined } as unknown as ConfigService)],
+    ['mode inconnu', () => configuredMail('mode-fictif')],
+    ['boîte absente', () => configuredMail('demo')],
+    ['boîte invalide', () => configuredMail('demo', 'invalide')],
+  ] as const)(
+    'refuse le routage avant réservation et numérotation (%s)',
+    async (_, unavailableMail) => {
       const controller = new InvoicesController(
         invoices,
         mailing,
         issuer,
         pdf,
-        configuredMail('demo', box),
+        unavailableMail(),
       );
       const reserveNumber = jest.spyOn(numbering, 'reserveNumber');
       try {
-        await expect(controller.send(invoiceId, firstEmail, sender)).rejects.toMatchObject({ status: 503 });
+        await expect(controller.send(invoiceId, firstEmail, sender)).rejects.toMatchObject({
+          status: 503,
+          response: {
+            statusCode: 503,
+            code: 'INVOICE_EMAIL_NOT_ATTEMPTED',
+            message: 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.',
+          },
+        });
         await expect(controller.remind(invoiceId, firstEmail)).rejects.toMatchObject({
           status: 503,
         });
