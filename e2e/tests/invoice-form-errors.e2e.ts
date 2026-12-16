@@ -334,3 +334,48 @@ test('invite à vérifier le brouillon et ses pièces après la perte d’une r�
   await expect(existing).toHaveCount(1);
   await expect(newAttachment).toHaveCount(1);
 });
+
+test('refuse un projet archivé après sélection sans perdre la nouvelle facture', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const { post, client, project } = await setupProject(page, headers);
+  const active = await post<Project>('projects', { companyId: client.id, name: 'Projet actif' });
+  await page.goto('/invoices/new');
+  await page.locator('#inv-client').selectOption(client.id);
+  const projects = page.locator('#inv-project');
+  await projects.selectOption(project.id);
+  const notes = page.locator('#inv-notes');
+  const description = page.locator('#line-desc-0');
+  const price = page.locator('#line-price-0');
+  await notes.fill('Notes conservées');
+  await description.fill('Transport fictif');
+  await price.fill('45.00');
+
+  const archive = await page.request.patch(`/api/projects/${project.id}/archive`, { headers });
+  await expect(archive).toBeOK();
+  const save = async () => {
+    const response = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/invoices' && r.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Créer la facture' }).click();
+    return response;
+  };
+  expect((await save()).status()).toBe(409);
+  await expect(page.getByRole('alert')).toContainText('archivé');
+  await expect(notes).toHaveValue('Notes conservées');
+  await expect(description).toHaveValue('Transport fictif');
+  await expect(price).toHaveValue('45.00');
+  const { items } = await read<Paginated<Invoice>>(
+    page.request.get('/api/invoices?pageSize=500', { headers }),
+  );
+  expect(items.some((invoice) => invoice.clientId === client.id)).toBe(false);
+
+  await projects.selectOption(active.id);
+  const saved = await save();
+  expect(saved.status()).toBe(201);
+  expect(await saved.json()).toMatchObject({
+    projectId: active.id,
+    notes: 'Notes conservées',
+    lines: [{ description: 'Transport fictif', unitPriceCents: 4500 }],
+  });
+});
