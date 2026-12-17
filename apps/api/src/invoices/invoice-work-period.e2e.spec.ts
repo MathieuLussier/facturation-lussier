@@ -328,6 +328,103 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(await read(created.id)).toEqual(created);
   });
 
+  it.each([
+    ['2026-12-10', undefined, 690, 152663],
+    ['2026-03-07', 751, 751, 166159],
+    ['2026-10-31', 751, 751, 166159],
+  ] as const)(
+    'conserve une intervention au %s après correction des notes',
+    async (workDate, validatedMinutes, minutes, amountCents) => {
+      const draft = (await create([hourly]).expect(201)).body as Invoice;
+      const id = draft.lines[0]!.id;
+      const workTicket = { truck: 'A', workDate, number: 'N41' };
+      const night = { startTime: '19:00', endTime: '07:00', lunchMinutes: 30, endsNextDay: true };
+      const line = { ...hourly, id, workTicket, workPeriod: night };
+      // Même une quantité fournie par le client ne remplace pas le total du bon.
+      if (validatedMinutes !== undefined) {
+        const rejected = await update(draft, [line]).expect(400);
+        expect(rejected.text).toContain('total net validé sur le bon');
+      }
+      for (const changes of [
+        { endsNextDay: 'true' },
+        { endsNextDay: false },
+        { endTime: '19:01' },
+        { validatedMinutes: '751' },
+        { validatedMinutes: null },
+      ]) {
+        await update(draft, [{ ...line, workPeriod: { ...night, ...changes } }]).expect(400);
+      }
+      await create([{ ...hourly, workPeriod: night }]).expect(400);
+      expect(await read(draft.id)).toEqual(draft);
+
+      const period = { ...night, ...(validatedMinutes !== undefined && { validatedMinutes }) };
+      const saved = (await update(draft, [{ ...line, workPeriod: period }]).expect(200))
+        .body as Invoice;
+      const reopened = await read(draft.id);
+      expect(reopened).toEqual(saved);
+      expect(reopened.subtotalCents).toBe(amountCents);
+      expect(reopened.lines).toEqual([
+        {
+          ...hourly,
+          id,
+          workTicket,
+          workPeriod: period,
+          quantity: expect.closeTo(minutes / 60, 10),
+          amountCents,
+        },
+      ]);
+      // Après émission, le formulaire omet le bon. L'API reprend sa date sous verrou.
+      await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+      const sent = await read(draft.id);
+      await edit(sent, {
+        projectId,
+        notes: 'Correction sans incidence',
+        lines: [{ ...hourly, id, workPeriod: period }],
+      }).expect(200);
+      const corrected = await read(draft.id);
+      expect(corrected.lines).toEqual(reopened.lines);
+      expect(corrected.totalCents).toBe(reopened.totalCents);
+      expect(corrected.notes).toBe('Correction sans incidence');
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    },
+  );
+
+  it('fige le lendemain et le total validé qui fondent un voyage en double émis', async () => {
+    await configure({ doubleTripEnabled: true, doubleTripRateBps: 2000 }).expect(200);
+    try {
+      const draft = (await create([hourly]).expect(201)).body as Invoice;
+      const workPeriod = {
+        startTime: '19:00',
+        endTime: '07:00',
+        lunchMinutes: 30,
+        endsNextDay: true,
+        validatedMinutes: 751,
+      };
+      const line = { ...hourly, id: draft.lines[0]!.id, workPeriod };
+      const intervention = (minutes: number) => ({
+        ...line,
+        workTicket: { truck: 'A', workDate: '2026-10-31', number: 'N41' },
+        doubleTrip: { minutes, expectedRateBps: 2000 },
+      });
+      await update(draft, [intervention(765)]).expect(400);
+      await update(draft, [intervention(30)]).expect(200);
+      await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+      const sent = await read(draft.id);
+      expect(sent).toMatchObject({
+        subtotalCents: 167487,
+        lines: [{ amountCents: 166159, doubleTrip: { minutes: 30, amountCents: 1328 } }],
+      });
+      for (const change of [{ endsNextDay: false }, { validatedMinutes: 750 }]) {
+        await update(sent, [{ ...line, workPeriod: { ...workPeriod, ...change } }]).expect(409);
+      }
+      await edit(sent, { projectId, lines: [line], notes: 'Note corrigée' }).expect(200);
+      expect((await read(sent.id)).lines).toEqual(sent.lines);
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    } finally {
+      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    }
+  });
+
   it('recherche les bons renseignés avec la session membre et limite les champs retournés', async () => {
     const invoice = (await create([hourly, hourly, hourly, manual, hourly]).expect(201))
       .body as Invoice;

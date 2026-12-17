@@ -107,7 +107,15 @@ function toLine(l: DbLine): InvoiceLine {
         },
       }),
     ...(l.startTime != null && l.endTime != null && l.lunchMinutes != null
-      ? { workPeriod: { startTime: l.startTime, endTime: l.endTime, lunchMinutes: l.lunchMinutes } }
+      ? {
+          workPeriod: {
+            startTime: l.startTime,
+            endTime: l.endTime,
+            lunchMinutes: l.lunchMinutes,
+            ...(l.endsNextDay && { endsNextDay: true }),
+            ...(l.validatedMinutes != null && { validatedMinutes: l.validatedMinutes }),
+          },
+        }
       : {}),
   };
 }

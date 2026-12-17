@@ -13,12 +13,10 @@ import {
   ISSUED_DOUBLE_TRIP_ERROR,
   formatBillableMinutes,
   formatCents,
-  validateInvoiceWorkPeriod,
   type Client,
   type Contact,
   type CreateInvoiceRequest,
   type Invoice,
-  type InvoiceWorkPeriod,
   type InvoiceWorkTicket,
   type UpdateInvoiceRequest,
   type Product,
@@ -30,6 +28,14 @@ import { listContacts } from '../lib/contacts';
 import { listProjects, parseHourlyRate } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
+import {
+  changePeriod,
+  EMPTY_WORK_PERIOD,
+  OvernightFields,
+  periodDraft,
+  readWorkPeriod,
+  type WorkPeriodDraft,
+} from './invoices/OvernightFields';
 import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { DoubleTripFields } from './invoices/DoubleTripFields';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
@@ -53,9 +59,6 @@ interface LineDraft {
   hourlyPriceOverride?: LinePrice;
 }
 
-type WorkPeriodDraft = Omit<InvoiceWorkPeriod, 'lunchMinutes'> & { lunchMinutes: string };
-
-const EMPTY_WORK_PERIOD: WorkPeriodDraft = { startTime: '', endTime: '', lunchMinutes: '0' };
 const EMPTY_LINE: LineDraft = {
   description: '',
   quantity: '1',
@@ -81,9 +84,7 @@ function savedLineDraft(line: Invoice['lines'][number], sent = false): LineDraft
     quantity: String(line.quantity),
     isHourly: Boolean(line.workPeriod),
     isPersisted: true,
-    workPeriod: line.workPeriod
-      ? { ...line.workPeriod, lunchMinutes: String(line.workPeriod.lunchMinutes) }
-      : null,
+    workPeriod: line.workPeriod ? periodDraft(line.workPeriod) : null,
     unitPrice: { value: centsToInput(line.unitPriceCents), source: 'saved' },
   };
 }
@@ -97,22 +98,6 @@ function applyProjectHourlyPrice(line: LineDraft, value: string | null): LineDra
 
 function parseQty(v: string): number {
   return Number.parseFloat(v.replace(',', '.')) || 0;
-}
-
-function readWorkPeriod(draft: WorkPeriodDraft | null) {
-  if (draft === null) return null;
-  const workPeriod = {
-    ...draft,
-    lunchMinutes: /^\d+$/.test(draft.lunchMinutes) ? Number(draft.lunchMinutes) : NaN,
-  };
-  const period = validateInvoiceWorkPeriod(workPeriod);
-  if ('error' in period) return { ...period, billableMinutes: null, duration: '', workPeriod };
-  return {
-    ...period,
-    error: null,
-    duration: formatBillableMinutes(period.billableMinutes),
-    workPeriod,
-  };
 }
 
 function formatPreviewCents(cents: number | null | undefined): string {
@@ -359,7 +344,17 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       </option>
     ));
 
-  const workPeriods = displayedLines.map((line) => readWorkPeriod(line.workPeriod));
+  const workPeriods = displayedLines.map((line) => {
+    if (!line.workPeriod) return null;
+    const { workPeriod, result } = readWorkPeriod(line.workPeriod, line.workTicket?.workDate);
+    if ('error' in result) return { ...result, billableMinutes: null, duration: '', workPeriod };
+    return {
+      ...result,
+      error: null,
+      duration: formatBillableMinutes(result.billableMinutes),
+      workPeriod,
+    };
+  });
   const amounts = displayedLines.map((line, i) => {
     const period = workPeriods[i];
     const price = dollarsToCents(line.unitPrice?.value ?? '');
@@ -412,7 +407,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     setLines((prev) =>
       prev.map((line, idx) =>
         idx === i && line.workPeriod
-          ? { ...line, workPeriod: { ...line.workPeriod, ...changes } }
+          ? { ...line, workPeriod: changePeriod(line.workPeriod, changes) }
           : line,
       ),
     );
@@ -888,6 +883,15 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       value={l.workPeriod.lunchMinutes}
                       onChange={(e) => setWorkPeriod(i, { lunchMinutes: e.target.value })}
                     />
+                    {(l.workTicket || l.workPeriod.endsNextDay) && (
+                      <OvernightFields
+                        id={`validated-minutes-${i}`}
+                        draft={l.workPeriod}
+                        readOnly={Boolean(l.issuedTrip)}
+                        requiresManualTotal={workPeriods[i]?.requiresManualTotal}
+                        onChange={(changes) => setWorkPeriod(i, changes)}
+                      />
+                    )}
                     {showWorkPeriodErrors && workPeriods[i]?.error && (
                       <p role="alert" className="text-xs text-danger sm:col-span-3">
                         {workPeriods[i]?.error}
@@ -914,7 +918,20 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       ticket={l.workTicket}
                       attachments={attachments}
                       usedIds={usedAttachmentIds}
-                      onChange={(workTicket) => setLine(i, { workTicket })}
+                      onChange={(workTicket) => {
+                        const previous = l.workTicket;
+                        const number = previous?.number?.trim();
+                        // Le premier scan complète le bon sur lequel le total a été validé.
+                        if (
+                          previous?.workDate !== workTicket?.workDate ||
+                          previous?.truck !== workTicket?.truck ||
+                          (number && number !== workTicket?.number?.trim()) ||
+                          (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
+                        ) {
+                          setWorkPeriod(i, { validatedMinutes: undefined });
+                        }
+                        setLine(i, { workTicket });
+                      }}
                     />
                     <DoubleTripFields
                       index={i}
@@ -1016,7 +1033,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               ...EMPTY_LINE,
               description: 'Intervention — ' + truck,
               isHourly: true,
-              workPeriod: { ...period, lunchMinutes: String(period.lunchMinutes) },
+              workPeriod: periodDraft(period),
               workTicket: { truck, workDate },
               unitPrice:
                 hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },

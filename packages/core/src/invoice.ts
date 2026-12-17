@@ -1,5 +1,6 @@
 import type { Client } from './client';
 import type { Contact } from './contact';
+import { crossesMontrealClockChange } from './invoice-dates';
 import type { Project } from './project';
 
 export type InvoiceStatus = 'BROUILLON' | 'ENVOYEE' | 'PAYEE' | 'ANNULEE';
@@ -31,11 +32,15 @@ export interface InvoiceTotals {
   totalCents: number;
 }
 
-/** Plage horaire d'une même journée, au format HH:mm (24 h). */
+/** Plage horaire locale, au format HH:mm (24 h). */
 export interface InvoiceWorkPeriod {
   startTime: string;
   endTime: string;
   lunchMinutes: number;
+  /** La date de départ est celle du bon de travail. */
+  endsNextDay?: boolean;
+  /** Total net lu sur le bon lors d'un changement d'heure. */
+  validatedMinutes?: number;
 }
 
 export interface WorkTicketResult {
@@ -254,7 +259,8 @@ function minuteOfDay(time: string): number {
 
 export function validateInvoiceWorkPeriod(
   period: InvoiceWorkPeriod,
-): { billableMinutes: number } | { error: string } {
+  workDate?: string,
+): ({ billableMinutes: number } | { error: string }) & { requiresManualTotal?: boolean } {
   const { startTime, endTime, lunchMinutes } = period;
   if (
     typeof startTime !== 'string' ||
@@ -266,17 +272,62 @@ export function validateInvoiceWorkPeriod(
   ) {
     return { error: 'Saisissez des heures de début et de fin valides (HH:mm).' };
   }
-  const duration = minuteOfDay(endTime) - minuteOfDay(startTime);
+  const { endsNextDay, validatedMinutes } = period;
+  if (endsNextDay !== undefined && typeof endsNextDay !== 'boolean') {
+    return { error: 'Précisez si la fin est le lendemain.' };
+  }
+  const duration = minuteOfDay(endTime) - minuteOfDay(startTime) + (endsNextDay ? 1440 : 0);
+  if (duration > 1440) return { error: 'Un quart ne peut pas dépasser 24 heures.' };
   if (duration < 0) {
     return { error: 'L’heure de fin ne peut pas être avant l’heure de début.' };
   }
   if (!Number.isInteger(lunchMinutes) || lunchMinutes < 0) {
     return { error: 'Le lunch doit être un nombre entier de minutes, au minimum 0.' };
   }
+  if (endsNextDay) {
+    const day = workDate && new Date(workDate + 'T00:00:00Z');
+    if (!day || !Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== workDate) {
+      return { error: 'Indiquez la date de départ sur le bon de travail.' };
+    }
+    const start = day.getTime() + minuteOfDay(startTime) * 60000;
+    if (crossesMontrealClockChange(start, start + duration * 60000)) {
+      if (lunchMinutes > 1440) return { error: 'Le lunch ne peut pas dépasser 24 heures.' };
+      if (
+        validatedMinutes === undefined ||
+        !Number.isInteger(validatedMinutes) ||
+        validatedMinutes < 0 ||
+        validatedMinutes > 1440
+      ) {
+        return {
+          requiresManualTotal: true,
+          error:
+            'Changement d’heure à Montréal. Saisissez le total net validé sur le bon, en minutes entières (0 à 1 440).',
+        };
+      }
+      if (validatedMinutes + lunchMinutes > 1440) {
+        return {
+          requiresManualTotal: true,
+          error: 'Le total validé et le lunch ne peuvent pas dépasser 24 heures.',
+        };
+      }
+      return { requiresManualTotal: true, billableMinutes: validatedMinutes };
+    }
+  }
+  if (validatedMinutes !== undefined) {
+    return { error: 'Le total du bon est réservé aux nuits de changement d’heure.' };
+  }
   if (lunchMinutes > duration) {
     return { error: 'Le lunch ne peut pas dépasser la durée entre le début et la fin.' };
   }
   return { billableMinutes: duration - lunchMinutes };
+}
+
+export function formatInvoiceLineQuantity(line: InvoiceLine): string {
+  const period =
+    line.workPeriod && validateInvoiceWorkPeriod(line.workPeriod, line.workTicket?.workDate);
+  return period && 'billableMinutes' in period
+    ? formatBillableMinutes(period.billableMinutes)
+    : String(line.quantity);
 }
 
 export function computeHourlyLineAmountCents(

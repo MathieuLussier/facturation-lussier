@@ -2,13 +2,13 @@ import { Fragment, type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
+  formatInvoiceLineQuantity,
   formatBillableMinutes,
   doubleTripDescription,
   formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
-  validateInvoiceWorkPeriod,
   type Invoice,
   type InvoiceLine,
   type InvoiceAttachment as InvoiceAttachmentType,
@@ -47,13 +47,6 @@ import { ScanDialog } from './invoices/ScanDialog';
 import { InvoiceEmailTraceCard } from './invoices/InvoiceEmailTraceCard';
 import { InvoiceStatusHistory } from './invoices/InvoiceStatusHistory';
 import { InvoiceForm } from './InvoiceFormPage';
-
-function formatLineQuantity(line: InvoiceLine): string | number {
-  const period = line.workPeriod && validateInvoiceWorkPeriod(line.workPeriod);
-  return period && 'billableMinutes' in period
-    ? formatBillableMinutes(period.billableMinutes)
-    : line.quantity;
-}
 
 /** Ruban d'angle (façon Odoo) selon l'état de la facture. */
 function ribbonFor(invoice: Invoice, overdue: boolean): { label: string; cls: string } | null {
@@ -665,7 +658,7 @@ export function InvoiceDetailPage() {
                             <p className="mt-1 text-xs text-muted">Pièce manquante</p>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3 text-right">{formatLineQuantity(l)}</td>
+                        <td className="px-4 py-3 text-right">{formatInvoiceLineQuantity(l)}</td>
                         <td className="px-4 py-3 text-right">{formatCents(l.unitPriceCents)}</td>
                         <td className="px-4 py-3 text-right">{formatCents(l.amountCents)}</td>
                       </tr>
@@ -723,7 +716,7 @@ export function InvoiceDetailPage() {
                 <WorkTicketLineSummary
                   line={preview.line}
                   ticket={preview.line.workTicket}
-                  quantity={formatLineQuantity(preview.line)}
+                  quantity={formatInvoiceLineQuantity(preview.line)}
                 />
               )}
               fileName={preview.fileName}

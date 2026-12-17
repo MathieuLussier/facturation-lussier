@@ -53,6 +53,7 @@ const DEFAULT_PAGE_SIZE = 20;
 function priceInvoiceLine(
   line: CreateInvoiceLineInput,
   position: number,
+  workDate?: Date | null,
   trip?: DoubleTripInput | null,
   project?: Pick<Project, 'doubleTripEnabled' | 'doubleTripRateBps'> | null,
 ): Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput {
@@ -67,7 +68,7 @@ function priceInvoiceLine(
       position,
     };
   }
-  const period = validateInvoiceWorkPeriod(workPeriod);
+  const period = validateInvoiceWorkPeriod(workPeriod, workDate?.toISOString().slice(0, 10));
   if ('error' in period) {
     throw new BadRequestException(`Ligne ${position + 1} — ${period.error}`);
   }
@@ -89,6 +90,10 @@ function priceInvoiceLine(
     startTime: workPeriod.startTime,
     endTime: workPeriod.endTime,
     lunchMinutes: workPeriod.lunchMinutes,
+    ...(workPeriod.endsNextDay && {
+      endsNextDay: true,
+      validatedMinutes: workPeriod.validatedMinutes,
+    }),
   };
 }
 
@@ -605,7 +610,7 @@ export class InvoicesService {
       const hasIssuedTrip = tickets.some((ticket) => ticket.doubleTripMinutes != null);
       const pricedLines = lines.map((line, i) => {
         const { doubleTrip, ...ticket } = tickets[i]!;
-        return { ...priceInvoiceLine(line, i, doubleTrip, project), ...ticket };
+        return { ...priceInvoiceLine(line, i, ticket.workDate, doubleTrip, project), ...ticket };
       });
       const totals = computeInvoiceTotalsFromAmounts(
         pricedLines.map((line) => line.amountCents + (line.doubleTripAmountCents ?? 0)),

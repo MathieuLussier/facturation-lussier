@@ -270,6 +270,8 @@ model InvoiceLine {
   startTime      String?
   endTime        String?
   lunchMinutes   Int?
+  endsNextDay    Boolean @default(false)
+  validatedMinutes Int?
   doubleTripMinutes Int?
   doubleTripRateBps Int?
   doubleTripAmountCents Int?

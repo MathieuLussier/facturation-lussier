@@ -30,6 +30,8 @@ export async function resolveWorkTickets(
       startTime: true,
       endTime: true,
       lunchMinutes: true,
+      endsNextDay: true,
+      validatedMinutes: true,
     },
   });
   const sent = current.status === 'ENVOYEE';
@@ -53,6 +55,8 @@ export async function resolveWorkTickets(
         workPeriod?.startTime !== issued.startTime ||
         workPeriod?.endTime !== issued.endTime ||
         workPeriod?.lunchMinutes !== issued.lunchMinutes ||
+        (workPeriod?.endsNextDay ?? false) !== issued.endsNextDay ||
+        (workPeriod?.validatedMinutes ?? null) !== issued.validatedMinutes ||
         (doubleTrip !== undefined &&
           (doubleTrip?.minutes !== issued.doubleTripMinutes ||
             doubleTrip?.expectedRateBps !== issued.doubleTripRateBps))

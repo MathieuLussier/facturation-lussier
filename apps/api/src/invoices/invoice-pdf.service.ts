@@ -3,13 +3,13 @@ import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import * as fs from 'fs';
 import {
+  formatInvoiceLineQuantity,
   formatBillableMinutes,
   doubleTripDescription,
   formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
-  validateInvoiceWorkPeriod,
   type Invoice,
   type InvoiceStatus,
   type IssuerProfile,
@@ -193,11 +193,7 @@ export class InvoicePdfService {
       return { description, cells, numberHeight, rowHeight };
     };
     const rows = invoice.lines.flatMap((l) => {
-      const period = l.workPeriod && validateInvoiceWorkPeriod(l.workPeriod);
-      const quantity =
-        period && 'billableMinutes' in period
-          ? formatBillableMinutes(period.billableMinutes)
-          : String(l.quantity);
+      const quantity = formatInvoiceLineQuantity(l);
       const base = makeRow(l.description, quantity, formatCents(l.unitPriceCents), l.amountCents);
       if (!l.doubleTrip || !l.workTicket) return [base];
       return [
