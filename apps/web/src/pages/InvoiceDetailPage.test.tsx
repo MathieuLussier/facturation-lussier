@@ -305,6 +305,57 @@ it.each([{ billingContacts: [contact, newContact] }, { billingContacts: [newCont
   },
 );
 
+it('finalise depuis la fiche sans passer par le composeur ni envoyer de courriel', async () => {
+  const { fakeFetch, setStored } = mockInvoiceApi({ ...invoice, resendFinalizationPending: true });
+  renderInvoice();
+  const button = await screen.findByRole('button', { name: 'Finaliser sans renvoyer' });
+  expect(screen.queryByRole('button', { name: 'Envoyer par courriel' })).toBeNull();
+  expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+  setStored({ ...invoice, dueDate: '2030-02-09T00:00:00.000Z' });
+  fakeFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(button);
+  await screen.findByText('2030-02-09');
+  const writes = fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes.map(([url]) => url)).toEqual([`${apiInvoicePath}/finalize-resend`]);
+  expect(screen.queryByRole('button', { name: 'Finaliser sans renvoyer' })).toBeNull();
+});
+
+it.each(['INVOICE_RESEND_FINALIZATION_PENDING', 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED'])(
+  'empêche un nouvel essai depuis le composeur après acceptation (%s)',
+  async (code) => {
+    const { fakeFetch } = mockInvoiceApi(invoice);
+    renderInvoice();
+    const dialog = await openComposer();
+    fakeFetch.mockResolvedValueOnce(Response.json({ code, message: 'Accepté' }, { status: 503 }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+    await dialog.findByText(/Le transport a accepté le renvoi/);
+    expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+    expect(fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1);
+  },
+);
+
+it('garde le composeur ouvert si un autre renvoi doit être finalisé', async () => {
+  const { fakeFetch, setStored } = mockInvoiceApi(invoice);
+  renderInvoice();
+  const dialog = await openComposer();
+  const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
+  const subject = dialog.getByLabelText<HTMLInputElement>('Objet');
+  fireEvent.change(to, { target: { value: 'nouveau@example.test' } });
+  fireEvent.change(subject, { target: { value: 'Nouvel objet' } });
+  setStored({ ...invoice, resendFinalizationPending: true });
+  fakeFetch.mockResolvedValueOnce(
+    Response.json({ code: 'INVOICE_PREVIOUS_RESEND_PENDING' }, { status: 409 }),
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  await dialog.findByText(/Aucun nouveau courriel/);
+  expect(to.value).toBe('nouveau@example.test');
+  expect(subject.value).toBe('Nouvel objet');
+  expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  expect(screen.queryByText('Facture envoyée par courriel')).toBeNull();
+  const writes = fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes.map(([url]) => url)).toEqual([`${apiInvoicePath}/send`]);
+});
+
 it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...draft,
@@ -597,6 +648,34 @@ it('corrige la facture envoyée avec le supplément historique malgré un change
   expect(screen.getByRole('alert').textContent).toBe(message);
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
+
+it.each(['net', 'manuelle', 'inchangée'])(
+  'distingue le choix de l’échéance (%s) pour une même date lors de la correction',
+  async (choice) => {
+    const sent = {
+      ...invoice,
+      projectId: project.id,
+      project,
+      lines: [initialLine],
+      issueDate: '2029-12-21T00:00:00.000Z',
+      dueDate: '2030-01-20T00:00:00.000Z',
+    };
+    const { edits, finishSave } = mockInvoiceApi(sent, [project]);
+    renderInvoice();
+    fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    const term = screen.getByLabelText('Échéance');
+    if (choice !== 'inchangée') fireEvent.change(term, { target: { value: '30' } });
+    if (choice === 'manuelle') fireEvent.change(term, { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('Qté'), { target: { value: '2' } });
+    fireEvent.click(save);
+    expect(edits[0]).toMatchObject({ dueDate: sent.dueDate });
+    if (choice === 'inchangée') expect(edits[0]).not.toHaveProperty('paymentTermDays');
+    else expect(edits[0]).toHaveProperty('paymentTermDays', choice === 'net' ? 30 : null);
+    await finishSave(Response.json(sent));
+  },
+);
 
 it('ouvre la dernière version et préserve le prix enregistré lors de la modification d’une note', async () => {
   const displayed = { ...invoice, projectId: project.id, project, lines: [initialLine] };

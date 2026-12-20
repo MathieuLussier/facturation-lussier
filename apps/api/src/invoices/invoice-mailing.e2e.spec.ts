@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { firstPageTextRows } from './test/pdf-text';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ConfigService } from '@nestjs/config';
@@ -62,6 +63,12 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   let mail: MailService;
   let clientId: string;
   let invoiceId: string;
+
+  function pdfDue(buffer: Buffer = sendMail.mock.calls.at(-1)![0].attachments[0].content) {
+    return firstPageTextRows(buffer)
+      .flat()
+      .find((text) => text.startsWith('Échéance'));
+  }
 
   async function readHistory() {
     return (await invoices.findById(invoiceId, { includeStatusHistory: true })).statusHistory!;
@@ -369,6 +376,468 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         statusHistory: sent.statusHistory,
       });
       await expectPersisted(saved);
+    });
+  });
+
+  it.each([30, null])(
+    'ne renouvelle que l’échéance avec délai explicite (%s) au renvoi corrigé accepté',
+    async (paymentTermDays) => {
+      const controller = new InvoicesController(
+        invoices,
+        mailing,
+        issuer,
+        new InvoicePdfService(),
+        mail,
+      );
+      const read = () => controller.findOne(invoiceId);
+      const send = () => controller.send(invoiceId, nextEmail, sender);
+      const due = dueDate.toISOString();
+      const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
+      const draft = {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: '2029-12-21',
+        dueDate: due,
+        paymentTermDays,
+        lines: [line],
+      };
+      await controller.update(invoiceId, draft);
+      sendMail
+        .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+        .mockResolvedValueOnce({ accepted: [nextEmail.to] })
+        .mockRejectedValueOnce(smtpRejection())
+        .mockImplementationOnce(async () => {
+          expect(await read()).toMatchObject({
+            dueDate: due,
+            emailTrace: { outcome: 'FAILED', lastSuccessAt: '2030-01-08T16:00:00.000Z' },
+          });
+          return { accepted: [nextEmail.to] };
+        })
+        .mockResolvedValue({ accepted: [nextEmail.to] });
+
+      jest.useFakeTimers({
+        now: new Date('2029-12-21T15:00:00Z'),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      try {
+        await controller.send(invoiceId, firstEmail, sender);
+        const identicalAt = '2030-01-08T16:00:00.000Z';
+        jest.setSystemTime(new Date(identicalAt));
+        await send();
+        const identical = await read();
+        expect(identical).toMatchObject({
+          status: 'ENVOYEE',
+          paidAt: null,
+          dueDate: due,
+          emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: identicalAt },
+        });
+        expect(pdfDue()).toBe('Échéance : 2030-01-20');
+
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: identical.updatedAt,
+          dueDate: due,
+          lines: [{ ...line, quantity: 2 }],
+        });
+        const edited = await read();
+        expect(edited.totalCents).toBeGreaterThan(identical.totalCents);
+        expect(edited).toMatchObject({ dueDate: due, emailTrace: identical.emailTrace });
+        expect(sendMail).toHaveBeenCalledTimes(2);
+
+        jest.setSystemTime(new Date('2030-01-09T17:00:00Z'));
+        await expect(send()).rejects.toMatchObject({ status: 503 });
+        expect(await read()).toMatchObject({
+          dueDate: due,
+          emailTrace: { outcome: 'FAILED', lastSuccessAt: identicalAt },
+        });
+
+        // Le 10 janvier à 22 h au Québec, déjà le 11 en UTC.
+        const acceptedAt = '2030-01-11T03:00:00.000Z';
+        jest.setSystemTime(new Date(acceptedAt));
+        await send();
+        const expected = paymentTermDays === null ? due : '2030-02-09T00:00:00.000Z';
+        const reopened = await read();
+        expect(reopened.emailTrace).toMatchObject({
+          outcome: 'SUCCEEDED',
+          lastSuccessAt: acceptedAt,
+        });
+        expect([reopened.dueDate, pdfDue()]).toEqual([
+          expected,
+          'Échéance : ' + expected.slice(0, 10),
+        ]);
+
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await send();
+        expect((await read()).dueDate).toBe(expected);
+        expect(pdfDue()).toBe('Échéance : ' + expected.slice(0, 10));
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  describe('Renvoi corrigé après modification du montant', () => {
+    const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
+    const due = dueDate.toISOString();
+    let controller: InvoicesController;
+    const read = () => controller.findOne(invoiceId);
+    const resend = () => controller.send(invoiceId, nextEmail, sender);
+
+    beforeEach(async () => {
+      controller = new InvoicesController(invoices, mailing, issuer, new InvoicePdfService(), mail);
+      await controller.update(invoiceId, {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: '2029-12-21',
+        dueDate: due,
+        paymentTermDays: 30,
+        lines: [line],
+      });
+      sendMail
+        .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+        .mockResolvedValue({ accepted: [nextEmail.to] });
+      jest.useFakeTimers({
+        now: new Date('2029-12-21T15:00:00Z'),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      await controller.send(invoiceId, firstEmail, sender);
+      const sent = await read();
+      const corrected = await controller.update(invoiceId, {
+        expectedUpdatedAt: sent.updatedAt,
+        dueDate: due,
+        lines: [{ ...line, quantity: 2 }],
+      });
+      expect(corrected.totalCents).toBeGreaterThan(sent.totalCents);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const preview = () => mailing.previewResend(invoiceId, new InvoicePdfService(), issuer);
+
+    it('prévisualise le PDF du renvoi sans publier son échéance ni réserver un envoi', async () => {
+      jest.setSystemTime(new Date('2030-01-11T03:00:00Z')); // 10 janvier au Québec
+      const before = await read();
+      const { buffer, version } = await preview();
+      expect(pdfDue(buffer)).toBe('Échéance : 2030-02-09');
+      expect(await read()).toEqual(before);
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      await controller.send(invoiceId, { ...nextEmail, resendPreview: version }, sender);
+      expect(pdfDue()).toBe(pdfDue(buffer));
+      expect((await read()).dueDate).toBe('2030-02-09T00:00:00.000Z');
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['jour', 'montant'])(
+      'refuse un aperçu périmé après changement de %s',
+      async (change) => {
+        jest.setSystemTime(new Date('2030-01-11T03:00:00Z'));
+        const { version } = await preview();
+        if (change === 'jour') {
+          jest.setSystemTime(new Date('2030-01-11T05:00:00Z'));
+        } else {
+          await controller.update(invoiceId, {
+            expectedUpdatedAt: (await read()).updatedAt,
+            dueDate: due,
+            lines: [{ ...line, quantity: 3 }],
+          });
+        }
+        const before = await read();
+        await expect(
+          controller.send(invoiceId, { ...nextEmail, resendPreview: version }, sender),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_RESEND_PREVIEW_STALE' },
+        });
+        expect(await read()).toEqual(before);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        const fresh = await preview();
+        await controller.send(invoiceId, { ...nextEmail, resendPreview: fresh.version }, sender);
+        expect(pdfDue()).toBe(pdfDue(fresh.buffer));
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it.each(['identique', 'date manuelle'])(
+      'invalide le PDF à minuit au Québec quand le paiement devient en retard (%s)',
+      async (kind) => {
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: (await read()).updatedAt,
+          dueDate: due,
+          ...(kind === 'identique' ? { lines: [line] } : { paymentTermDays: null }),
+        });
+        const before = await read();
+        const late = (buffer: Buffer) =>
+          firstPageTextRows(buffer).flat().includes('PAIEMENT EN RETARD');
+        jest.setSystemTime(new Date('2030-01-21T04:59:59Z'));
+        const initial = await preview();
+        expect(pdfDue(initial.buffer)).toBe('Échéance : 2030-01-20');
+        expect(late(initial.buffer)).toBe(false);
+        jest.setSystemTime(new Date('2030-01-21T05:00:00Z'));
+        await expect(
+          controller.send(invoiceId, { ...nextEmail, resendPreview: initial.version }, sender),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_RESEND_PREVIEW_STALE' },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(await read()).toEqual(before);
+        const fresh = await preview();
+        expect(late(fresh.buffer)).toBe(true);
+        expect(fresh.version).not.toBe(initial.version);
+        jest.setSystemTime(new Date('2030-01-22T05:00:00Z'));
+        await controller.send(invoiceId, { ...nextEmail, resendPreview: fresh.version }, sender);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+        expect(late(sendMail.mock.calls[1]![0].attachments[0].content)).toBe(true);
+        expect(pdfDue()).toBe(pdfDue(fresh.buffer));
+        expect((await read()).dueDate).toBe(due);
+      },
+    );
+
+    function interruptedSend(failure: 'rang' | 'trace' | 'preuve') {
+      const interrupted = db.$extends({
+        query: {
+          invoiceEmailReservation: {
+            async update({ args, query }) {
+              if (failure === 'preuve' && args.data.acceptedAt)
+                throw new Error('Preuve indisponible');
+              return query(args);
+            },
+            async delete({ args, query }) {
+              const result = await query(args);
+              if (failure === 'trace') throw new Error('Annulation avant validation de la trace');
+              return result;
+            },
+          },
+          async $queryRaw({ args, query }) {
+            if (
+              failure === 'rang' &&
+              args.strings.join(' ').includes("nextval('invoice_email_attempt_order_seq')")
+            ) {
+              throw new Error('Classement indisponible');
+            }
+            return query(args);
+          },
+        },
+      });
+      const service = new InvoiceMailingService(
+        { client: interrupted } as PrismaService,
+        numbering,
+      );
+      return new InvoicesController(invoices, service, issuer, new InvoicePdfService(), mail).send(
+        invoiceId,
+        nextEmail,
+        sender,
+      );
+    }
+
+    it.each(['rang', 'trace'] as const)(
+      'reprend une acceptation après panne de %s sans deuxième remise au transport',
+      async (failure) => {
+        const corrected = await read();
+        const acceptedAt = '2030-01-10T17:00:00.000Z';
+        jest.setSystemTime(new Date(acceptedAt));
+        await expect(interruptedSend(failure)).rejects.toMatchObject({
+          status: 503,
+          response: { code: 'INVOICE_RESEND_FINALIZATION_PENDING' },
+        });
+        expect(pdfDue()).toBe('Échéance : 2030-02-09');
+        expect(await read()).toMatchObject({ dueDate: due, emailTrace: corrected.emailTrace });
+        const saved = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+        expect(saved.acceptedAt?.toISOString()).toBe(acceptedAt);
+        expect(saved.acceptedAttemptOrder === null).toBe(failure === 'rang');
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: corrected.updatedAt,
+          notes: 'Après acceptation',
+        });
+        const pool = new PrismaClient();
+        try {
+          const retry = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
+          const restarted = new InvoicesController(invoices, retry, issuer, pdf, mail);
+          const other = { ...nextEmail, to: 'nouveau@example.test', subject: 'Nouvel objet' };
+          await expect(restarted.send(invoiceId, other, sender)).rejects.toMatchObject({
+            status: 409,
+            response: { code: 'INVOICE_PREVIOUS_RESEND_PENDING' },
+          });
+          expect(await read()).toMatchObject({
+            dueDate: due,
+            emailTrace: corrected.emailTrace,
+            resendFinalizationPending: true,
+          });
+          expect(sendMail).toHaveBeenCalledTimes(2);
+          await restarted.finalizeResend(invoiceId);
+        } finally {
+          await pool.$disconnect();
+        }
+        const reopened = await read();
+        expect(reopened).toMatchObject({
+          dueDate: '2030-02-09T00:00:00.000Z',
+          notes: 'Après acceptation',
+          emailTrace: {
+            outcome: 'SUCCEEDED',
+            lastSuccessAt: acceptedAt,
+            recipients: [nextEmail.to],
+            subject: nextEmail.subject,
+          },
+        });
+        const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+        expect(trace.lastSuccessTotalCents).toBe(corrected.totalCents);
+        if (saved.acceptedAttemptOrder !== null)
+          expect(trace.lastSuccessOrder).toBe(saved.acceptedAttemptOrder);
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('ne déduit aucune acceptation au redémarrage quand la preuve du renvoi manque', async () => {
+      const before = await read();
+      jest.setSystemTime(new Date('2030-01-10T17:00:00Z'));
+      await expect(interruptedSend('preuve')).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED' },
+      });
+      expect(pdfDue()).toBe('Échéance : 2030-02-09');
+      await expect(controller.finalizeResend(invoiceId)).rejects.toMatchObject({ status: 409 });
+      await expect(resend()).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
+      expect((await read()).resendFinalizationPending).toBeFalsy();
+      expect(await read()).toMatchObject({ dueDate: due, emailTrace: before.emailTrace });
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['date manuelle', 'montant', 'PAYEE', 'ANNULEE'])(
+      'finalise une seule fois et préserve la modification avant reprise (%s)',
+      async (change) => {
+        jest.setSystemTime(new Date('2030-01-10T17:00:00Z'));
+        await expect(interruptedSend('trace')).rejects.toMatchObject({ status: 503 });
+        const { updatedAt, totalCents, resendFinalizationPending } = await read();
+        expect(resendFinalizationPending).toBe(true);
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        if (change === 'ANNULEE') {
+          await controller.cancel(invoiceId, sender);
+        } else if (change === 'PAYEE') {
+          await controller.recordPayment(
+            invoiceId,
+            {
+              amountCents: totalCents,
+              paidAt: '2030-01-10',
+              paymentMethod: 'CHEQUE',
+            },
+            sender,
+          );
+        } else {
+          await controller.update(invoiceId, {
+            expectedUpdatedAt: updatedAt,
+            ...(change === 'montant'
+              ? { dueDate: due, lines: [{ ...line, quantity: 3 }] }
+              : { dueDate: '2030-03-12', paymentTermDays: null }),
+          });
+        }
+        const saved = await read();
+        await controller.finalizeResend(invoiceId);
+        await expect(controller.finalizeResend(invoiceId)).rejects.toMatchObject({ status: 409 });
+        const reopened = await read();
+        expect(reopened.resendFinalizationPending).toBeFalsy();
+        expect(reopened).toMatchObject({
+          status: saved.status,
+          dueDate: saved.dueDate,
+          totalCents: saved.totalCents,
+          emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: '2030-01-10T17:00:00.000Z' },
+        });
+        const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+        expect(trace.lastSuccessTotalCents).toBe(totalCents);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    async function sendDuring(change: (invoice: Invoice) => Promise<Invoice>) {
+      const corrected = await read();
+      const entered = gate();
+      const accept = gate();
+      sendMail.mockImplementationOnce(async () => {
+        entered.open();
+        await accept.waiting;
+        return { accepted: [nextEmail.to] };
+      });
+      const acceptedAt = '2030-01-10T17:00:00.000Z';
+      jest.setSystemTime(new Date(acceptedAt));
+      const pending = resend();
+      try {
+        await Promise.race([entered.waiting, pending]);
+        expect(pdfDue()).toBe('Échéance : 2030-02-09');
+        const saved = await change(corrected);
+        expect(saved.updatedAt).not.toBe(corrected.updatedAt);
+        expect(saved.emailTrace).toEqual(corrected.emailTrace);
+      } finally {
+        accept.open();
+        await pending;
+      }
+      const reopened = await read();
+      expect(reopened.emailTrace).toMatchObject({
+        outcome: 'SUCCEEDED',
+        lastSuccessAt: acceptedAt,
+      });
+      const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+      expect(trace.lastSuccessTotalCents).toBe(corrected.totalCents);
+      expect(trace.lastSuccessOrder).toBe(trace.attemptOrder);
+      return reopened;
+    }
+
+    it.each([
+      ['notes', '2030-02-09'],
+      ['date manuelle', '2030-03-12'],
+      ['date manuelle au même jour', '2030-01-20'],
+    ])(
+      'respecte la sauvegarde concurrente (%s) puis le renvoi identique',
+      async (change, expected) => {
+        const reopened = await sendDuring(({ updatedAt }) =>
+          controller.update(invoiceId, {
+            expectedUpdatedAt: updatedAt,
+            notes: 'Note du second onglet',
+            ...(change !== 'notes' && { dueDate: expected, paymentTermDays: null }),
+          }),
+        );
+        expect(reopened.notes).toBe('Note du second onglet');
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await resend();
+        expect(sendMail).toHaveBeenCalledTimes(3);
+        expect([reopened.dueDate, (await read()).dueDate, pdfDue()]).toEqual([
+          expected + 'T00:00:00.000Z',
+          expected + 'T00:00:00.000Z',
+          'Échéance : ' + expected,
+        ]);
+      },
+    );
+
+    it('conserve le montant transmis comme référence si la quantité change encore', async () => {
+      const reopened = await sendDuring(({ updatedAt }) =>
+        controller.update(invoiceId, {
+          expectedUpdatedAt: updatedAt,
+          dueDate: due,
+          lines: [{ ...line, quantity: 3 }],
+        }),
+      );
+      expect(reopened.dueDate).toBe(due);
+      jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+      await resend();
+      expect((await read()).dueDate).toBe('2030-02-14T00:00:00.000Z');
+      expect(pdfDue()).toBe('Échéance : 2030-02-14');
+    });
+
+    it.each(['PAYEE', 'ANNULEE'])('préserve le statut %s et l’échéance', async (status) => {
+      const reopened = await sendDuring(({ totalCents }) =>
+        status === 'ANNULEE'
+          ? controller.cancel(invoiceId, sender)
+          : controller.recordPayment(
+              invoiceId,
+              {
+                amountCents: totalCents,
+                paidAt: '2030-01-10',
+                paymentMethod: 'CHEQUE',
+              },
+              sender,
+            ),
+      );
+      expect(reopened).toMatchObject({ status, dueDate: due });
     });
   });
 

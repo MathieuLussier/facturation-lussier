@@ -207,15 +207,19 @@ export function apiFetch<T>(
 }
 
 /** Téléchargement avec les mêmes garanties de session que les requêtes JSON. */
-export function apiFetchBlob(path: string, retried = false): Promise<Blob> {
+export async function apiFetchBlob(path: string, retried = false): Promise<Blob> {
+  return (await apiFetchBlobWithHeaders(path, retried)).blob;
+}
+
+export function apiFetchBlobWithHeaders(path: string, retried = false) {
   return requestInSession(
     (token) => fetch(buildApiPath(path), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: 'include',
     }),
-    (response) => {
+    async (response) => {
       if (!response.ok) throw new ApiError(response.status, httpErrorMessage(response.status));
-      return response.blob();
+      return { blob: await response.blob(), headers: response.headers };
     },
     !retried,
   );

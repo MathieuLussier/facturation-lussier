@@ -149,6 +149,8 @@ export interface Invoice extends InvoiceTotals {
   emailNeedsVerification?: boolean;
   /** La réservation empêche tout nouvel envoi de ce brouillon. */
   emailSendBlocked?: boolean;
+  /** Renvoi corrigé accepté dont la publication doit être terminée sans nouvel envoi. */
+  resendFinalizationPending?: boolean;
   /** Référence préparée pour le PDF, distincte de la référence officielle. */
   reservedReference?: string | null;
   /** Présent dans le détail, dans l’ordre des transitions enregistrées. */
@@ -187,6 +189,8 @@ export interface CreateInvoiceRequest {
   billingContactId?: string | null;
   issueDate?: string;
   dueDate?: string | null;
+  /** Délai Net choisi explicitement. Null pour une échéance manuelle. */
+  paymentTermDays?: number | null;
   notes?: string | null;
   lines: (CreateInvoiceLineInput & {
     workTicket?: Pick<InvoiceWorkTicket, 'truck' | 'workDate'> | null;
@@ -205,6 +209,8 @@ export interface UpdateInvoiceRequest {
   billingContactId?: string | null;
   issueDate?: string;
   dueDate?: string | null;
+  /** Délai Net choisi explicitement. Null pour une échéance manuelle. */
+  paymentTermDays?: number | null;
   notes?: string | null;
   lines?: (CreateInvoiceLineInput & {
     id?: string;
@@ -235,6 +241,8 @@ export type InvoicePaymentResult =
 export interface SendInvoiceRequest {
   /** Demande explicite de renvoi d’une facture déjà envoyée. */
   resend?: boolean;
+  /** Version des données du PDF consulté dans le composeur de renvoi. */
+  resendPreview?: string;
   to: string;
   subject: string;
   body?: string;

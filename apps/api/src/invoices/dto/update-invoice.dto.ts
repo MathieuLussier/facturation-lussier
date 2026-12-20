@@ -3,6 +3,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsISO8601,
+  IsIn,
   IsInt,
   IsObject,
   Matches,
@@ -83,6 +84,10 @@ export class UpdateInvoiceDto {
   @IsOptional()
   @IsISO8601()
   dueDate?: string;
+
+  @IsOptional()
+  @IsIn([30, 45, 60, 90])
+  paymentTermDays?: number | null;
 
   @IsOptional()
   @IsString()

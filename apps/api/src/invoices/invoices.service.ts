@@ -381,6 +381,7 @@ export class InvoicesService {
         billingContactId: data.billingContactId ?? null,
         issueDate: data.issueDate ? new Date(data.issueDate) : undefined,
         dueDate: data.dueDate ? new Date(data.dueDate) : null,
+        paymentTermDays: data.dueDate ? data.paymentTermDays : null,
         notes: data.notes ?? null,
         subtotalCents: totals.subtotalCents,
         gstCents: totals.gstCents,
@@ -399,6 +400,7 @@ export class InvoicesService {
     const [current] = await tx.$queryRaw<
       Array<{
         status: InvoiceStatus;
+        dueDate: Date | null;
         totalCents: number;
         clientId: string;
         projectId: string | null;
@@ -407,7 +409,7 @@ export class InvoicesService {
         paidAt: Date | null;
       }>
     >`
-      SELECT "status", "totalCents", "clientId", "projectId", "updatedAt", "archivedAt", "paidAt"
+      SELECT "status", "dueDate", "totalCents", "clientId", "projectId", "updatedAt", "archivedAt", "paidAt"
       FROM "invoices" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!current) throw new NotFoundException('Facture introuvable');
@@ -594,6 +596,10 @@ export class InvoicesService {
 
       const issueDate = data.issueDate ? new Date(data.issueDate) : undefined;
       const dueDate = data.dueDate ? new Date(data.dueDate) : null;
+      // Une correction peut retransmettre la date publiée sans changer le délai.
+      // Une nouvelle date sans choix Net explicite reste manuelle.
+      const sameDate = dueDate && dueDate.getTime() === current.dueDate?.getTime();
+      const paymentTermDays = sameDate ? data.paymentTermDays : (data.paymentTermDays ?? null);
       // Deux sauvegardes sérialisées dans la même milliseconde ont des versions distinctes.
       const updatedAt = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
       if (lines === undefined) {
@@ -607,6 +613,7 @@ export class InvoicesService {
                 : (data.billingContactId || null),
             issueDate,
             dueDate: data.dueDate === undefined ? undefined : dueDate,
+            paymentTermDays: data.dueDate === undefined ? data.paymentTermDays : paymentTermDays,
             notes: data.notes,
             updatedAt,
           },
@@ -634,6 +641,7 @@ export class InvoicesService {
           issueDate,
           // Conserver l’échéance exacte de la version émise lors d’une simple correction.
           dueDate: hasIssuedTrip ? undefined : dueDate,
+          paymentTermDays: hasIssuedTrip ? undefined : paymentTermDays,
           notes: data.notes ?? null,
           updatedAt,
           subtotalCents: totals.subtotalCents,

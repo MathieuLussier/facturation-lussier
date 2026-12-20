@@ -6,11 +6,14 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
+import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
+  isInvoiceOverdue,
+  quebecCivilDay,
   type Invoice,
+  type IssuerProfile,
   type SendInvoiceRequest,
   type SendInvoiceResponse,
 } from '@facturation/core';
@@ -28,9 +31,54 @@ import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
+interface MailingInvoice extends Invoice {
+  paymentTermDays: number | null;
+  lastSuccessTotalCents: number | null;
+}
+
+function correctedDueDate(invoice: MailingInvoice, civilDay: Date): Date | undefined {
+  const { paymentTermDays, lastSuccessTotalCents } = invoice;
+  if (
+    invoice.status !== 'ENVOYEE' ||
+    invoice.paidAt ||
+    !invoice.dueDate ||
+    paymentTermDays == null ||
+    lastSuccessTotalCents == null ||
+    lastSuccessTotalCents === invoice.totalCents
+  )
+    return;
+
+  const due = new Date(civilDay);
+  due.setUTCDate(due.getUTCDate() + paymentTermDays);
+  return due;
+}
+
+function resendDocument(invoice: MailingInvoice, issuer: IssuerProfile | null) {
+  const civilDay = quebecCivilDay(new Date());
+  const dueDate = correctedDueDate(invoice, civilDay);
+  const issuedInvoice = dueDate ? { ...invoice, dueDate: dueDate.toISOString() } : invoice;
+  // Comparer les données du PDF, pas les métadonnées variables du fichier généré.
+  const version = createHash('sha256')
+    .update(
+      JSON.stringify([
+        { ...issuedInvoice, emailTrace: undefined, attachments: undefined },
+        issuer,
+        isInvoiceOverdue(issuedInvoice, civilDay),
+      ]),
+    )
+    .digest('hex');
+  return { dueDate, issuedInvoice, version, civilDay };
+}
+
 interface EmailAttempt {
   attemptedAt: Date;
   attemptOrder: bigint;
+  resend?: {
+    totalCents: number;
+    previousDueDate: string | null;
+    paymentTermDays: number | null;
+    dueDate?: Date;
+  };
 }
 
 type TransportResult =
@@ -84,7 +132,7 @@ export class InvoiceMailingService {
     private readonly numbering: InvoiceNumberingService,
   ) {}
 
-  private async findInvoice(id: string): Promise<Invoice> {
+  private async findInvoice(id: string): Promise<MailingInvoice> {
     const row = await this.prisma.client.invoice.findUnique({
       where: { id },
       include: INCLUDE_FULL,
@@ -92,7 +140,27 @@ export class InvoiceMailingService {
     if (!row) {
       throw new NotFoundException('Facture introuvable');
     }
-    return toInvoice(row);
+    return {
+      ...toInvoice(row),
+      paymentTermDays: row.paymentTermDays,
+      lastSuccessTotalCents: row.emailTrace?.lastSuccessTotalCents ?? null,
+    };
+  }
+
+  async previewResend(id: string, pdf: InvoicePdfService, issuerService: IssuerService) {
+    const invoice = await this.findInvoice(id);
+    if (invoice.status !== 'ENVOYEE') {
+      throw new ConflictException(
+        'Seule une facture envoyée peut être prévisualisée pour un renvoi.',
+      );
+    }
+    const issuer = await issuerService.get();
+    const { issuedInvoice, version, civilDay } = resendDocument(invoice, issuer);
+    return {
+      buffer: await pdf.generate(issuedInvoice, issuer, civilDay),
+      version,
+      totalCents: issuedInvoice.totalCents,
+    };
   }
 
   /** La référence est préparée pour le PDF avant le transport. Elle est publiée
@@ -108,6 +176,13 @@ export class InvoiceMailingService {
     const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
       where: { invoiceId: id },
     });
+    if (pending?.resendDueDate) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'INVOICE_PREVIOUS_RESEND_PENDING',
+        message: 'Un renvoi précédent reste à finaliser. Aucun nouveau courriel envoyé.',
+      });
+    }
     if (pending) {
       const { reference, acceptedAttemptOrder } = pending;
       if (reference === null || acceptedAttemptOrder === null) {
@@ -152,13 +227,26 @@ export class InvoiceMailingService {
       }
 
       if (invoice.status === 'BROUILLON') prepared = await this.prepareFirstSend(invoice, token);
-      // Le PDF conserve les champs d’une facture émise. La référence réservée
-      // ne paraît sur la fiche et la liste qu’après confirmation de l’envoi.
-      const issuedInvoice: Invoice = prepared
-        ? { ...invoice, ...prepared.reference, status: 'ENVOYEE' }
-        : invoice;
       const issuer = await issuerService.get();
-      const buffer = await pdf.generate(issuedInvoice, issuer);
+      let issuedInvoice: Invoice;
+      let dueDate: Date | undefined;
+      let civilDay: Date | undefined;
+      if (prepared) {
+        issuedInvoice = { ...invoice, ...prepared.reference, status: 'ENVOYEE' };
+      } else {
+        const resend = resendDocument(invoice, issuer);
+        if (dto.resendPreview && dto.resendPreview !== resend.version) {
+          throw new ConflictException({
+            statusCode: 409,
+            code: 'INVOICE_RESEND_PREVIEW_STALE',
+            message: 'Le PDF a changé. Consultez à nouveau son aperçu avant de renvoyer.',
+          });
+        }
+        issuedInvoice = resend.issuedInvoice;
+        dueDate = resend.dueDate;
+        civilDay = resend.civilDay;
+      }
+      const buffer = await pdf.generate(issuedInvoice, issuer, civilDay);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
       result = await this.send(() =>
         mail.sendInvoiceEmail({
@@ -181,9 +269,45 @@ export class InvoiceMailingService {
           dto.subject,
         );
         await this.resumeAcceptedSend(id, accepted, actor);
+      } else if (dueDate && result.outcome === 'SUCCEEDED') {
+        // La preuve doit survivre à une panne du classement lui-même.
+        let accepted: InvoiceEmailReservation;
+        try {
+          accepted = await this.prisma.client.invoiceEmailReservation.update({
+            where: { invoiceId: id, token, acceptedAt: null },
+            data: {
+              acceptedAt: attemptedAt,
+              acceptedSubject: dto.subject,
+              acceptedRecipients: result.recipients,
+              resendTotalCents: invoice.totalCents,
+              resendPreviousDueDate: invoice.dueDate,
+              resendTermDays: invoice.paymentTermDays,
+              resendDueDate: dueDate,
+            },
+          });
+        } catch {
+          // Conserver la réservation. Une reprise exigera la preuve relue en base.
+          throw new ServiceUnavailableException({
+            statusCode: 503,
+            code: 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED',
+            message:
+              'Renvoi accepté par le transport, enregistrement non confirmé. Vérifiez manuellement avant tout nouvel envoi.',
+          });
+        }
+        await this.resumeCorrectedResend(accepted);
       } else {
         const attemptOrder = await this.rankAttempt(id, token, result.outcome);
-        if (attemptOrder !== undefined) attempt = { attemptedAt, attemptOrder };
+        if (attemptOrder !== undefined) {
+          attempt = { attemptedAt, attemptOrder };
+          if (result.outcome === 'SUCCEEDED') {
+            attempt.resend = {
+              totalCents: invoice.totalCents,
+              dueDate,
+              previousDueDate: invoice.dueDate,
+              paymentTermDays: invoice.paymentTermDays,
+            };
+          }
+        }
       }
       if (result.outcome === 'FAILED') throw result.error;
       return SENT;
@@ -227,6 +351,88 @@ export class InvoiceMailingService {
           keepReservation || rejectedDraft ? undefined : token,
         );
       }
+    }
+  }
+
+  /** Cette action ne peut jamais ouvrir une nouvelle réservation ni appeler le transport. */
+  async finalizeResend(id: string): Promise<void> {
+    const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
+      where: { invoiceId: id },
+    });
+    if (!pending?.resendDueDate) {
+      throw new ConflictException(
+        'Aucun renvoi corrigé accepté à finaliser. Actualisez la facture.',
+      );
+    }
+    await this.resumeCorrectedResend(pending);
+  }
+
+  private async resumeCorrectedResend(pending: InvoiceEmailReservation): Promise<void> {
+    const {
+      invoiceId: id,
+      token,
+      acceptedAt,
+      acceptedSubject,
+      acceptedRecipients,
+      resendDueDate,
+      resendTotalCents,
+      resendPreviousDueDate,
+      resendTermDays,
+    } = pending;
+    if (
+      !acceptedAt ||
+      !acceptedSubject ||
+      !acceptedRecipients.length ||
+      !resendDueDate ||
+      resendTotalCents == null ||
+      !resendPreviousDueDate ||
+      resendTermDays == null
+    ) {
+      throw new ConflictException('Preuve de renvoi incomplète. Vérifiez l’envoi manuellement.');
+    }
+
+    // Conserver le rang si seule la transaction de publication doit être rejouée.
+    let order = pending.acceptedAttemptOrder;
+    if (order === null) {
+      try {
+        const [rank] = await this.prisma.client.$queryRaw<{ acceptedAttemptOrder: bigint }[]>`
+          UPDATE "invoice_email_reservations"
+          SET "acceptedAttemptOrder" = COALESCE("acceptedAttemptOrder", nextval('invoice_email_attempt_order_seq'))
+          WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
+          RETURNING "acceptedAttemptOrder"
+        `;
+        order = rank?.acceptedAttemptOrder ?? null;
+      } catch {
+        this.logger.warn(`Classement du renvoi accepté non confirmé pour la facture ${id}.`);
+      }
+    }
+
+    const saved =
+      order !== null &&
+      (await this.recordEmailTrace(
+        id,
+        {
+          attemptedAt: acceptedAt,
+          attemptOrder: order,
+          resend: {
+            totalCents: resendTotalCents,
+            previousDueDate: resendPreviousDueDate.toISOString(),
+            paymentTermDays: resendTermDays,
+            dueDate: resendDueDate,
+          },
+        },
+        acceptedRecipients,
+        acceptedSubject,
+        'SUCCEEDED',
+        token,
+      ));
+    if (!saved) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'INVOICE_RESEND_FINALIZATION_PENDING',
+        message:
+          'Renvoi accepté par le transport. Finalisation non confirmée. Actualisez la fiche pour finaliser sans renvoyer.',
+      });
     }
   }
 
@@ -427,7 +633,7 @@ export class InvoiceMailingService {
 
   private async recordEmailTrace(
     id: string,
-    { attemptedAt, attemptOrder }: EmailAttempt,
+    { attemptedAt, attemptOrder, resend }: EmailAttempt,
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
@@ -436,6 +642,13 @@ export class InvoiceMailingService {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
     const lastSuccessOrder = outcome === 'SUCCEEDED' ? attemptOrder : null;
+    // Au premier envoi, le brouillon reste verrouillé jusqu’à sa finalisation.
+    // En renvoi, retenir le montant réellement rendu, même si la fiche a changé.
+    const sentTotal =
+      outcome === 'FAILED'
+        ? null
+        : (resend?.totalCents ??
+          Prisma.sql`(SELECT "totalCents" FROM "invoices" WHERE "id" = ${id})`);
     const isNewer = Prisma.sql`EXCLUDED."attemptOrder" > trace."attemptOrder"`;
     const isNewerSuccess = Prisma.sql`EXCLUDED."lastSuccessOrder" IS NOT NULL AND
       (trace."lastSuccessOrder" IS NULL OR EXCLUDED."lastSuccessOrder" > trace."lastSuccessOrder")`;
@@ -445,10 +658,10 @@ export class InvoiceMailingService {
         await tx.$executeRaw`
           INSERT INTO "invoice_email_traces" AS trace
             ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
-             "errorMessage", "lastSuccessAt", "lastSuccessOrder")
+             "errorMessage", "lastSuccessAt", "lastSuccessOrder", "lastSuccessTotalCents")
           VALUES
             (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
-             ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder})
+             ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder}, ${sentTotal})
           ON CONFLICT ("invoiceId") DO UPDATE SET
             "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
             "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
@@ -457,8 +670,31 @@ export class InvoiceMailingService {
             "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
             "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
             "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
+            "lastSuccessTotalCents" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessTotalCents" ELSE trace."lastSuccessTotalCents" END,
             "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
         `;
+        if (resend?.dueDate) {
+          // Une sauvegarde des notes ne change pas les conditions de paiement.
+          // Comparer aussi le délai : une date manuelle peut tomber le même jour.
+          const { count } = await tx.invoice.updateMany({
+            where: {
+              id,
+              status: 'ENVOYEE',
+              paidAt: null,
+              totalCents: resend.totalCents,
+              dueDate: resend.previousDueDate,
+              paymentTermDays: resend.paymentTermDays,
+              emailTrace: { lastSuccessOrder: attemptOrder },
+            },
+            data: { dueDate: resend.dueDate },
+          });
+          if (count === 0) {
+            // Le PDF a bien été accepté. Conserver sa trace et la décision concurrente.
+            this.logger.debug(
+              `Renvoi accepté pour ${id}, échéance non remplacée après modification concurrente.`,
+            );
+          }
+        }
         if (tokenToRelease !== undefined) {
           await tx.invoiceEmailReservation.delete({
             where: { invoiceId: id, token: tokenToRelease },

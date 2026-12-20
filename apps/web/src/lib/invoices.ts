@@ -13,7 +13,7 @@ import type {
   SendInvoiceResponse,
   UpdateInvoiceRequest,
 } from '@facturation/core';
-import { ApiError, ApiNetworkError, apiFetch, apiFetchBlob } from './api';
+import { ApiError, ApiNetworkError, apiFetch, apiFetchBlob, apiFetchBlobWithHeaders } from './api';
 
 export interface ListInvoicesParams {
   page?: number;
@@ -210,6 +210,10 @@ export function sendInvoice(id: string, data: SendInvoiceRequest): Promise<SendI
   });
 }
 
+export function finalizeInvoiceResend(id: string): Promise<void> {
+  return apiFetch<void>(`/invoices/${id}/finalize-resend`, { method: 'POST' });
+}
+
 /** Envoie un rappel de paiement par courriel (facture ENVOYEE). */
 export function sendInvoiceReminder(id: string, data: SendInvoiceRequest): Promise<{ sent: boolean }> {
   return apiFetch<{ sent: boolean }>(`/invoices/${id}/remind`, {
@@ -233,6 +237,16 @@ export function unarchiveInvoice(id: string): Promise<Invoice> {
 /** Récupère le PDF d'une facture (fetch authentifié + refresh 401 → blob). */
 export function fetchInvoicePdfBlob(id: string): Promise<Blob> {
   return apiFetchBlob(`/invoices/${id}/pdf`);
+}
+
+export async function fetchResendPreview(id: string) {
+  const { blob, headers } = await apiFetchBlobWithHeaders(`/invoices/${id}/resend-pdf`);
+  const version = headers.get('X-Resend-Preview');
+  const totalCents = Number(headers.get('X-Resend-Total-Cents') || NaN);
+  if (!version || !Number.isSafeInteger(totalCents)) {
+    throw new Error('Version ou montant de l’aperçu manquant.');
+  }
+  return { blob, version, totalCents };
 }
 
 /** Télécharge le PDF d'une facture (fetch authentifié → blob → téléchargement navigateur). */

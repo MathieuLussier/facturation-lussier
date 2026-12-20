@@ -22,6 +22,7 @@ import {
   downloadInvoicePdf,
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
+  finalizeInvoiceResend,
   getInvoice,
   unarchiveInvoice,
   recordInvoicePayment,
@@ -380,6 +381,19 @@ export function InvoiceDetailPage() {
   const sendWarning = invoice && invoiceSendWarning(invoice);
   const canSend =
     invoice !== null && !sendWarning && (invoice.status === 'BROUILLON' || invoice.status === 'ENVOYEE');
+  const finalizeResend = async () => {
+    if (!invoice?.resendFinalizationPending || invoice.id !== id || emailActionsDisabled) return;
+    setBusy(true);
+    try {
+      await finalizeInvoiceResend(id);
+      notify('Renvoi finalisé sans nouvel envoi.', 'success');
+    } catch {
+      notify('Finalisation non confirmée. Vérifiez la fiche. Aucun nouveau courriel envoyé.', 'error');
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
   const openEmailComposer = (mode: 'send' | 'remind'): void => {
     if (
       emailActionsDisabled ||
@@ -420,7 +434,7 @@ export function InvoiceDetailPage() {
               Modifier
             </Button>
           )}
-          {canSend && (
+          {canSend && !invoice.resendFinalizationPending && (
             <Button
               variant="primary"
               disabled={emailActionsDisabled}
@@ -457,7 +471,7 @@ export function InvoiceDetailPage() {
               />
               <InvoiceActionsMenu
                 invoice={invoice}
-                canSend={canSend}
+                canSend={canSend && !invoice.resendFinalizationPending}
                 busy={busy || loadingEdit}
                 editDisabled={refreshing}
                 emailActionsDisabled={emailActionsDisabled}
@@ -483,6 +497,15 @@ export function InvoiceDetailPage() {
             overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {invoice?.resendFinalizationPending && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3">
+          <p role="status">Le transport a accepté le renvoi. Sa finalisation reste à confirmer.</p>
+          <Button disabled={emailActionsDisabled} onClick={() => void finalizeResend()}>
+            Finaliser sans renvoyer
+          </Button>
         </div>
       )}
 

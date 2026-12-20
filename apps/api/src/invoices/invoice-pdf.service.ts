@@ -52,7 +52,11 @@ function resolveLogoPath(issuer: IssuerProfile | null): string | null {
 @Injectable()
 export class InvoicePdfService {
   /** Génère le PDF d'une facture (émetteur, lignes, totaux et remarques). */
-  generate(invoice: Invoice, issuer: IssuerProfile | null): Promise<Buffer> {
+  generate(
+    invoice: Invoice,
+    issuer: IssuerProfile | null,
+    civilDay = quebecCivilDay(new Date()),
+  ): Promise<Buffer> {
     const doc = new PDFDocument({ size: 'A4', margin: 50, bufferPages: true });
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
@@ -103,7 +107,7 @@ export class InvoicePdfService {
       const mode = invoice.paymentMethod ? ` par ${PAYMENT_METHOD_LABEL[invoice.paymentMethod]}` : '';
       doc.fillColor('#157347').text(`Payée le ${invoice.paidAt.slice(0, 10)}${mode}`).fillColor('#555555');
     }
-    if (isInvoiceOverdue(invoice, quebecCivilDay(new Date()))) {
+    if (isInvoiceOverdue(invoice, civilDay)) {
       doc
         .font('Helvetica-Bold')
         .fillColor('#cc0000')

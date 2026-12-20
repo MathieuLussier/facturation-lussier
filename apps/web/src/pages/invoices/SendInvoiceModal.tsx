@@ -7,12 +7,13 @@ import {
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
-import { invoiceSendError } from '../../lib/invoice-errors';
+import { invoiceSendError, isResendPreviewStale, resendWarning } from '../../lib/invoice-errors';
 import { invoiceRecipientOptions, recipientEmail } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
+  fetchResendPreview,
   sendInvoice,
   sendInvoiceReminder,
 } from '../../lib/invoices';
@@ -38,11 +39,11 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
-function defaultSendBody(invoice: Invoice): string {
+function defaultSendBody(invoice: Invoice, totalCents = invoice.totalCents): string {
   return (
     `Bonjour,\n\n` +
     `Veuillez trouver ci-joint la facture ${refLabel(invoice)} ` +
-    `d'un montant de ${formatCents(invoice.totalCents)}.\n\n` +
+    `d'un montant de ${formatCents(totalCents)}.\n\n` +
     `N'hésitez pas à nous contacter pour toute question.\n\nCordialement`
   );
 }
@@ -57,6 +58,24 @@ function defaultRemindBody(invoice: Invoice): string {
   );
 }
 
+interface Message {
+  text: string;
+  totalCents: number;
+  review: 'none' | 'required' | 'confirmed';
+}
+
+function updateMessageTotal(
+  message: Message,
+  invoice: Invoice,
+  totalCents = invoice.totalCents,
+): Message {
+  if (message.totalCents === totalCents) return message;
+  if (message.text === defaultSendBody(invoice, message.totalCents)) {
+    return { text: defaultSendBody(invoice, totalCents), totalCents, review: 'none' };
+  }
+  return { ...message, totalCents, review: 'required' };
+}
+
 /** Composeur de courriel pour l'envoi (ou le rappel) d'une facture. */
 export function SendInvoiceModal({
   open,
@@ -68,13 +87,15 @@ export function SendInvoiceModal({
 }: SendInvoiceModalProps) {
   const initializedFor = useRef<string | null>(null);
   const resend = useRef(false);
+  const resendPreview = useRef<string | undefined>(undefined);
+  const previewRequest = useRef(0);
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
+  const [message, setMessage] = useState<Message>({ text: '', totalCents: 0, review: 'none' });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [invalidRecipient, setInvalidRecipient] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [preview, setPreview] = useState<{ fileName: string; load: () => Promise<Blob> } | null>(
     null,
   );
@@ -99,6 +120,7 @@ export function SendInvoiceModal({
   useEffect(() => {
     if (!open) {
       initializedFor.current = null;
+      previewRequest.current++;
       setPreview(null);
       return;
     }
@@ -106,16 +128,25 @@ export function SendInvoiceModal({
     const draftKey = `${invoice.id}:${mode}`;
     if (initializedFor.current === draftKey) return;
     initializedFor.current = draftKey;
+    previewRequest.current++;
+    resendPreview.current = undefined;
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
     setTo(suggestedRecipient ?? '');
     setInvalidRecipient(false);
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
-    setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
+    const suggested = mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice);
+    setMessage({ text: suggested, totalCents: invoice.totalCents, review: 'none' });
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
-    setError('');
+    setError(null);
     setPreview(null);
   }, [open, invoice, mode, suggestedRecipient]);
+
+  useEffect(() => {
+    if (open && mode === 'send' && resend.current && isResendPreviewStale(error)) {
+      setMessage((current) => updateMessageTotal(current, invoice));
+    }
+  }, [open, mode, invoice, error]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -132,13 +163,29 @@ export function SendInvoiceModal({
   const missingDays =
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
-  const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
+  const sendWarning =
+    mode === 'send'
+      ? (resendWarning(error, invoice.resendFinalizationPending) ?? invoiceSendWarning(invoice))
+      : null;
+  const loadInvoicePdf = async () => {
+    if (mode !== 'send' || !resend.current) return fetchInvoicePdfBlob(invoice.id);
+    const request = ++previewRequest.current;
+    const { blob, version, totalCents } = await fetchResendPreview(invoice.id);
+    // Un aperçu fermé ou remplacé ne doit pas invalider la version consultée.
+    if (request === previewRequest.current) {
+      resendPreview.current = version;
+      // L’aperçu peut précéder la relecture de la fiche ou suivre une seconde correction.
+      setMessage((current) => updateMessageTotal(current, invoice, totalCents));
+      if (isResendPreviewStale(error)) setError(null);
+    }
+    return blob;
+  };
   const changeRecipient = (value: string) => {
     setTo(value);
     setInvalidRecipient(false);
   };
   const submit = async (): Promise<void> => {
-    if (sendWarning) return;
+    if (sendWarning || message.review === 'required') return;
     const recipient = mode === 'send' ? recipientEmail(to) : to.trim();
     if (!recipient) {
       setInvalidRecipient(true);
@@ -150,18 +197,22 @@ export function SendInvoiceModal({
     )
       return;
     setSubmitting(true);
-    setError('');
+    setError(null);
     try {
-      const payload = { to: recipient, subject, body, attachmentIds };
+      const payload = { to: recipient, subject, body: message.text, attachmentIds };
       if (mode === 'send') {
-        await sendInvoice(invoice.id, { ...payload, resend: resend.current });
+        await sendInvoice(invoice.id, {
+          ...payload,
+          resend: resend.current,
+          resendPreview: resendPreview.current,
+        });
       } else {
         await sendInvoiceReminder(invoice.id, payload);
       }
       onSent();
       onClose();
     } catch (err) {
-      setError(invoiceSendError(err));
+      setError(err);
       if (mode === 'send') onSendFailed?.();
     } finally {
       setSubmitting(false);
@@ -172,7 +223,8 @@ export function SendInvoiceModal({
     mode === 'send'
       ? 'Saisissez une adresse courriel valide pour le destinataire.'
       : 'Saisissez une adresse courriel de destinataire.';
-  const alertMessage = sendWarning ?? (invalidRecipient ? recipientError : error);
+  const alertMessage =
+    sendWarning ?? (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
 
   return (
     <Modal
@@ -295,11 +347,32 @@ export function SendInvoiceModal({
         <textarea
           id="send-body"
           rows={12}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
+          value={message.text}
+          onChange={(e) =>
+            setMessage({
+              ...message,
+              text: e.target.value,
+              review: message.review === 'confirmed' ? 'required' : message.review,
+            })
+          }
           disabled={submitting}
           className="block w-full resize-y rounded-lg border border-border bg-surface px-3 py-2.5 text-sm leading-relaxed text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
         />
+
+        {message.review !== 'none' && !sendWarning && (
+          <label className="flex items-start gap-2 rounded-lg bg-warning-soft p-3 text-sm">
+            <input
+              type="checkbox"
+              checked={message.review === 'confirmed'}
+              disabled={submitting}
+              onChange={(e) =>
+                setMessage({ ...message, review: e.target.checked ? 'confirmed' : 'required' })
+              }
+            />
+            J’ai vérifié le message personnalisé avec le nouveau total de{' '}
+            {formatCents(message.totalCents)}.
+          </label>
+        )}
 
         {/* Pièces jointes (pastilles à cocher) */}
         <div className="border-t border-border pt-3">
@@ -313,7 +386,7 @@ export function SendInvoiceModal({
               onClick={() =>
                 setPreview({
                   fileName: invoicePdfName,
-                  load: () => fetchInvoicePdfBlob(invoice.id),
+                  load: loadInvoicePdf,
                 })
               }
               disabled={submitting}
@@ -403,7 +476,11 @@ export function SendInvoiceModal({
             {count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
           {!sendWarning && (
-            <Button variant="primary" onClick={() => void submit()} disabled={submitting}>
+            <Button
+              variant="primary"
+              onClick={() => void submit()}
+              disabled={submitting || message.review === 'required'}
+            >
               <Send className="h-4 w-4" aria-hidden="true" />
               {submitting ? 'Envoi…' : 'Envoyer'}
             </Button>
@@ -414,7 +491,10 @@ export function SendInvoiceModal({
         <AttachmentPreviewDialog
           fileName={preview.fileName}
           load={preview.load}
-          onClose={() => setPreview(null)}
+          onClose={() => {
+            previewRequest.current++;
+            setPreview(null);
+          }}
         />
       )}
     </Modal>

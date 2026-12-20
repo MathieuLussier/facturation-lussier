@@ -92,6 +92,20 @@ export class InvoicesController {
     res.send(buffer);
   }
 
+  @Get(':id/resend-pdf')
+  @Header('Content-Type', 'application/pdf')
+  @Header('Cache-Control', 'private, no-store')
+  async previewResend(@Param('id') id: string, @Res() res: Response) {
+    const { buffer, version, totalCents } = await this.mailing.previewResend(
+      id,
+      this.pdf,
+      this.issuer,
+    );
+    res.set('X-Resend-Preview', version);
+    res.set('X-Resend-Total-Cents', String(totalCents));
+    res.send(buffer);
+  }
+
   @Post()
   create(@Body() dto: CreateInvoiceDto, @CurrentUser() user: AuthUser): Promise<Invoice> {
     return this.invoices.create(dto, user.id);
@@ -109,6 +123,12 @@ export class InvoicesController {
     @CurrentUser() user: AuthUser,
   ): Promise<SendInvoiceResponse> {
     return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail, user);
+  }
+
+  @Post(':id/finalize-resend')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  finalizeResend(@Param('id') id: string): Promise<void> {
+    return this.mailing.finalizeResend(id);
   }
 
   @Post(':id/remind')

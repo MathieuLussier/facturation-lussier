@@ -50,7 +50,7 @@ test.beforeAll(async ({ browser }) => {
 
 async function openInvoice(
   page: Page,
-  { pdfStatus = 200, includeScans = false, sent = false, workTickets = false } = {},
+  { pdfStatus = 200, includeScans = false, sent = false, workTickets = false, changeTotal = false } = {},
 ) {
   const calls: string[] = [];
   const sends: unknown[] = [];
@@ -127,6 +127,16 @@ async function openInvoice(
       }
     }
     calls.push(`${req.method()} ${path}`);
+    if (sent && path === `${endpoint}/resend-pdf` && req.method() === 'GET') {
+      return route.fulfill({
+        contentType: 'application/pdf',
+        headers: {
+          'X-Resend-Preview': (sends.length ? 'b' : 'a').repeat(64),
+          'X-Resend-Total-Cents': String(detail.totalCents),
+        },
+        body: pdf,
+      });
+    }
     if (path === `${endpoint}/pdf` && req.method() === 'GET') {
       if (pdfStatus !== 200) return route.fulfill({ status: pdfStatus });
       return route.fulfill({ contentType: 'application/pdf', body: pdf });
@@ -147,6 +157,10 @@ async function openInvoice(
     }
     if (path === `${endpoint}/send` && req.method() === 'POST') {
       sends.push(req.postDataJSON());
+      if (changeTotal && sends.length === 1) {
+        detail.totalCents = 22995;
+        return route.fulfill({ status: 409, json: { code: 'INVOICE_RESEND_PREVIEW_STALE' } });
+      }
       return route.fulfill({ json: { sent: true } });
     }
     return route.fulfill({ status: 501 });
@@ -376,6 +390,69 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
   expect(calls).toEqual([`GET ${endpoint}/pdf`]);
   expect(sends).toEqual([]);
 });
+
+test('le renvoi transmet la version du PDF consulté dans le composeur', async ({ page }) => {
+  const { calls, endpoint, sends } = await openInvoice(page, { sent: true });
+  const composer = await editComposer(page);
+  await composer.getByRole('button', { name: /Voir le PDF/ }).click();
+  const viewer = page.getByRole('dialog', { name: 'facture-FAC-FICTIVE-34.pdf' });
+  await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  expect(calls).toEqual([`GET ${endpoint}/resend-pdf`]);
+  expect(sends).toEqual([]);
+  await composer.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  await expect(composer).toBeHidden();
+  expect(sends).toEqual([expect.objectContaining({ resend: true, resendPreview: 'a'.repeat(64) })]);
+});
+
+for (const custom of [false, true]) {
+  test(`reprend le renvoi après changement du total avec un message ${custom ? 'personnalisé' : 'proposé'}`, async ({
+    page,
+  }) => {
+    const { sends } = await openInvoice(page, { sent: true, changeTotal: true });
+    await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+    const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+    const body = composer.locator('textarea');
+    const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+    const preview = async () => {
+      await composer.getByRole('button', { name: /Voir le PDF/ }).click();
+      const viewer = page.getByRole('dialog', { name: 'facture-FAC-FICTIVE-34.pdf' });
+      await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+      await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    };
+    await composer.getByLabel('À', { exact: true }).fill('test@example.invalid');
+    await expect(body).toHaveValue(/114,97/);
+    const personalized = 'Bonjour, notre facture de 114,97 $ est jointe.';
+    if (custom) await body.fill(personalized);
+    await preview();
+    await send.click();
+    await expect(composer.getByRole('alert')).toContainText('Le PDF a changé');
+    await expect(send).toBeHidden();
+    await expect(body).toHaveValue(custom ? personalized : /229,95/);
+    await preview();
+    expect(sends).toHaveLength(1);
+    const check = composer.getByRole('checkbox', { name: /J’ai vérifié le message.*229,95/ });
+    if (custom) {
+      await expect(body).toHaveValue(personalized);
+      await expect(send).toBeDisabled();
+      await check.check();
+      await body.fill(personalized.replace('114,97', '229,95'));
+      await expect(check).not.toBeChecked();
+      await expect(send).toBeDisabled();
+      await check.check();
+    } else {
+      await expect(check).toHaveCount(0);
+    }
+    await expect(body).toHaveValue(/229,95/);
+    await send.click();
+    await expect(composer).toBeHidden();
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({
+      body: expect.stringMatching(/229,95/),
+      resendPreview: 'b'.repeat(64),
+    });
+  });
+}
 
 test('ouvre et agrandit le PDF de la facture depuis le composeur', async ({ page }) => {
   const { calls, endpoint, external } = await openInvoice(page);
