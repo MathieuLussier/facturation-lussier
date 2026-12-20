@@ -9,6 +9,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -55,6 +56,25 @@ export class InvoiceLineInput {
   workPeriod?: InvoiceWorkPeriodInput;
 }
 
+export class InvoiceWorkDayDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  truck!: string;
+
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  workDate!: string;
+}
+
+class CreateInvoiceLineDto extends InvoiceLineInput {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => InvoiceWorkDayDto)
+  workTicket?: InvoiceWorkDayDto | null;
+}
+
 export class CreateInvoiceDto {
   @IsString()
   @MinLength(1)
@@ -84,6 +104,6 @@ export class CreateInvoiceDto {
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
-  @Type(() => InvoiceLineInput)
-  lines!: InvoiceLineInput[];
+  @Type(() => CreateInvoiceLineDto)
+  lines!: CreateInvoiceLineDto[];
 }

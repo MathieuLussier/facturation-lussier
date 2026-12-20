@@ -362,7 +362,16 @@ export class InvoicesService {
       }
     }
 
-    const lines = data.lines.map((line, i) => priceInvoiceLine(line, i));
+    const lines = data.lines.map((line, i) => {
+      if (!line.workTicket) return priceInvoiceLine(line, i);
+      if (!data.projectId) throw new BadRequestException('Un bon de travail nécessite un chantier.');
+      const workDate = new Date(line.workTicket.workDate);
+      return {
+        ...priceInvoiceLine(line, i, workDate),
+        workDate,
+        workTruck: line.workTicket.truck.trim(),
+      };
+    });
     const totals = computeInvoiceTotalsFromAmounts(lines.map((line) => line.amountCents));
 
     const row = await db.invoice.create({

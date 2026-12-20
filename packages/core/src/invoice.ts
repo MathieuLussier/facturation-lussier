@@ -188,7 +188,9 @@ export interface CreateInvoiceRequest {
   issueDate?: string;
   dueDate?: string | null;
   notes?: string | null;
-  lines: CreateInvoiceLineInput[];
+  lines: (CreateInvoiceLineInput & {
+    workTicket?: Pick<InvoiceWorkTicket, 'truck' | 'workDate'> | null;
+  })[];
 }
 
 /**

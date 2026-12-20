@@ -177,8 +177,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [projectId, setProjectId] = useState('');
   const [clientId, setClientId] = useState('');
   const [billingContactId, setBillingContactId] = useState('');
-  const [issueDate, setIssueDate] = useState('');
-  const [dueDate, setDueDate] = useState('');
+  const [chosenIssueDate, setIssueDate] = useState<string>();
+  const [customDueDate, setCustomDueDate] = useState('');
   const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
@@ -233,7 +233,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         setIssueDate(inv.issueDate.slice(0, 10));
         if (inv.dueDate) {
           setDueTerm('custom');
-          setDueDate(inv.dueDate.slice(0, 10));
+          setCustomDueDate(inv.dueDate.slice(0, 10));
         }
         setNotes(inv.notes ?? '');
         setLines(
@@ -274,6 +274,13 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const hasWorkTickets = savedWorkTickets || lines.some((line) => line.workTicket || line.doubleTrip);
   const canEditTickets =
     invoice?.status === 'BROUILLON' && Boolean(projectId && projectId === invoice.projectId);
+  const canAddDays = !isEdit || canEditTickets;
+  const lastWorkDate = lines.reduce((latest, line) => {
+    const date = line.workTicket?.workDate;
+    return date && date > latest ? date : latest;
+  }, '');
+  const issueDate = chosenIssueDate ?? (isEdit ? '' : lastWorkDate);
+  const dueDate = dueTerm === 'custom' ? customDueDate : dueTerm ? addDays(issueDate, Number(dueTerm)) : '';
   const usedAttachmentIds = new Set(
     lines.flatMap((line) => line.workTicket?.attachmentId ? [line.workTicket.attachmentId] : []),
   );
@@ -516,7 +523,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         invoiceLines.push({
           ...(line.doubleTrip !== undefined && { doubleTrip: line.doubleTrip }),
           ...(hasWorkTickets && line.id && { id: line.id }),
-          ...(invoice?.status === 'BROUILLON' && (ticket || savedWorkTickets) && {
+          ...((!isEdit || invoice?.status === 'BROUILLON') && (ticket || savedWorkTickets) && {
             workTicket: ticket ?? null,
           }),
           description: line.description.trim(),
@@ -693,12 +700,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               label="Date d'émission"
               type="date"
               value={issueDate}
-              onChange={(e) => {
-                const v = e.target.value;
-                setIssueDate(v);
-                // Recalcule l'échéance si un délai « Net N » est sélectionné.
-                if (dueTerm && dueTerm !== 'custom') setDueDate(addDays(v, Number(dueTerm)));
-              }}
+              onChange={(e) => setIssueDate(e.target.value)}
               disabled={submitting || !invoiceReady}
             />
             <div className="flex flex-col gap-1">
@@ -709,10 +711,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 id="inv-dueTerm"
                 value={dueTerm}
                 onChange={(e) => {
-                  const term = e.target.value;
-                  setDueTerm(term);
-                  if (term === '') setDueDate('');
-                  else if (term !== 'custom') setDueDate(addDays(issueDate, Number(term)));
+                  if (e.target.value === 'custom') setCustomDueDate(dueDate);
+                  setDueTerm(e.target.value);
                 }}
                 disabled={submitting || !invoiceReady || hasIssuedTrip}
                 className={SELECT_CLASS}
@@ -728,7 +728,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   id="inv-dueDate"
                   type="date"
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onChange={(e) => setCustomDueDate(e.target.value)}
                   disabled={submitting || !invoiceReady || hasIssuedTrip}
                   className={`${SELECT_CLASS} mt-1`}
                 />
@@ -909,6 +909,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     <p className="text-xs text-muted">{ISSUED_DOUBLE_TRIP_ERROR}</p>
                   </div>
                 )}
+                {!isEdit && l.workTicket && (
+                  <p className="col-span-12 text-sm text-muted">
+                    {l.workTicket.truck} · {l.workTicket.workDate}
+                  </p>
+                )}
                 {canEditTickets && (
                   <>
                     <WorkTicketFields
@@ -958,7 +963,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               >
                 + Ajouter une ligne horaire
               </Button>
-              {canEditTickets && (
+              {canAddDays && (
                 <Button
                   type="button"
                   variant="secondary"
@@ -1021,7 +1026,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
-      {workWeek !== null && canEditTickets && (
+      {workWeek !== null && canAddDays && (
         <WorkDaysDialog
           weekDate={workWeek}
           onWeekChange={setWorkWeek}
@@ -1038,7 +1043,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               unitPrice:
                 hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
             }));
-            setLines((prev) => [...prev, ...added]);
+            setLines((prev) =>
+              prev.length === 1 && prev[0] === EMPTY_LINE ? added : [...prev, ...added],
+            );
             setWorkWeek(null);
           }}
         />
