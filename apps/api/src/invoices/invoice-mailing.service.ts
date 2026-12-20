@@ -54,7 +54,12 @@ function correctedDueDate(invoice: MailingInvoice): Date | undefined {
 interface EmailAttempt {
   attemptedAt: Date;
   attemptOrder: bigint;
-  resend?: { totalCents: number; dueDate?: Date; updatedAt: string };
+  resend?: {
+    totalCents: number;
+    previousDueDate: string | null;
+    paymentTermDays: number | null;
+    dueDate?: Date;
+  };
 }
 
 type TransportResult =
@@ -219,7 +224,8 @@ export class InvoiceMailingService {
             attempt.resend = {
               totalCents: invoice.totalCents,
               dueDate,
-              updatedAt: invoice.updatedAt,
+              previousDueDate: invoice.dueDate,
+              paymentTermDays: invoice.paymentTermDays,
             };
           }
         }
@@ -507,16 +513,26 @@ export class InvoiceMailingService {
             "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
         `;
         if (resend?.dueDate) {
-          await tx.invoice.updateMany({
+          // Une sauvegarde des notes ne change pas les conditions de paiement.
+          // Comparer aussi le délai : une date manuelle peut tomber le même jour.
+          const { count } = await tx.invoice.updateMany({
             where: {
               id,
               status: 'ENVOYEE',
               paidAt: null,
-              updatedAt: new Date(resend.updatedAt),
+              totalCents: resend.totalCents,
+              dueDate: resend.previousDueDate,
+              paymentTermDays: resend.paymentTermDays,
               emailTrace: { lastSuccessOrder: attemptOrder },
             },
             data: { dueDate: resend.dueDate },
           });
+          if (count === 0) {
+            // Le PDF a bien été accepté. Conserver sa trace et la décision concurrente.
+            this.logger.debug(
+              `Renvoi accepté pour ${id}, échéance non remplacée après modification concurrente.`,
+            );
+          }
         }
         if (tokenToRelease !== undefined) {
           await tx.invoiceEmailReservation.delete({

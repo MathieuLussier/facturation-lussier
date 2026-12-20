@@ -64,6 +64,12 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   let clientId: string;
   let invoiceId: string;
 
+  function pdfDue() {
+    return firstPageTextRows(sendMail.mock.calls.at(-1)![0].attachments[0].content)
+      .flat()
+      .find((text) => text.startsWith('Échéance'));
+  }
+
   async function readHistory() {
     return (await invoices.findById(invoiceId, { includeStatusHistory: true })).statusHistory!;
   }
@@ -407,10 +413,6 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
           return { accepted: [nextEmail.to] };
         })
         .mockResolvedValue({ accepted: [nextEmail.to] });
-      const pdfDue = () =>
-        firstPageTextRows(sendMail.mock.calls.at(-1)![0].attachments[0].content)
-          .flat()
-          .find((text) => text.startsWith('Échéance'));
 
       jest.useFakeTimers({
         now: new Date('2029-12-21T15:00:00Z'),
@@ -471,6 +473,135 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       }
     },
   );
+
+  describe('Modification concurrente pendant un renvoi corrigé', () => {
+    const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
+    const due = dueDate.toISOString();
+    let controller: InvoicesController;
+    const read = () => controller.findOne(invoiceId);
+    const resend = () => controller.send(invoiceId, nextEmail, sender);
+
+    beforeEach(async () => {
+      controller = new InvoicesController(invoices, mailing, issuer, new InvoicePdfService(), mail);
+      await controller.update(invoiceId, {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: '2029-12-21',
+        dueDate: due,
+        paymentTermDays: 30,
+        lines: [line],
+      });
+      sendMail
+        .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+        .mockResolvedValue({ accepted: [nextEmail.to] });
+      jest.useFakeTimers({
+        now: new Date('2029-12-21T15:00:00Z'),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      await controller.send(invoiceId, firstEmail, sender);
+      const sent = await read();
+      const corrected = await controller.update(invoiceId, {
+        expectedUpdatedAt: sent.updatedAt,
+        dueDate: due,
+        lines: [{ ...line, quantity: 2 }],
+      });
+      expect(corrected.totalCents).toBeGreaterThan(sent.totalCents);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function sendDuring(change: (invoice: Invoice) => Promise<Invoice>) {
+      const corrected = await read();
+      const entered = gate();
+      const accept = gate();
+      sendMail.mockImplementationOnce(async () => {
+        entered.open();
+        await accept.waiting;
+        return { accepted: [nextEmail.to] };
+      });
+      const acceptedAt = '2030-01-10T17:00:00.000Z';
+      jest.setSystemTime(new Date(acceptedAt));
+      const pending = resend();
+      try {
+        await Promise.race([entered.waiting, pending]);
+        expect(pdfDue()).toBe('Échéance : 2030-02-09');
+        const saved = await change(corrected);
+        expect(saved.updatedAt).not.toBe(corrected.updatedAt);
+        expect(saved.emailTrace).toEqual(corrected.emailTrace);
+      } finally {
+        accept.open();
+        await pending;
+      }
+      const reopened = await read();
+      expect(reopened.emailTrace).toMatchObject({
+        outcome: 'SUCCEEDED',
+        lastSuccessAt: acceptedAt,
+      });
+      const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+      expect(trace.lastSuccessTotalCents).toBe(corrected.totalCents);
+      expect(trace.lastSuccessOrder).toBe(trace.attemptOrder);
+      return reopened;
+    }
+
+    it.each([
+      ['notes', '2030-02-09'],
+      ['date manuelle', '2030-03-12'],
+      ['date manuelle au même jour', '2030-01-20'],
+    ])(
+      'respecte la sauvegarde concurrente (%s) puis le renvoi identique',
+      async (change, expected) => {
+        const reopened = await sendDuring(({ updatedAt }) =>
+          controller.update(invoiceId, {
+            expectedUpdatedAt: updatedAt,
+            notes: 'Note du second onglet',
+            ...(change !== 'notes' && { dueDate: expected, paymentTermDays: null }),
+          }),
+        );
+        expect(reopened.notes).toBe('Note du second onglet');
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await resend();
+        expect(sendMail).toHaveBeenCalledTimes(3);
+        expect([reopened.dueDate, (await read()).dueDate, pdfDue()]).toEqual([
+          expected + 'T00:00:00.000Z',
+          expected + 'T00:00:00.000Z',
+          'Échéance : ' + expected,
+        ]);
+      },
+    );
+
+    it('conserve le montant transmis comme référence si la quantité change encore', async () => {
+      const reopened = await sendDuring(({ updatedAt }) =>
+        controller.update(invoiceId, {
+          expectedUpdatedAt: updatedAt,
+          dueDate: due,
+          lines: [{ ...line, quantity: 3 }],
+        }),
+      );
+      expect(reopened.dueDate).toBe(due);
+      jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+      await resend();
+      expect((await read()).dueDate).toBe('2030-02-14T00:00:00.000Z');
+      expect(pdfDue()).toBe('Échéance : 2030-02-14');
+    });
+
+    it.each(['PAYEE', 'ANNULEE'])('préserve le statut %s et l’échéance', async (status) => {
+      const reopened = await sendDuring(({ totalCents }) =>
+        status === 'ANNULEE'
+          ? controller.cancel(invoiceId, sender)
+          : controller.recordPayment(
+              invoiceId,
+              {
+                amountCents: totalCents,
+                paidAt: '2030-01-10',
+                paymentMethod: 'CHEQUE',
+              },
+              sender,
+            ),
+      );
+      expect(reopened).toMatchObject({ status, dueDate: due });
+    });
+  });
 
   it.each(['demo', 'production'])('route la facture et le rappel en mode %s', async (mode) => {
     const box = 'capture@example.test';
