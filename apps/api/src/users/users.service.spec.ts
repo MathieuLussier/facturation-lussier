@@ -28,7 +28,7 @@ function makePrisma() {
   };
   const invoice = { count: jest.fn().mockResolvedValue(0) };
   const client = { count: jest.fn().mockResolvedValue(0) };
-  const tx = { user, invoice, client };
+  const tx = { user, invoice, client, $executeRaw: jest.fn() };
   const prisma = { client: { ...tx, $transaction: (run: (db: typeof tx) => unknown) => run(tx) } } as unknown as PrismaService;
   return { prisma, user, invoice, client };
 }
@@ -102,6 +102,7 @@ describe('UsersService', () => {
     it('compare l’adresse après verrouillage sur le client de la transaction', async () => {
       const current = makeUser({ email: 'actuelle@example.invalid' });
       const tx = {
+        $executeRaw: jest.fn(),
         userInvitation: { deleteMany: jest.fn() },
         user: {
           findUnique: jest.fn().mockResolvedValueOnce(current).mockResolvedValueOnce(null),

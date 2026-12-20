@@ -27,6 +27,7 @@ function makePrisma() {
       deleteMany: jest.fn(),
     },
     $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(),
   };
   return {
     client: { ...client, $transaction: jest.fn((run: (tx: typeof client) => unknown) => run(client)) },

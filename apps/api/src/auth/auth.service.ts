@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   Logger,
   UnauthorizedException,
@@ -11,6 +10,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { passwordResetLengthError, type AuthTokens, type AuthUser } from '@facturation/core';
 import type { Prisma } from '@facturation/db';
+import { claimAccountEmail } from './account-email';
 import { PrismaService } from '../prisma/prisma.service';
 
 const SALT_ROUNDS = 12;
@@ -299,20 +299,9 @@ export class AuthService {
     password: string;
     role: AuthUser['role'];
   }): Promise<AuthUser> {
-    const existing = await this.prisma.client.user.findUnique({
-      where: { email: data.email.toLowerCase() },
-    });
-
-    if (existing) {
-      throw new ConflictException('Un utilisateur avec cet email existe déjà');
-    }
-
     const passwordHash = await this.hashPassword(data.password);
-
-    const email = data.email.toLowerCase();
     const user = await this.prisma.client.$transaction(async (tx) => {
-      // La création directe annule tout lien, même si le compte change ensuite d’adresse.
-      await tx.userInvitation.deleteMany({ where: { email } });
+      const email = await claimAccountEmail(tx, data.email);
       return tx.user.create({
         data: { email, passwordHash, name: data.name, role: data.role, isActive: true },
       });

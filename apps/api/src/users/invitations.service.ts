@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { passwordResetLengthError, type Role, type UserInvitation } from '@facturation/core';
+import { lockAccountEmail } from '../auth/account-email';
 import { AuthService } from '../auth/auth.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -57,40 +58,52 @@ export class InvitationsService {
     }));
   }
 
-  async invite(email: string, role: Role): Promise<void> {
-    const { token, data } = newLink();
-    const { count } = await this.prisma.client.userInvitation.createMany({
-      data: [{ email, role, ...data }],
-      skipDuplicates: true,
-    });
-    if (!count)
-      throw new ConflictException(
-        'Une invitation existe déjà pour cette adresse. Utilisez le renvoi manuel.',
-      );
-    await this.deliver(email, token);
+  invite(email: string, role: Role): Promise<void> {
+    return this.reserveAndSend(email, { role });
   }
 
   async resend(id: string): Promise<void> {
-    const db = this.prisma.client;
-    const current = await db.userInvitation.findUnique({ where: { id } });
+    const current = await this.prisma.client.userInvitation.findUnique({ where: { id } });
     if (!current) throw new ConflictException(STALE);
+    return this.reserveAndSend(current.email, { id, tokenHash: current.tokenHash });
+  }
+
+  private async reserveAndSend(
+    address: string,
+    request: { role: Role } | { id: string; tokenHash: string | null },
+  ): Promise<void> {
     const { token, data } = newLink();
-    const { count } = await db.userInvitation.updateMany({
-      where: { id, tokenHash: current.tokenHash },
-      data,
+    const email = await this.prisma.client.$transaction(async (tx) => {
+      const email = await lockAccountEmail(tx, address);
+      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        await tx.userInvitation.deleteMany({ where: { email } });
+        return null;
+      }
+      if ('id' in request) {
+        const { count } = await tx.userInvitation.updateMany({
+          where: { email, ...request },
+          data,
+        });
+        if (!count) throw new ConflictException(STALE);
+      } else {
+        const { count } = await tx.userInvitation.createMany({
+          data: [{ email, role: request.role, ...data }],
+          skipDuplicates: true,
+        });
+        if (!count)
+          throw new ConflictException(
+            'Une invitation existe déjà pour cette adresse. Utilisez le renvoi manuel.',
+          );
+      }
+      return email;
     });
-    if (!count) throw new ConflictException(STALE);
-    await this.deliver(current.email, token);
+    if (!email) throw new ConflictException(ACCOUNT_EXISTS);
+    await this.deliver(email, token);
   }
 
   private async deliver(email: string, token: string): Promise<void> {
     const db = this.prisma.client;
     const where = { tokenHash: digest(token) };
-    // Vérifier après la réservation pour couvrir aussi une création directe concurrente.
-    if (await db.user.findUnique({ where: { email }, select: { id: true } })) {
-      await db.userInvitation.deleteMany({ where });
-      throw new ConflictException(ACCOUNT_EXISTS);
-    }
     try {
       await this.mail.sendInvitation(email, token);
     } catch {
@@ -111,19 +124,21 @@ export class InvitationsService {
     const invitation = await this.prisma.client.userInvitation.findUnique({ where: { tokenHash } });
     if (!invitation?.confirmed || invitation.expiresAt <= new Date())
       throw new GoneException(INVALID_LINK);
-    const { email, role } = invitation;
     const passwordHash = await this.auth.hashPassword(password);
-    await this.prisma.client.$transaction(async (tx) => {
+    const created = await this.prisma.client.$transaction(async (tx) => {
+      const email = await lockAccountEmail(tx, invitation.email);
+      const role = invitation.role;
       // La consommation et la création sont indivisibles, même en cas de renvoi concurrent.
       const consumed = await tx.userInvitation.deleteMany({
-        where: { tokenHash, confirmed: true, expiresAt: { gt: new Date() } },
+        where: { email, role, tokenHash, confirmed: true, expiresAt: { gt: new Date() } },
       });
       if (!consumed.count) throw new GoneException(INVALID_LINK);
-      const created = await tx.user.createMany({
+      return tx.user.createMany({
         data: [{ email, role, name: email, passwordHash }],
         skipDuplicates: true,
       });
-      if (!created.count) throw new ConflictException(ACCOUNT_EXISTS);
     });
+    // Un conflit doit conserver la révocation validée par la transaction.
+    if (!created.count) throw new ConflictException(ACCOUNT_EXISTS);
   }
 }
