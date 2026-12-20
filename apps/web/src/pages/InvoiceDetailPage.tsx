@@ -725,7 +725,10 @@ export function InvoiceDetailPage() {
           )}
 
           <InvoiceStatusHistory entries={invoice.statusHistory ?? []} />
-          <InvoiceEmailTraceCard trace={invoice.emailTrace ?? null} />
+          <InvoiceEmailTraceCard
+            trace={invoice.emailTrace ?? null}
+            lastReminderSentAt={invoice.lastReminderSentAt}
+          />
 
           <InvoiceAttachments
             invoiceId={invoice.id}

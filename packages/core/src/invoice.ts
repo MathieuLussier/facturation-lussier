@@ -145,6 +145,8 @@ export interface Invoice extends InvoiceTotals {
   attachments?: InvoiceAttachment[];
   /** Présente dans le détail. Null tant qu'aucun résultat n'a été enregistré. */
   emailTrace?: InvoiceEmailTrace | null;
+  /** Date ISO du dernier rappel manuel accepté par le transport. */
+  lastReminderSentAt?: string | null;
   /** Premier envoi sans acceptation ni refus SMTP confirmé. Présent sur la fiche. */
   emailNeedsVerification?: boolean;
   /** La réservation empêche tout nouvel envoi de ce brouillon. */

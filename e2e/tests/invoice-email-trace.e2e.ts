@@ -408,3 +408,45 @@ for (const { name, status, message } of [
     await expect(page.getByText('note-fictive.pdf', { exact: true })).toBeVisible();
   });
 }
+
+test('relit le dernier rappel sans remplacer la trace de facture', async ({ page }) => {
+  const invoice = await mockInvoiceApi(page, ['SUCCEEDED']);
+  const first = await compose(page, 'client@example.test', 'Facture fictive');
+  await first.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  const trace = page.getByRole('region', { name: 'Dernier essai d’envoi par courriel' });
+  await expect(trace).toContainText('Facture fictive');
+  await expect(trace.getByText('Dernier rappel envoyé')).toHaveCount(0);
+
+  const reminderTime = '2026-12-05T16:00:00.000Z';
+  let requests = 0;
+  await page.route(`**/api${invoicePath}/remind`, (route) => {
+    requests++;
+    if (requests > 1) return route.fulfill({ status: 503, json: { message: internalDetail } });
+    invoice().lastReminderSentAt = reminderTime;
+    return route.fulfill({ status: 201, json: { sent: true } });
+  });
+  const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+  const openReminder = async () => {
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Envoyer un rappel' }).click();
+    await dialog.getByLabel('À', { exact: true }).fill('client@example.test');
+  };
+  const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+  const close = dialog.getByRole('button', { name: 'Annuler' });
+  await openReminder();
+  await send.click();
+  await expect(trace.getByText('Dernier rappel envoyé')).toBeVisible();
+  await openReminder();
+  await close.click();
+  expect(requests).toBe(1);
+  await openReminder();
+  await send.click();
+  await expect(dialog.getByRole('alert')).toHaveText(serverMessage);
+  await close.click();
+  await page.reload();
+  await expect(trace).toContainText('Facture fictive');
+  await expect(trace.getByText('Dernier rappel envoyé')).toBeVisible();
+  await expect(trace.locator('time').first()).toHaveAttribute('datetime', successTime);
+  await expect(trace.locator('time').last()).toHaveAttribute('datetime', reminderTime);
+  expect(requests).toBe(2);
+});

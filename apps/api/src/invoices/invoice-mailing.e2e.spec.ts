@@ -867,6 +867,47 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(await readHistory()).toEqual(history);
   });
 
+  it('conserve le dernier rappel accepté indépendamment des envois de facture', async () => {
+    const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
+    const read = () => controller.findOne(invoiceId);
+    const remind = () => controller.remind(invoiceId, { ...firstEmail, subject: 'Rappel fictif' });
+    const t0 = '2030-01-02T15:00:00.000Z';
+    const t1 = '2030-01-05T16:00:00.000Z';
+    const t2 = '2030-01-08T17:00:00.000Z';
+    sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+    jest.useFakeTimers({ now: new Date(t0), doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] });
+    try {
+      await controller.send(invoiceId, firstEmail, sender);
+      const first = await read();
+      expect(first.lastReminderSentAt).toBeNull();
+      expect(first.emailTrace?.lastSuccessAt).toBe(t0);
+
+      jest.setSystemTime(new Date(t1));
+      await remind();
+      expect(await read()).toEqual({ ...first, lastReminderSentAt: t1 });
+
+      jest.setSystemTime(new Date(t2));
+      await controller.send(invoiceId, { ...firstEmail, resend: true }, sender);
+      const resent = await read();
+      expect(resent).toMatchObject({
+        issueDate: first.issueDate,
+        dueDate: dueDate.toISOString(),
+        statusHistory: first.statusHistory,
+        lastReminderSentAt: t1,
+        emailTrace: { subject: firstEmail.subject, attemptedAt: t2, lastSuccessAt: t2 },
+      });
+
+      sendMail.mockRejectedValueOnce(smtpRejection()).mockResolvedValueOnce({ accepted: [] });
+      for (let i = 0; i < 2; i++) {
+        await expect(remind()).rejects.toMatchObject({ status: 503 });
+        expect(await read()).toEqual(resent);
+      }
+      expect(sendMail).toHaveBeenCalledTimes(5);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each([
     ['sans hôte', () => new MailService({ get: () => undefined } as unknown as ConfigService)],
     ['mode inconnu', () => configuredMail('mode-fictif')],
