@@ -1238,6 +1238,12 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         statusHistory: [],
       });
       expect(detail).not.toHaveProperty('emailReservation');
+      expect(await controller.notifications(sender)).toContainEqual({
+        invoiceId,
+        reference: detail.reservedReference,
+        kind: 'VERIFY_SEND',
+        read: false,
+      });
       // La projection sans réservation ne doit pas annoncer un faux négatif.
       const summary = await invoices.findById(invoiceId);
       expect(summary).not.toHaveProperty('emailNeedsVerification');

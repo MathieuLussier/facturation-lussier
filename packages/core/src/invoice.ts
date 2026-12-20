@@ -430,3 +430,10 @@ export function formatCents(cents: number): string {
 export function formatInvoiceRef(invoice: Pick<Invoice, 'reference'>): string {
   return invoice.reference ?? 'Brouillon';
 }
+
+export interface InvoiceNotification {
+  invoiceId: string;
+  reference: string;
+  kind: 'VERIFY_SEND' | 'OVERDUE';
+  read: boolean;
+}

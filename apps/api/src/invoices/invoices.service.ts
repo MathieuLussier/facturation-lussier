@@ -18,6 +18,8 @@ import {
   type Invoice,
   type WorkTicketResult,
   type InvoiceStats,
+  type InvoiceNotification,
+  isInvoiceOverdue,
   type InvoiceStatus,
   type Paginated,
   type RecordInvoicePaymentRequest,
@@ -111,6 +113,50 @@ export class InvoicesService {
       totalCents: { gt: 0 },
       dueDate: { lt: startOfTodayUtc(now) },
     };
+  }
+
+  // Même périmètre de lecture que la liste active pour tous les comptes authentifiés.
+  async notifications(userId: string, invoiceId?: string): Promise<InvoiceNotification[]> {
+    const now = new Date();
+    const civilDay = startOfTodayUtc(now);
+    const rows = await this.prisma.client.invoice.findMany({
+      where: {
+        ...this.listWhere({}),
+        id: invoiceId,
+        OR: [this.overdueWhere(now), { emailReservation: { needsVerification: true } }],
+      },
+      include: {
+        emailReservation: INCLUDE_DETAIL.emailReservation,
+        notificationReads: { where: { userId }, select: { kind: true } },
+      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+    });
+
+    const items: InvoiceNotification[] = [];
+    for (const row of rows) {
+      const invoice = toInvoice(row);
+      const add = (kind: InvoiceNotification['kind']) => {
+        items.push({
+          invoiceId: row.id,
+          reference: invoice.reference ?? invoice.reservedReference ?? `n° ${row.number}`,
+          kind,
+          read: row.notificationReads.some((entry) => entry.kind === kind),
+        });
+      };
+      if (invoice.emailNeedsVerification) add('VERIFY_SEND');
+      if (isInvoiceOverdue(invoice, civilDay)) add('OVERDUE');
+    }
+    return items;
+  }
+
+  async markNotificationRead(userId: string, invoiceId: string, kind: string) {
+    const items = await this.notifications(userId, invoiceId);
+    const item = items.find((entry) => entry.kind === kind);
+    if (!item) throw new NotFoundException('Avis introuvable');
+    await this.prisma.client.invoiceNotificationRead.createMany({
+      data: [{ userId, invoiceId, kind: item.kind }],
+      skipDuplicates: true,
+    });
   }
 
   async billedWorkTickets({ projectId, number, lineId }: BilledWorkTicketsQuery) {
