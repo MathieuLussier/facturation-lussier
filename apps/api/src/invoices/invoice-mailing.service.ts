@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
+  isInvoiceOverdue,
   quebecCivilDay,
   type Invoice,
   type IssuerProfile,
@@ -35,7 +36,7 @@ interface MailingInvoice extends Invoice {
   lastSuccessTotalCents: number | null;
 }
 
-function correctedDueDate(invoice: MailingInvoice): Date | undefined {
+function correctedDueDate(invoice: MailingInvoice, civilDay: Date): Date | undefined {
   const { paymentTermDays, lastSuccessTotalCents } = invoice;
   if (
     invoice.status !== 'ENVOYEE' ||
@@ -47,21 +48,26 @@ function correctedDueDate(invoice: MailingInvoice): Date | undefined {
   )
     return;
 
-  const due = quebecCivilDay(new Date());
+  const due = new Date(civilDay);
   due.setUTCDate(due.getUTCDate() + paymentTermDays);
   return due;
 }
 
 function resendDocument(invoice: MailingInvoice, issuer: IssuerProfile | null) {
-  const dueDate = correctedDueDate(invoice);
+  const civilDay = quebecCivilDay(new Date());
+  const dueDate = correctedDueDate(invoice, civilDay);
   const issuedInvoice = dueDate ? { ...invoice, dueDate: dueDate.toISOString() } : invoice;
   // Comparer les données du PDF, pas les métadonnées variables du fichier généré.
   const version = createHash('sha256')
     .update(
-      JSON.stringify([{ ...issuedInvoice, emailTrace: undefined, attachments: undefined }, issuer]),
+      JSON.stringify([
+        { ...issuedInvoice, emailTrace: undefined, attachments: undefined },
+        issuer,
+        isInvoiceOverdue(issuedInvoice, civilDay),
+      ]),
     )
     .digest('hex');
-  return { dueDate, issuedInvoice, version };
+  return { dueDate, issuedInvoice, version, civilDay };
 }
 
 interface EmailAttempt {
@@ -149,8 +155,12 @@ export class InvoiceMailingService {
       );
     }
     const issuer = await issuerService.get();
-    const { issuedInvoice, version } = resendDocument(invoice, issuer);
-    return { buffer: await pdf.generate(issuedInvoice, issuer), version };
+    const { issuedInvoice, version, civilDay } = resendDocument(invoice, issuer);
+    return {
+      buffer: await pdf.generate(issuedInvoice, issuer, civilDay),
+      version,
+      totalCents: issuedInvoice.totalCents,
+    };
   }
 
   /** La référence est préparée pour le PDF avant le transport. Elle est publiée
@@ -220,6 +230,7 @@ export class InvoiceMailingService {
       const issuer = await issuerService.get();
       let issuedInvoice: Invoice;
       let dueDate: Date | undefined;
+      let civilDay: Date | undefined;
       if (prepared) {
         issuedInvoice = { ...invoice, ...prepared.reference, status: 'ENVOYEE' };
       } else {
@@ -233,8 +244,9 @@ export class InvoiceMailingService {
         }
         issuedInvoice = resend.issuedInvoice;
         dueDate = resend.dueDate;
+        civilDay = resend.civilDay;
       }
-      const buffer = await pdf.generate(issuedInvoice, issuer);
+      const buffer = await pdf.generate(issuedInvoice, issuer, civilDay);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
       result = await this.send(() =>
         mail.sendInvoiceEmail({

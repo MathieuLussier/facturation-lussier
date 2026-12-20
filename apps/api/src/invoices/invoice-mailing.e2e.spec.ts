@@ -557,6 +557,42 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     );
 
+    it.each(['identique', 'date manuelle'])(
+      'invalide le PDF à minuit au Québec quand le paiement devient en retard (%s)',
+      async (kind) => {
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: (await read()).updatedAt,
+          dueDate: due,
+          ...(kind === 'identique' ? { lines: [line] } : { paymentTermDays: null }),
+        });
+        const before = await read();
+        const late = (buffer: Buffer) =>
+          firstPageTextRows(buffer).flat().includes('PAIEMENT EN RETARD');
+        jest.setSystemTime(new Date('2030-01-21T04:59:59Z'));
+        const initial = await preview();
+        expect(pdfDue(initial.buffer)).toBe('Échéance : 2030-01-20');
+        expect(late(initial.buffer)).toBe(false);
+        jest.setSystemTime(new Date('2030-01-21T05:00:00Z'));
+        await expect(
+          controller.send(invoiceId, { ...nextEmail, resendPreview: initial.version }, sender),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_RESEND_PREVIEW_STALE' },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(await read()).toEqual(before);
+        const fresh = await preview();
+        expect(late(fresh.buffer)).toBe(true);
+        expect(fresh.version).not.toBe(initial.version);
+        jest.setSystemTime(new Date('2030-01-22T05:00:00Z'));
+        await controller.send(invoiceId, { ...nextEmail, resendPreview: fresh.version }, sender);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+        expect(late(sendMail.mock.calls[1]![0].attachments[0].content)).toBe(true);
+        expect(pdfDue()).toBe(pdfDue(fresh.buffer));
+        expect((await read()).dueDate).toBe(due);
+      },
+    );
+
     function interruptedSend(failure: 'rang' | 'trace' | 'preuve') {
       const interrupted = db.$extends({
         query: {

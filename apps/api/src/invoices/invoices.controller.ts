@@ -96,8 +96,13 @@ export class InvoicesController {
   @Header('Content-Type', 'application/pdf')
   @Header('Cache-Control', 'private, no-store')
   async previewResend(@Param('id') id: string, @Res() res: Response) {
-    const { buffer, version } = await this.mailing.previewResend(id, this.pdf, this.issuer);
+    const { buffer, version, totalCents } = await this.mailing.previewResend(
+      id,
+      this.pdf,
+      this.issuer,
+    );
     res.set('X-Resend-Preview', version);
+    res.set('X-Resend-Total-Cents', String(totalCents));
     res.send(buffer);
   }
 
