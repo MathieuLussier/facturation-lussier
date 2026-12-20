@@ -172,6 +172,8 @@ model Invoice {
   billingContact   Contact?      @relation(fields: [billingContactId], references: [id], onDelete: SetNull)
   issueDate     DateTime      @default(now())
   dueDate       DateTime?
+  /** Délai Net explicite. Null pour une date manuelle ou d'origine inconnue. */
+  paymentTermDays Int?
   notes         String?
   archivedAt    DateTime?
   /** Encaissement (« marquer payée ») : date + mode. Null hors statut PAYEE. */
@@ -246,6 +248,7 @@ model InvoiceEmailTrace {
   errorMessage   String?
   lastSuccessAt  DateTime?
   lastSuccessOrder BigInt?
+  lastSuccessTotalCents Int?
 
   @@map("invoice_email_traces")
 }

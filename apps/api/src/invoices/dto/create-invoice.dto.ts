@@ -3,6 +3,7 @@ import {
   Allow,
   ArrayMinSize,
   IsArray,
+  IsIn,
   IsInt,
   IsISO8601,
   IsNumber,
@@ -75,6 +76,10 @@ export class CreateInvoiceDto {
   @IsOptional()
   @IsISO8601()
   dueDate?: string;
+
+  @IsOptional()
+  @IsIn([30, 45, 60, 90])
+  paymentTermDays?: number | null;
 
   @IsOptional()
   @IsString()

@@ -598,6 +598,34 @@ it('corrige la facture envoyée avec le supplément historique malgré un change
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
+it.each(['net', 'manuelle', 'inchangée'])(
+  'distingue le choix de l’échéance (%s) pour une même date lors de la correction',
+  async (choice) => {
+    const sent = {
+      ...invoice,
+      projectId: project.id,
+      project,
+      lines: [initialLine],
+      issueDate: '2029-12-21T00:00:00.000Z',
+      dueDate: '2030-01-20T00:00:00.000Z',
+    };
+    const { edits, finishSave } = mockInvoiceApi(sent, [project]);
+    renderInvoice();
+    fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Enregistrer' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    const term = screen.getByLabelText('Échéance');
+    if (choice !== 'inchangée') fireEvent.change(term, { target: { value: '30' } });
+    if (choice === 'manuelle') fireEvent.change(term, { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('Qté'), { target: { value: '2' } });
+    fireEvent.click(save);
+    expect(edits[0]).toMatchObject({ dueDate: sent.dueDate });
+    if (choice === 'inchangée') expect(edits[0]).not.toHaveProperty('paymentTermDays');
+    else expect(edits[0]).toHaveProperty('paymentTermDays', choice === 'net' ? 30 : null);
+    await finishSave(Response.json(sent));
+  },
+);
+
 it('ouvre la dernière version et préserve le prix enregistré lors de la modification d’une note', async () => {
   const displayed = { ...invoice, projectId: project.id, project, lines: [initialLine] };
   const currentLine = { ...initialLine, unitPriceCents: 2500, amountCents: 2500 };

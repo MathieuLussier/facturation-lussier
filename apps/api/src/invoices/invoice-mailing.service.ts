@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import {
   formatCents,
+  quebecCivilDay,
   type Invoice,
   type SendInvoiceRequest,
   type SendInvoiceResponse,
@@ -28,9 +29,32 @@ import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
+interface MailingInvoice extends Invoice {
+  paymentTermDays: number | null;
+  lastSuccessTotalCents: number | null;
+}
+
+function correctedDueDate(invoice: MailingInvoice): Date | undefined {
+  const { paymentTermDays, lastSuccessTotalCents } = invoice;
+  if (
+    invoice.status !== 'ENVOYEE' ||
+    invoice.paidAt ||
+    !invoice.dueDate ||
+    paymentTermDays == null ||
+    lastSuccessTotalCents == null ||
+    lastSuccessTotalCents === invoice.totalCents
+  )
+    return;
+
+  const due = quebecCivilDay(new Date());
+  due.setUTCDate(due.getUTCDate() + paymentTermDays);
+  return due;
+}
+
 interface EmailAttempt {
   attemptedAt: Date;
   attemptOrder: bigint;
+  resend?: { totalCents: number; dueDate?: Date; updatedAt: string };
 }
 
 type TransportResult =
@@ -84,7 +108,7 @@ export class InvoiceMailingService {
     private readonly numbering: InvoiceNumberingService,
   ) {}
 
-  private async findInvoice(id: string): Promise<Invoice> {
+  private async findInvoice(id: string): Promise<MailingInvoice> {
     const row = await this.prisma.client.invoice.findUnique({
       where: { id },
       include: INCLUDE_FULL,
@@ -92,7 +116,11 @@ export class InvoiceMailingService {
     if (!row) {
       throw new NotFoundException('Facture introuvable');
     }
-    return toInvoice(row);
+    return {
+      ...toInvoice(row),
+      paymentTermDays: row.paymentTermDays,
+      lastSuccessTotalCents: row.emailTrace?.lastSuccessTotalCents ?? null,
+    };
   }
 
   /** La référence est préparée pour le PDF avant le transport. Elle est publiée
@@ -152,11 +180,13 @@ export class InvoiceMailingService {
       }
 
       if (invoice.status === 'BROUILLON') prepared = await this.prepareFirstSend(invoice, token);
-      // Le PDF conserve les champs d’une facture émise. La référence réservée
-      // ne paraît sur la fiche et la liste qu’après confirmation de l’envoi.
+      // Préparer l’échéance pour le PDF sans la publier avant l’acceptation.
+      const dueDate = correctedDueDate(invoice);
       const issuedInvoice: Invoice = prepared
         ? { ...invoice, ...prepared.reference, status: 'ENVOYEE' }
-        : invoice;
+        : dueDate
+          ? { ...invoice, dueDate: dueDate.toISOString() }
+          : invoice;
       const issuer = await issuerService.get();
       const buffer = await pdf.generate(issuedInvoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
@@ -183,7 +213,16 @@ export class InvoiceMailingService {
         await this.resumeAcceptedSend(id, accepted, actor);
       } else {
         const attemptOrder = await this.rankAttempt(id, token, result.outcome);
-        if (attemptOrder !== undefined) attempt = { attemptedAt, attemptOrder };
+        if (attemptOrder !== undefined) {
+          attempt = { attemptedAt, attemptOrder };
+          if (result.outcome === 'SUCCEEDED') {
+            attempt.resend = {
+              totalCents: invoice.totalCents,
+              dueDate,
+              updatedAt: invoice.updatedAt,
+            };
+          }
+        }
       }
       if (result.outcome === 'FAILED') throw result.error;
       return SENT;
@@ -427,7 +466,7 @@ export class InvoiceMailingService {
 
   private async recordEmailTrace(
     id: string,
-    { attemptedAt, attemptOrder }: EmailAttempt,
+    { attemptedAt, attemptOrder, resend }: EmailAttempt,
     recipients: string[],
     subject: string,
     outcome: 'SUCCEEDED' | 'FAILED',
@@ -436,6 +475,13 @@ export class InvoiceMailingService {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
     const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
     const lastSuccessOrder = outcome === 'SUCCEEDED' ? attemptOrder : null;
+    // Au premier envoi, le brouillon reste verrouillé jusqu’à sa finalisation.
+    // En renvoi, retenir le montant réellement rendu, même si la fiche a changé.
+    const sentTotal =
+      outcome === 'FAILED'
+        ? null
+        : (resend?.totalCents ??
+          Prisma.sql`(SELECT "totalCents" FROM "invoices" WHERE "id" = ${id})`);
     const isNewer = Prisma.sql`EXCLUDED."attemptOrder" > trace."attemptOrder"`;
     const isNewerSuccess = Prisma.sql`EXCLUDED."lastSuccessOrder" IS NOT NULL AND
       (trace."lastSuccessOrder" IS NULL OR EXCLUDED."lastSuccessOrder" > trace."lastSuccessOrder")`;
@@ -445,10 +491,10 @@ export class InvoiceMailingService {
         await tx.$executeRaw`
           INSERT INTO "invoice_email_traces" AS trace
             ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
-             "errorMessage", "lastSuccessAt", "lastSuccessOrder")
+             "errorMessage", "lastSuccessAt", "lastSuccessOrder", "lastSuccessTotalCents")
           VALUES
             (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
-             ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder})
+             ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder}, ${sentTotal})
           ON CONFLICT ("invoiceId") DO UPDATE SET
             "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
             "attemptOrder" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptOrder" ELSE trace."attemptOrder" END,
@@ -457,8 +503,21 @@ export class InvoiceMailingService {
             "outcome" = CASE WHEN ${isNewer} THEN EXCLUDED."outcome" ELSE trace."outcome" END,
             "errorMessage" = CASE WHEN ${isNewer} THEN EXCLUDED."errorMessage" ELSE trace."errorMessage" END,
             "lastSuccessAt" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessAt" ELSE trace."lastSuccessAt" END,
+            "lastSuccessTotalCents" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessTotalCents" ELSE trace."lastSuccessTotalCents" END,
             "lastSuccessOrder" = CASE WHEN ${isNewerSuccess} THEN EXCLUDED."lastSuccessOrder" ELSE trace."lastSuccessOrder" END
         `;
+        if (resend?.dueDate) {
+          await tx.invoice.updateMany({
+            where: {
+              id,
+              status: 'ENVOYEE',
+              paidAt: null,
+              updatedAt: new Date(resend.updatedAt),
+              emailTrace: { lastSuccessOrder: attemptOrder },
+            },
+            data: { dueDate: resend.dueDate },
+          });
+        }
         if (tokenToRelease !== undefined) {
           await tx.invoiceEmailReservation.delete({
             where: { invoiceId: id, token: tokenToRelease },

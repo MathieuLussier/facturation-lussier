@@ -187,6 +187,8 @@ export interface CreateInvoiceRequest {
   billingContactId?: string | null;
   issueDate?: string;
   dueDate?: string | null;
+  /** Délai Net choisi explicitement. Null pour une échéance manuelle. */
+  paymentTermDays?: number | null;
   notes?: string | null;
   lines: CreateInvoiceLineInput[];
 }
@@ -203,6 +205,8 @@ export interface UpdateInvoiceRequest {
   billingContactId?: string | null;
   issueDate?: string;
   dueDate?: string | null;
+  /** Délai Net choisi explicitement. Null pour une échéance manuelle. */
+  paymentTermDays?: number | null;
   notes?: string | null;
   lines?: (CreateInvoiceLineInput & {
     id?: string;

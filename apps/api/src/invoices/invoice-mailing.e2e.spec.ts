@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { firstPageTextRows } from './test/pdf-text';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ConfigService } from '@nestjs/config';
@@ -371,6 +372,105 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       await expectPersisted(saved);
     });
   });
+
+  it.each([30, null])(
+    'ne renouvelle que l’échéance avec délai explicite (%s) au renvoi corrigé accepté',
+    async (paymentTermDays) => {
+      const controller = new InvoicesController(
+        invoices,
+        mailing,
+        issuer,
+        new InvoicePdfService(),
+        mail,
+      );
+      const read = () => controller.findOne(invoiceId);
+      const send = () => controller.send(invoiceId, nextEmail, sender);
+      const due = dueDate.toISOString();
+      const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
+      const draft = {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: '2029-12-21',
+        dueDate: due,
+        paymentTermDays,
+        lines: [line],
+      };
+      await controller.update(invoiceId, draft);
+      sendMail
+        .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+        .mockResolvedValueOnce({ accepted: [nextEmail.to] })
+        .mockRejectedValueOnce(smtpRejection())
+        .mockImplementationOnce(async () => {
+          expect(await read()).toMatchObject({
+            dueDate: due,
+            emailTrace: { outcome: 'FAILED', lastSuccessAt: '2030-01-08T16:00:00.000Z' },
+          });
+          return { accepted: [nextEmail.to] };
+        })
+        .mockResolvedValue({ accepted: [nextEmail.to] });
+      const pdfDue = () =>
+        firstPageTextRows(sendMail.mock.calls.at(-1)![0].attachments[0].content)
+          .flat()
+          .find((text) => text.startsWith('Échéance'));
+
+      jest.useFakeTimers({
+        now: new Date('2029-12-21T15:00:00Z'),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      try {
+        await controller.send(invoiceId, firstEmail, sender);
+        const identicalAt = '2030-01-08T16:00:00.000Z';
+        jest.setSystemTime(new Date(identicalAt));
+        await send();
+        const identical = await read();
+        expect(identical).toMatchObject({
+          status: 'ENVOYEE',
+          paidAt: null,
+          dueDate: due,
+          emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: identicalAt },
+        });
+        expect(pdfDue()).toBe('Échéance : 2030-01-20');
+
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: identical.updatedAt,
+          dueDate: due,
+          lines: [{ ...line, quantity: 2 }],
+        });
+        const edited = await read();
+        expect(edited.totalCents).toBeGreaterThan(identical.totalCents);
+        expect(edited).toMatchObject({ dueDate: due, emailTrace: identical.emailTrace });
+        expect(sendMail).toHaveBeenCalledTimes(2);
+
+        jest.setSystemTime(new Date('2030-01-09T17:00:00Z'));
+        await expect(send()).rejects.toMatchObject({ status: 503 });
+        expect(await read()).toMatchObject({
+          dueDate: due,
+          emailTrace: { outcome: 'FAILED', lastSuccessAt: identicalAt },
+        });
+
+        // Le 10 janvier à 22 h au Québec, déjà le 11 en UTC.
+        const acceptedAt = '2030-01-11T03:00:00.000Z';
+        jest.setSystemTime(new Date(acceptedAt));
+        await send();
+        const expected = paymentTermDays === null ? due : '2030-02-09T00:00:00.000Z';
+        const reopened = await read();
+        expect(reopened.emailTrace).toMatchObject({
+          outcome: 'SUCCEEDED',
+          lastSuccessAt: acceptedAt,
+        });
+        expect([reopened.dueDate, pdfDue()]).toEqual([
+          expected,
+          'Échéance : ' + expected.slice(0, 10),
+        ]);
+
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await send();
+        expect((await read()).dueDate).toBe(expected);
+        expect(pdfDue()).toBe('Échéance : ' + expected.slice(0, 10));
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it.each(['demo', 'production'])('route la facture et le rappel en mode %s', async (mode) => {
     const box = 'capture@example.test';
