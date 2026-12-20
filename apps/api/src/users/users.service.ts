@@ -124,6 +124,7 @@ export class UsersService {
         if (conflict) {
           throw new ConflictException('Un utilisateur avec cet email existe déjà');
         }
+        await tx.userInvitation.deleteMany({ where: { email } });
       }
 
       return tx.user.update({

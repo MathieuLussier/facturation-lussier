@@ -10,6 +10,7 @@ import { HomePage } from './pages/HomePage';
 import { PasswordResetPage } from './pages/PasswordResetPage';
 import { LoginPage } from './pages/LoginPage';
 import { UsersPage } from './pages/UsersPage';
+import { InvitationPage } from './pages/InvitationPage';
 import { ClientsPage } from './pages/ClientsPage';
 import { ClientDetailPage } from './pages/ClientDetailPage';
 import { IssuerPage } from './pages/IssuerPage';
@@ -41,6 +42,7 @@ const app = (
         <Routes>
           {/* Route publique */}
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/invitation" element={<InvitationPage />} />
 
           <Route path="/mot-de-passe-oublie" element={<PasswordResetPage confirm={false} />} />
           <Route path="/reinitialisation" element={<PasswordResetPage confirm />} />

@@ -309,14 +309,13 @@ export class AuthService {
 
     const passwordHash = await this.hashPassword(data.password);
 
-    const user = await this.prisma.client.user.create({
-      data: {
-        email: data.email.toLowerCase(),
-        passwordHash,
-        name: data.name,
-        role: data.role,
-        isActive: true,
-      },
+    const email = data.email.toLowerCase();
+    const user = await this.prisma.client.$transaction(async (tx) => {
+      // La création directe annule tout lien, même si le compte change ensuite d’adresse.
+      await tx.userInvitation.deleteMany({ where: { email } });
+      return tx.user.create({
+        data: { email, passwordHash, name: data.name, role: data.role, isActive: true },
+      });
     });
 
     return this.toAuthUser(user);

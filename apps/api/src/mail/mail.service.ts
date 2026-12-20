@@ -124,6 +124,25 @@ export class MailService {
     }
   }
 
+  async sendInvitation(email: string, token: string): Promise<void> {
+    const { transport, testRecipient } = this.getRouting();
+    // Un lien personnel ne doit jamais être redirigé vers une autre boîte.
+    if (testRecipient && testRecipient !== email) throw new Error('Destinataire non autorisé.');
+    const origin = this.config.get<string>('WEB_ORIGIN');
+    if (!origin) throw new Error('Origine web manquante.');
+    const link = new URL('/invitation', origin);
+    link.hash = token;
+    const info = await transport.sendMail({
+      from: this.from,
+      to: { name: '', address: email },
+      subject: 'Invitation à Facturation Lussier',
+      text: `Pour créer votre compte, choisissez un mot de passe dans les 24 heures : ${link.href}`,
+    });
+    if (!info.accepted.some((to) => (typeof to === 'string' ? to : to.address) === email)) {
+      throw new Error('Envoi non confirmé.');
+    }
+  }
+
   async sendInvoiceEmail(opts: SendMailOptions): Promise<string[]> {
     const { transport, testRecipient } = this.getRouting();
     const to = testRecipient ?? opts.to;

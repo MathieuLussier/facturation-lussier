@@ -102,6 +102,7 @@ describe('UsersService', () => {
     it('compare l’adresse après verrouillage sur le client de la transaction', async () => {
       const current = makeUser({ email: 'actuelle@example.invalid' });
       const tx = {
+        userInvitation: { deleteMany: jest.fn() },
         user: {
           findUnique: jest.fn().mockResolvedValueOnce(current).mockResolvedValueOnce(null),
           update: jest.fn().mockResolvedValue(current),
@@ -110,6 +111,7 @@ describe('UsersService', () => {
       jest.spyOn(p.prisma.client, '$transaction').mockImplementation((run) => run(tx as unknown as Prisma.TransactionClient));
       await service.update('u1', { email: 'nouvelle@example.invalid' }, 'admin');
       expect(auth.lockUser).toHaveBeenCalledWith(tx, 'u1');
+      expect(tx.userInvitation.deleteMany).toHaveBeenCalledWith({ where: { email: 'nouvelle@example.invalid' } });
       expect(auth.lockUser.mock.invocationCallOrder[0]).toBeLessThan(tx.user.findUnique.mock.invocationCallOrder[0]);
       expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({
         data: { email: 'nouvelle@example.invalid', resetTokenHash: null, resetExpiresAt: null },
