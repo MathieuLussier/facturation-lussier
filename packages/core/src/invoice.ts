@@ -239,6 +239,8 @@ export type InvoicePaymentResult =
 export interface SendInvoiceRequest {
   /** Demande explicite de renvoi d’une facture déjà envoyée. */
   resend?: boolean;
+  /** Version des données du PDF consulté dans le composeur de renvoi. */
+  resendPreview?: string;
   to: string;
   subject: string;
   body?: string;

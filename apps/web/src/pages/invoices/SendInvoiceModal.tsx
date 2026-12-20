@@ -7,12 +7,13 @@ import {
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
-import { acceptedResendWarning, invoiceSendError } from '../../lib/invoice-errors';
+import { invoiceSendError, isResendPreviewStale, resendWarning } from '../../lib/invoice-errors';
 import { invoiceRecipientOptions, recipientEmail } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
+  fetchResendPreview,
   sendInvoice,
   sendInvoiceReminder,
 } from '../../lib/invoices';
@@ -68,6 +69,8 @@ export function SendInvoiceModal({
 }: SendInvoiceModalProps) {
   const initializedFor = useRef<string | null>(null);
   const resend = useRef(false);
+  const resendPreview = useRef<string | undefined>(undefined);
+  const previewRequest = useRef(0);
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -99,6 +102,7 @@ export function SendInvoiceModal({
   useEffect(() => {
     if (!open) {
       initializedFor.current = null;
+      previewRequest.current++;
       setPreview(null);
       return;
     }
@@ -106,6 +110,8 @@ export function SendInvoiceModal({
     const draftKey = `${invoice.id}:${mode}`;
     if (initializedFor.current === draftKey) return;
     initializedFor.current = draftKey;
+    previewRequest.current++;
+    resendPreview.current = undefined;
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
     setTo(suggestedRecipient ?? '');
@@ -134,8 +140,19 @@ export function SendInvoiceModal({
 
   const sendWarning =
     mode === 'send'
-      ? (acceptedResendWarning(error, invoice.resendFinalizationPending) ?? invoiceSendWarning(invoice))
+      ? (resendWarning(error, invoice.resendFinalizationPending) ?? invoiceSendWarning(invoice))
       : null;
+  const loadInvoicePdf = async () => {
+    if (mode !== 'send' || !resend.current) return fetchInvoicePdfBlob(invoice.id);
+    const request = ++previewRequest.current;
+    const { blob, version } = await fetchResendPreview(invoice.id);
+    // Un aperçu fermé ou remplacé ne doit pas invalider la version consultée.
+    if (request === previewRequest.current) {
+      resendPreview.current = version;
+      if (isResendPreviewStale(error)) setError(null);
+    }
+    return blob;
+  };
   const changeRecipient = (value: string) => {
     setTo(value);
     setInvalidRecipient(false);
@@ -157,7 +174,11 @@ export function SendInvoiceModal({
     try {
       const payload = { to: recipient, subject, body, attachmentIds };
       if (mode === 'send') {
-        await sendInvoice(invoice.id, { ...payload, resend: resend.current });
+        await sendInvoice(invoice.id, {
+          ...payload,
+          resend: resend.current,
+          resendPreview: resendPreview.current,
+        });
       } else {
         await sendInvoiceReminder(invoice.id, payload);
       }
@@ -317,7 +338,7 @@ export function SendInvoiceModal({
               onClick={() =>
                 setPreview({
                   fileName: invoicePdfName,
-                  load: () => fetchInvoicePdfBlob(invoice.id),
+                  load: loadInvoicePdf,
                 })
               }
               disabled={submitting}
@@ -418,7 +439,10 @@ export function SendInvoiceModal({
         <AttachmentPreviewDialog
           fileName={preview.fileName}
           load={preview.load}
-          onClose={() => setPreview(null)}
+          onClose={() => {
+            previewRequest.current++;
+            setPreview(null);
+          }}
         />
       )}
     </Modal>

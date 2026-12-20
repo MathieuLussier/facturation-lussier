@@ -92,6 +92,15 @@ export class InvoicesController {
     res.send(buffer);
   }
 
+  @Get(':id/resend-pdf')
+  @Header('Content-Type', 'application/pdf')
+  @Header('Cache-Control', 'private, no-store')
+  async previewResend(@Param('id') id: string, @Res() res: Response) {
+    const { buffer, version } = await this.mailing.previewResend(id, this.pdf, this.issuer);
+    res.set('X-Resend-Preview', version);
+    res.send(buffer);
+  }
+
   @Post()
   create(@Body() dto: CreateInvoiceDto, @CurrentUser() user: AuthUser): Promise<Invoice> {
     return this.invoices.create(dto, user.id);

@@ -2,6 +2,7 @@ import {
   IsArray,
   IsBoolean,
   IsEmail,
+  IsHash,
   IsOptional,
   IsString,
   MaxLength,
@@ -13,6 +14,10 @@ export class SendInvoiceDto {
   @IsOptional()
   @IsBoolean()
   resend?: boolean;
+
+  @IsOptional()
+  @IsHash('sha256')
+  resendPreview?: string;
 
   @IsEmail({}, { message: "L'adresse courriel du destinataire est invalide" })
   @MaxLength(255)

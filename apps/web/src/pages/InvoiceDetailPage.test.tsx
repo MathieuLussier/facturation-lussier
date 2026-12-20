@@ -334,6 +334,28 @@ it.each(['INVOICE_RESEND_FINALIZATION_PENDING', 'INVOICE_RESEND_ACCEPTANCE_NOT_S
   },
 );
 
+it('garde le composeur ouvert si un autre renvoi doit être finalisé', async () => {
+  const { fakeFetch, setStored } = mockInvoiceApi(invoice);
+  renderInvoice();
+  const dialog = await openComposer();
+  const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
+  const subject = dialog.getByLabelText<HTMLInputElement>('Objet');
+  fireEvent.change(to, { target: { value: 'nouveau@example.test' } });
+  fireEvent.change(subject, { target: { value: 'Nouvel objet' } });
+  setStored({ ...invoice, resendFinalizationPending: true });
+  fakeFetch.mockResolvedValueOnce(
+    Response.json({ code: 'INVOICE_PREVIOUS_RESEND_PENDING' }, { status: 409 }),
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  await dialog.findByText(/Aucun nouveau courriel/);
+  expect(to.value).toBe('nouveau@example.test');
+  expect(subject.value).toBe('Nouvel objet');
+  expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  expect(screen.queryByText('Facture envoyée par courriel')).toBeNull();
+  const writes = fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes.map(([url]) => url)).toEqual([`${apiInvoicePath}/send`]);
+});
+
 it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...draft,

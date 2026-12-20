@@ -64,8 +64,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   let clientId: string;
   let invoiceId: string;
 
-  function pdfDue() {
-    return firstPageTextRows(sendMail.mock.calls.at(-1)![0].attachments[0].content)
+  function pdfDue(buffer: Buffer = sendMail.mock.calls.at(-1)![0].attachments[0].content) {
+    return firstPageTextRows(buffer)
       .flat()
       .find((text) => text.startsWith('Échéance'));
   }
@@ -511,6 +511,52 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       jest.useRealTimers();
     });
 
+    const preview = () => mailing.previewResend(invoiceId, new InvoicePdfService(), issuer);
+
+    it('prévisualise le PDF du renvoi sans publier son échéance ni réserver un envoi', async () => {
+      jest.setSystemTime(new Date('2030-01-11T03:00:00Z')); // 10 janvier au Québec
+      const before = await read();
+      const { buffer, version } = await preview();
+      expect(pdfDue(buffer)).toBe('Échéance : 2030-02-09');
+      expect(await read()).toEqual(before);
+      expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      await controller.send(invoiceId, { ...nextEmail, resendPreview: version }, sender);
+      expect(pdfDue()).toBe(pdfDue(buffer));
+      expect((await read()).dueDate).toBe('2030-02-09T00:00:00.000Z');
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['jour', 'montant'])(
+      'refuse un aperçu périmé après changement de %s',
+      async (change) => {
+        jest.setSystemTime(new Date('2030-01-11T03:00:00Z'));
+        const { version } = await preview();
+        if (change === 'jour') {
+          jest.setSystemTime(new Date('2030-01-11T05:00:00Z'));
+        } else {
+          await controller.update(invoiceId, {
+            expectedUpdatedAt: (await read()).updatedAt,
+            dueDate: due,
+            lines: [{ ...line, quantity: 3 }],
+          });
+        }
+        const before = await read();
+        await expect(
+          controller.send(invoiceId, { ...nextEmail, resendPreview: version }, sender),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_RESEND_PREVIEW_STALE' },
+        });
+        expect(await read()).toEqual(before);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        const fresh = await preview();
+        await controller.send(invoiceId, { ...nextEmail, resendPreview: fresh.version }, sender);
+        expect(pdfDue()).toBe(pdfDue(fresh.buffer));
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
+
     function interruptedSend(failure: 'rang' | 'trace' | 'preuve') {
       const interrupted = db.$extends({
         query: {
@@ -571,14 +617,19 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         const pool = new PrismaClient();
         try {
           const retry = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
-          await retry.sendInvoice(
-            invoiceId,
-            { ...nextEmail, subject: 'Autre objet' },
-            pdf,
-            issuer,
-            mail,
-            sender,
-          );
+          const restarted = new InvoicesController(invoices, retry, issuer, pdf, mail);
+          const other = { ...nextEmail, to: 'nouveau@example.test', subject: 'Nouvel objet' };
+          await expect(restarted.send(invoiceId, other, sender)).rejects.toMatchObject({
+            status: 409,
+            response: { code: 'INVOICE_PREVIOUS_RESEND_PENDING' },
+          });
+          expect(await read()).toMatchObject({
+            dueDate: due,
+            emailTrace: corrected.emailTrace,
+            resendFinalizationPending: true,
+          });
+          expect(sendMail).toHaveBeenCalledTimes(2);
+          await restarted.finalizeResend(invoiceId);
         } finally {
           await pool.$disconnect();
         }

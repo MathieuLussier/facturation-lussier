@@ -127,6 +127,13 @@ async function openInvoice(
       }
     }
     calls.push(`${req.method()} ${path}`);
+    if (sent && path === `${endpoint}/resend-pdf` && req.method() === 'GET') {
+      return route.fulfill({
+        contentType: 'application/pdf',
+        headers: { 'X-Resend-Preview': 'a'.repeat(64) },
+        body: pdf,
+      });
+    }
     if (path === `${endpoint}/pdf` && req.method() === 'GET') {
       if (pdfStatus !== 200) return route.fulfill({ status: pdfStatus });
       return route.fulfill({ contentType: 'application/pdf', body: pdf });
@@ -375,6 +382,20 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
   await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
   expect(calls).toEqual([`GET ${endpoint}/pdf`]);
   expect(sends).toEqual([]);
+});
+
+test('le renvoi transmet la version du PDF consulté dans le composeur', async ({ page }) => {
+  const { calls, endpoint, sends } = await openInvoice(page, { sent: true });
+  const composer = await editComposer(page);
+  await composer.getByRole('button', { name: /Voir le PDF/ }).click();
+  const viewer = page.getByRole('dialog', { name: 'facture-FAC-FICTIVE-34.pdf' });
+  await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+  await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  expect(calls).toEqual([`GET ${endpoint}/resend-pdf`]);
+  expect(sends).toEqual([]);
+  await composer.getByRole('button', { name: 'Envoyer', exact: true }).click();
+  await expect(composer).toBeHidden();
+  expect(sends).toEqual([expect.objectContaining({ resend: true, resendPreview: 'a'.repeat(64) })]);
 });
 
 test('ouvre et agrandit le PDF de la facture depuis le composeur', async ({ page }) => {

@@ -58,9 +58,19 @@ export function hourlyRateSaveError(error: unknown): string {
   return 'Impossible d’enregistrer le taux horaire. Vérifiez le montant, puis réessayez.';
 }
 
-export function acceptedResendWarning(error: unknown, pending?: boolean): string | null {
+export function isResendPreviewStale(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'INVOICE_RESEND_PREVIEW_STALE';
+}
+
+export function resendWarning(error: unknown, pending?: boolean): string | null {
+  if (error instanceof ApiError && error.code === 'INVOICE_PREVIOUS_RESEND_PENDING') {
+    return 'Un renvoi précédent reste à finaliser depuis la fiche. Aucun nouveau courriel envoyé.';
+  }
   if (pending || (error instanceof ApiError && error.code === 'INVOICE_RESEND_FINALIZATION_PENDING')) {
     return 'Le transport a accepté le renvoi. Fermez le composeur et finalisez le renvoi depuis la fiche.';
+  }
+  if (isResendPreviewStale(error)) {
+    return 'Le PDF a changé. Aucun courriel envoyé. Ouvrez à nouveau le PDF joint avant de renvoyer.';
   }
   if (error instanceof ApiError && error.code === 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED') {
     return 'Le transport a accepté le renvoi. Son enregistrement reste à vérifier. Ne renvoyez pas le courriel.';

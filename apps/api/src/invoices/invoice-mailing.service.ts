@@ -6,12 +6,13 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
   quebecCivilDay,
   type Invoice,
+  type IssuerProfile,
   type SendInvoiceRequest,
   type SendInvoiceResponse,
 } from '@facturation/core';
@@ -49,6 +50,18 @@ function correctedDueDate(invoice: MailingInvoice): Date | undefined {
   const due = quebecCivilDay(new Date());
   due.setUTCDate(due.getUTCDate() + paymentTermDays);
   return due;
+}
+
+function resendDocument(invoice: MailingInvoice, issuer: IssuerProfile | null) {
+  const dueDate = correctedDueDate(invoice);
+  const issuedInvoice = dueDate ? { ...invoice, dueDate: dueDate.toISOString() } : invoice;
+  // Comparer les données du PDF, pas les métadonnées variables du fichier généré.
+  const version = createHash('sha256')
+    .update(
+      JSON.stringify([{ ...issuedInvoice, emailTrace: undefined, attachments: undefined }, issuer]),
+    )
+    .digest('hex');
+  return { dueDate, issuedInvoice, version };
 }
 
 interface EmailAttempt {
@@ -128,6 +141,18 @@ export class InvoiceMailingService {
     };
   }
 
+  async previewResend(id: string, pdf: InvoicePdfService, issuerService: IssuerService) {
+    const invoice = await this.findInvoice(id);
+    if (invoice.status !== 'ENVOYEE') {
+      throw new ConflictException(
+        'Seule une facture envoyée peut être prévisualisée pour un renvoi.',
+      );
+    }
+    const issuer = await issuerService.get();
+    const { issuedInvoice, version } = resendDocument(invoice, issuer);
+    return { buffer: await pdf.generate(issuedInvoice, issuer), version };
+  }
+
   /** La référence est préparée pour le PDF avant le transport. Elle est publiée
    * avec le statut seulement après l’acceptation SMTP. */
   async sendInvoice(
@@ -142,8 +167,11 @@ export class InvoiceMailingService {
       where: { invoiceId: id },
     });
     if (pending?.resendDueDate) {
-      await this.resumeCorrectedResend(pending);
-      return { sent: true };
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'INVOICE_PREVIOUS_RESEND_PENDING',
+        message: 'Un renvoi précédent reste à finaliser. Aucun nouveau courriel envoyé.',
+      });
     }
     if (pending) {
       const { reference, acceptedAttemptOrder } = pending;
@@ -189,14 +217,23 @@ export class InvoiceMailingService {
       }
 
       if (invoice.status === 'BROUILLON') prepared = await this.prepareFirstSend(invoice, token);
-      // Préparer l’échéance pour le PDF sans la publier avant l’acceptation.
-      const dueDate = correctedDueDate(invoice);
-      const issuedInvoice: Invoice = prepared
-        ? { ...invoice, ...prepared.reference, status: 'ENVOYEE' }
-        : dueDate
-          ? { ...invoice, dueDate: dueDate.toISOString() }
-          : invoice;
       const issuer = await issuerService.get();
+      let issuedInvoice: Invoice;
+      let dueDate: Date | undefined;
+      if (prepared) {
+        issuedInvoice = { ...invoice, ...prepared.reference, status: 'ENVOYEE' };
+      } else {
+        const resend = resendDocument(invoice, issuer);
+        if (dto.resendPreview && dto.resendPreview !== resend.version) {
+          throw new ConflictException({
+            statusCode: 409,
+            code: 'INVOICE_RESEND_PREVIEW_STALE',
+            message: 'Le PDF a changé. Consultez à nouveau son aperçu avant de renvoyer.',
+          });
+        }
+        issuedInvoice = resend.issuedInvoice;
+        dueDate = resend.dueDate;
+      }
       const buffer = await pdf.generate(issuedInvoice, issuer);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
       result = await this.send(() =>
