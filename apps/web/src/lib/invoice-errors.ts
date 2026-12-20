@@ -58,6 +58,16 @@ export function hourlyRateSaveError(error: unknown): string {
   return 'Impossible d’enregistrer le taux horaire. Vérifiez le montant, puis réessayez.';
 }
 
+export function acceptedResendWarning(error: unknown, pending?: boolean): string | null {
+  if (pending || (error instanceof ApiError && error.code === 'INVOICE_RESEND_FINALIZATION_PENDING')) {
+    return 'Le transport a accepté le renvoi. Fermez le composeur et finalisez le renvoi depuis la fiche.';
+  }
+  if (error instanceof ApiError && error.code === 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED') {
+    return 'Le transport a accepté le renvoi. Son enregistrement reste à vérifier. Ne renvoyez pas le courriel.';
+  }
+  return null;
+}
+
 export function invoiceSendError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
     return 'Connexion réseau indisponible. Rétablissez-la et vérifiez l’état de l’envoi avant de réessayer.';

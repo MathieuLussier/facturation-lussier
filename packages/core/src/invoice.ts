@@ -149,6 +149,8 @@ export interface Invoice extends InvoiceTotals {
   emailNeedsVerification?: boolean;
   /** La réservation empêche tout nouvel envoi de ce brouillon. */
   emailSendBlocked?: boolean;
+  /** Renvoi corrigé accepté dont la publication doit être terminée sans nouvel envoi. */
+  resendFinalizationPending?: boolean;
   /** Référence préparée pour le PDF, distincte de la référence officielle. */
   reservedReference?: string | null;
   /** Présent dans le détail, dans l’ordre des transitions enregistrées. */

@@ -111,6 +111,12 @@ export class InvoicesController {
     return this.mailing.sendInvoice(id, dto, this.pdf, this.issuer, this.mail, user);
   }
 
+  @Post(':id/finalize-resend')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  finalizeResend(@Param('id') id: string): Promise<void> {
+    return this.mailing.finalizeResend(id);
+  }
+
   @Post(':id/remind')
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 3, ttl: 60_000 } })

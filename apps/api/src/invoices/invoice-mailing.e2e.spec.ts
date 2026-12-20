@@ -474,7 +474,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     },
   );
 
-  describe('Modification concurrente pendant un renvoi corrigé', () => {
+  describe('Renvoi corrigé après modification du montant', () => {
     const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
     const due = dueDate.toISOString();
     let controller: InvoicesController;
@@ -510,6 +510,157 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     afterEach(() => {
       jest.useRealTimers();
     });
+
+    function interruptedSend(failure: 'rang' | 'trace' | 'preuve') {
+      const interrupted = db.$extends({
+        query: {
+          invoiceEmailReservation: {
+            async update({ args, query }) {
+              if (failure === 'preuve' && args.data.acceptedAt)
+                throw new Error('Preuve indisponible');
+              return query(args);
+            },
+            async delete({ args, query }) {
+              const result = await query(args);
+              if (failure === 'trace') throw new Error('Annulation avant validation de la trace');
+              return result;
+            },
+          },
+          async $queryRaw({ args, query }) {
+            if (
+              failure === 'rang' &&
+              args.strings.join(' ').includes("nextval('invoice_email_attempt_order_seq')")
+            ) {
+              throw new Error('Classement indisponible');
+            }
+            return query(args);
+          },
+        },
+      });
+      const service = new InvoiceMailingService(
+        { client: interrupted } as PrismaService,
+        numbering,
+      );
+      return new InvoicesController(invoices, service, issuer, new InvoicePdfService(), mail).send(
+        invoiceId,
+        nextEmail,
+        sender,
+      );
+    }
+
+    it.each(['rang', 'trace'] as const)(
+      'reprend une acceptation après panne de %s sans deuxième remise au transport',
+      async (failure) => {
+        const corrected = await read();
+        const acceptedAt = '2030-01-10T17:00:00.000Z';
+        jest.setSystemTime(new Date(acceptedAt));
+        await expect(interruptedSend(failure)).rejects.toMatchObject({
+          status: 503,
+          response: { code: 'INVOICE_RESEND_FINALIZATION_PENDING' },
+        });
+        expect(pdfDue()).toBe('Échéance : 2030-02-09');
+        expect(await read()).toMatchObject({ dueDate: due, emailTrace: corrected.emailTrace });
+        const saved = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+        expect(saved.acceptedAt?.toISOString()).toBe(acceptedAt);
+        expect(saved.acceptedAttemptOrder === null).toBe(failure === 'rang');
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: corrected.updatedAt,
+          notes: 'Après acceptation',
+        });
+        const pool = new PrismaClient();
+        try {
+          const retry = new InvoiceMailingService({ client: pool } as PrismaService, numbering);
+          await retry.sendInvoice(
+            invoiceId,
+            { ...nextEmail, subject: 'Autre objet' },
+            pdf,
+            issuer,
+            mail,
+            sender,
+          );
+        } finally {
+          await pool.$disconnect();
+        }
+        const reopened = await read();
+        expect(reopened).toMatchObject({
+          dueDate: '2030-02-09T00:00:00.000Z',
+          notes: 'Après acceptation',
+          emailTrace: {
+            outcome: 'SUCCEEDED',
+            lastSuccessAt: acceptedAt,
+            recipients: [nextEmail.to],
+            subject: nextEmail.subject,
+          },
+        });
+        const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+        expect(trace.lastSuccessTotalCents).toBe(corrected.totalCents);
+        if (saved.acceptedAttemptOrder !== null)
+          expect(trace.lastSuccessOrder).toBe(saved.acceptedAttemptOrder);
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('ne déduit aucune acceptation au redémarrage quand la preuve du renvoi manque', async () => {
+      const before = await read();
+      jest.setSystemTime(new Date('2030-01-10T17:00:00Z'));
+      await expect(interruptedSend('preuve')).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED' },
+      });
+      expect(pdfDue()).toBe('Échéance : 2030-02-09');
+      await expect(controller.finalizeResend(invoiceId)).rejects.toMatchObject({ status: 409 });
+      await expect(resend()).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
+      expect((await read()).resendFinalizationPending).toBeFalsy();
+      expect(await read()).toMatchObject({ dueDate: due, emailTrace: before.emailTrace });
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['date manuelle', 'montant', 'PAYEE', 'ANNULEE'])(
+      'finalise une seule fois et préserve la modification avant reprise (%s)',
+      async (change) => {
+        jest.setSystemTime(new Date('2030-01-10T17:00:00Z'));
+        await expect(interruptedSend('trace')).rejects.toMatchObject({ status: 503 });
+        const { updatedAt, totalCents, resendFinalizationPending } = await read();
+        expect(resendFinalizationPending).toBe(true);
+        jest.setSystemTime(new Date('2030-01-15T15:00:00Z'));
+        if (change === 'ANNULEE') {
+          await controller.cancel(invoiceId, sender);
+        } else if (change === 'PAYEE') {
+          await controller.recordPayment(
+            invoiceId,
+            {
+              amountCents: totalCents,
+              paidAt: '2030-01-10',
+              paymentMethod: 'CHEQUE',
+            },
+            sender,
+          );
+        } else {
+          await controller.update(invoiceId, {
+            expectedUpdatedAt: updatedAt,
+            ...(change === 'montant'
+              ? { dueDate: due, lines: [{ ...line, quantity: 3 }] }
+              : { dueDate: '2030-03-12', paymentTermDays: null }),
+          });
+        }
+        const saved = await read();
+        await controller.finalizeResend(invoiceId);
+        await expect(controller.finalizeResend(invoiceId)).rejects.toMatchObject({ status: 409 });
+        const reopened = await read();
+        expect(reopened.resendFinalizationPending).toBeFalsy();
+        expect(reopened).toMatchObject({
+          status: saved.status,
+          dueDate: saved.dueDate,
+          totalCents: saved.totalCents,
+          emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: '2030-01-10T17:00:00.000Z' },
+        });
+        const trace = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+        expect(trace.lastSuccessTotalCents).toBe(totalCents);
+        expect(sendMail).toHaveBeenCalledTimes(2);
+      },
+    );
 
     async function sendDuring(change: (invoice: Invoice) => Promise<Invoice>) {
       const corrected = await read();

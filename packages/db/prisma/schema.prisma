@@ -233,6 +233,11 @@ model InvoiceEmailReservation {
   acceptedAt           DateTime?
   acceptedRecipients   String[] @default([])
   acceptedSubject      String?
+  /** Instantané du renvoi corrigé accepté, jusqu’à publication de sa trace. */
+  resendTotalCents     Int?
+  resendPreviousDueDate DateTime?
+  resendTermDays       Int?
+  resendDueDate        DateTime?
 
   @@map("invoice_email_reservations")
 }

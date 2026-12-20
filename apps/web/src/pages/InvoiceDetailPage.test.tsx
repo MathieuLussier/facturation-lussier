@@ -305,6 +305,35 @@ it.each([{ billingContacts: [contact, newContact] }, { billingContacts: [newCont
   },
 );
 
+it('finalise depuis la fiche sans passer par le composeur ni envoyer de courriel', async () => {
+  const { fakeFetch, setStored } = mockInvoiceApi({ ...invoice, resendFinalizationPending: true });
+  renderInvoice();
+  const button = await screen.findByRole('button', { name: 'Finaliser sans renvoyer' });
+  expect(screen.queryByRole('button', { name: 'Envoyer par courriel' })).toBeNull();
+  expect(fakeFetch.mock.calls.every(([, options]) => !options.method)).toBe(true);
+  setStored({ ...invoice, dueDate: '2030-02-09T00:00:00.000Z' });
+  fakeFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(button);
+  await screen.findByText('2030-02-09');
+  const writes = fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST');
+  expect(writes.map(([url]) => url)).toEqual([`${apiInvoicePath}/finalize-resend`]);
+  expect(screen.queryByRole('button', { name: 'Finaliser sans renvoyer' })).toBeNull();
+});
+
+it.each(['INVOICE_RESEND_FINALIZATION_PENDING', 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED'])(
+  'empêche un nouvel essai depuis le composeur après acceptation (%s)',
+  async (code) => {
+    const { fakeFetch } = mockInvoiceApi(invoice);
+    renderInvoice();
+    const dialog = await openComposer();
+    fakeFetch.mockResolvedValueOnce(Response.json({ code, message: 'Accepté' }, { status: 503 }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+    await dialog.findByText(/Le transport a accepté le renvoi/);
+    expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+    expect(fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1);
+  },
+);
+
 it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...draft,

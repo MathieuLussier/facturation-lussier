@@ -7,7 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
   quebecCivilDay,
@@ -141,6 +141,10 @@ export class InvoiceMailingService {
     const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
       where: { invoiceId: id },
     });
+    if (pending?.resendDueDate) {
+      await this.resumeCorrectedResend(pending);
+      return { sent: true };
+    }
     if (pending) {
       const { reference, acceptedAttemptOrder } = pending;
       if (reference === null || acceptedAttemptOrder === null) {
@@ -216,6 +220,32 @@ export class InvoiceMailingService {
           dto.subject,
         );
         await this.resumeAcceptedSend(id, accepted, actor);
+      } else if (dueDate && result.outcome === 'SUCCEEDED') {
+        // La preuve doit survivre à une panne du classement lui-même.
+        let accepted: InvoiceEmailReservation;
+        try {
+          accepted = await this.prisma.client.invoiceEmailReservation.update({
+            where: { invoiceId: id, token, acceptedAt: null },
+            data: {
+              acceptedAt: attemptedAt,
+              acceptedSubject: dto.subject,
+              acceptedRecipients: result.recipients,
+              resendTotalCents: invoice.totalCents,
+              resendPreviousDueDate: invoice.dueDate,
+              resendTermDays: invoice.paymentTermDays,
+              resendDueDate: dueDate,
+            },
+          });
+        } catch {
+          // Conserver la réservation. Une reprise exigera la preuve relue en base.
+          throw new ServiceUnavailableException({
+            statusCode: 503,
+            code: 'INVOICE_RESEND_ACCEPTANCE_NOT_SAVED',
+            message:
+              'Renvoi accepté par le transport, enregistrement non confirmé. Vérifiez manuellement avant tout nouvel envoi.',
+          });
+        }
+        await this.resumeCorrectedResend(accepted);
       } else {
         const attemptOrder = await this.rankAttempt(id, token, result.outcome);
         if (attemptOrder !== undefined) {
@@ -272,6 +302,88 @@ export class InvoiceMailingService {
           keepReservation || rejectedDraft ? undefined : token,
         );
       }
+    }
+  }
+
+  /** Cette action ne peut jamais ouvrir une nouvelle réservation ni appeler le transport. */
+  async finalizeResend(id: string): Promise<void> {
+    const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
+      where: { invoiceId: id },
+    });
+    if (!pending?.resendDueDate) {
+      throw new ConflictException(
+        'Aucun renvoi corrigé accepté à finaliser. Actualisez la facture.',
+      );
+    }
+    await this.resumeCorrectedResend(pending);
+  }
+
+  private async resumeCorrectedResend(pending: InvoiceEmailReservation): Promise<void> {
+    const {
+      invoiceId: id,
+      token,
+      acceptedAt,
+      acceptedSubject,
+      acceptedRecipients,
+      resendDueDate,
+      resendTotalCents,
+      resendPreviousDueDate,
+      resendTermDays,
+    } = pending;
+    if (
+      !acceptedAt ||
+      !acceptedSubject ||
+      !acceptedRecipients.length ||
+      !resendDueDate ||
+      resendTotalCents == null ||
+      !resendPreviousDueDate ||
+      resendTermDays == null
+    ) {
+      throw new ConflictException('Preuve de renvoi incomplète. Vérifiez l’envoi manuellement.');
+    }
+
+    // Conserver le rang si seule la transaction de publication doit être rejouée.
+    let order = pending.acceptedAttemptOrder;
+    if (order === null) {
+      try {
+        const [rank] = await this.prisma.client.$queryRaw<{ acceptedAttemptOrder: bigint }[]>`
+          UPDATE "invoice_email_reservations"
+          SET "acceptedAttemptOrder" = COALESCE("acceptedAttemptOrder", nextval('invoice_email_attempt_order_seq'))
+          WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
+          RETURNING "acceptedAttemptOrder"
+        `;
+        order = rank?.acceptedAttemptOrder ?? null;
+      } catch {
+        this.logger.warn(`Classement du renvoi accepté non confirmé pour la facture ${id}.`);
+      }
+    }
+
+    const saved =
+      order !== null &&
+      (await this.recordEmailTrace(
+        id,
+        {
+          attemptedAt: acceptedAt,
+          attemptOrder: order,
+          resend: {
+            totalCents: resendTotalCents,
+            previousDueDate: resendPreviousDueDate.toISOString(),
+            paymentTermDays: resendTermDays,
+            dueDate: resendDueDate,
+          },
+        },
+        acceptedRecipients,
+        acceptedSubject,
+        'SUCCEEDED',
+        token,
+      ));
+    if (!saved) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'INVOICE_RESEND_FINALIZATION_PENDING',
+        message:
+          'Renvoi accepté par le transport. Finalisation non confirmée. Actualisez la fiche pour finaliser sans renvoyer.',
+      });
     }
   }
 

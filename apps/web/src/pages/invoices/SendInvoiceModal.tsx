@@ -7,7 +7,7 @@ import {
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
-import { invoiceSendError } from '../../lib/invoice-errors';
+import { acceptedResendWarning, invoiceSendError } from '../../lib/invoice-errors';
 import { invoiceRecipientOptions, recipientEmail } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
@@ -74,7 +74,7 @@ export function SendInvoiceModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [invalidRecipient, setInvalidRecipient] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [preview, setPreview] = useState<{ fileName: string; load: () => Promise<Blob> } | null>(
     null,
   );
@@ -113,7 +113,7 @@ export function SendInvoiceModal({
     setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
     setBody(mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice));
     setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
-    setError('');
+    setError(null);
     setPreview(null);
   }, [open, invoice, mode, suggestedRecipient]);
 
@@ -132,7 +132,10 @@ export function SendInvoiceModal({
   const missingDays =
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
-  const sendWarning = mode === 'send' ? invoiceSendWarning(invoice) : null;
+  const sendWarning =
+    mode === 'send'
+      ? (acceptedResendWarning(error, invoice.resendFinalizationPending) ?? invoiceSendWarning(invoice))
+      : null;
   const changeRecipient = (value: string) => {
     setTo(value);
     setInvalidRecipient(false);
@@ -150,7 +153,7 @@ export function SendInvoiceModal({
     )
       return;
     setSubmitting(true);
-    setError('');
+    setError(null);
     try {
       const payload = { to: recipient, subject, body, attachmentIds };
       if (mode === 'send') {
@@ -161,7 +164,7 @@ export function SendInvoiceModal({
       onSent();
       onClose();
     } catch (err) {
-      setError(invoiceSendError(err));
+      setError(err);
       if (mode === 'send') onSendFailed?.();
     } finally {
       setSubmitting(false);
@@ -172,7 +175,8 @@ export function SendInvoiceModal({
     mode === 'send'
       ? 'Saisissez une adresse courriel valide pour le destinataire.'
       : 'Saisissez une adresse courriel de destinataire.';
-  const alertMessage = sendWarning ?? (invalidRecipient ? recipientError : error);
+  const alertMessage =
+    sendWarning ?? (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
 
   return (
     <Modal

@@ -210,6 +210,10 @@ export function sendInvoice(id: string, data: SendInvoiceRequest): Promise<SendI
   });
 }
 
+export function finalizeInvoiceResend(id: string): Promise<void> {
+  return apiFetch<void>(`/invoices/${id}/finalize-resend`, { method: 'POST' });
+}
+
 /** Envoie un rappel de paiement par courriel (facture ENVOYEE). */
 export function sendInvoiceReminder(id: string, data: SendInvoiceRequest): Promise<{ sent: boolean }> {
   return apiFetch<{ sent: boolean }>(`/invoices/${id}/remind`, {

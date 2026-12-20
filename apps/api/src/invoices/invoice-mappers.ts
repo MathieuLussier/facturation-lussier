@@ -36,7 +36,7 @@ export type InvoiceRow = DbInvoice & {
   emailTrace?: DbEmailTrace | null;
   emailReservation?: Pick<
     DbEmailReservation,
-    'needsVerification' | 'reference' | 'acceptedAttemptOrder'
+    'needsVerification' | 'reference' | 'acceptedAttemptOrder' | 'resendDueDate'
   > | null;
   statusHistory?: DbStatusHistory[];
 };
@@ -54,7 +54,7 @@ export const INCLUDE_FULL = {
 export const INCLUDE_DETAIL = {
   ...INCLUDE_FULL,
   emailReservation: {
-    select: { needsVerification: true, reference: true, acceptedAttemptOrder: true },
+    select: { needsVerification: true, reference: true, acceptedAttemptOrder: true, resendDueDate: true },
   },
   statusHistory: {
     orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
@@ -218,6 +218,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
+    ...(row.emailReservation?.resendDueDate && { resendFinalizationPending: true }),
     ...(row.emailReservation !== undefined && {
       emailNeedsVerification: emailSendBlocked && !!reservation?.needsVerification,
       emailSendBlocked,
