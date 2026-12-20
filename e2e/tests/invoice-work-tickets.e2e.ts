@@ -1,8 +1,16 @@
+import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, type APIResponse } from '@playwright/test';
 import { PrismaClient, type InvoiceStatus } from '@prisma/client';
 import PDFDocument from 'pdfkit';
-import type { Client, Invoice, InvoiceAttachment, Project } from '@facturation/core';
+import {
+  formatCents,
+  type Client,
+  type Invoice,
+  type InvoiceAttachment,
+  type Project,
+} from '@facturation/core';
 import { testWithAuthenticatedSession } from './helpers';
 
 const test = testWithAuthenticatedSession();
@@ -755,4 +763,136 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
     await db.client.delete({ where: { id: client.id } });
     await db.$disconnect();
   }
+});
+
+async function pdfRows(file: string) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({
+    data: new Uint8Array(await readFile(file)),
+    standardFontDataUrl: dirname(require.resolve('pdfjs-dist/package.json')) + '/standard_fonts/',
+  });
+  try {
+    const pdf = await task.promise;
+    const rows: string[][] = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const { items } = await (await pdf.getPage(i)).getTextContent();
+      // PDFKit dessine les nombres avant la description. Lire les cellules par position.
+      const lines = new Map<number, { x: number; text: string }[]>();
+      for (const item of items) {
+        if (!('str' in item) || !item.str.trim()) continue;
+        const [, , , , x, y] = item.transform;
+        const cells = lines.get(y) ?? [];
+        cells.push({ x, text: item.str });
+        lines.set(y, cells);
+      }
+      for (const [, cells] of [...lines].sort(([a], [b]) => b - a)) {
+        rows.push(cells.sort((a, b) => a.x - b.x).map((cell) => cell.text));
+      }
+    }
+    return rows;
+  } finally {
+    await task.destroy();
+  }
+}
+
+test('associe les voyages en double au camion et à la journée dans le PDF du brouillon rouvert', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Transport fictif ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier fictif',
+    hourlyRateCents: 12500,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+  });
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: [
+      {
+        description: 'Transport',
+        quantity: 9,
+        unitPriceCents: 12500,
+        workPeriod: { startTime: '07:00', endTime: '16:00', lunchMinutes: 0 },
+      },
+    ],
+  });
+  const open = async () => {
+    await page
+      .getByRole('navigation')
+      .first()
+      .getByRole('link', { name: 'Factures', exact: true })
+      .click();
+    await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  await open();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const trips = [
+    ['B', '2026-12-15', 120],
+    ['A', '2026-12-14', 180],
+    ['A', '2026-12-15', 0],
+    ['B', '2026-12-14', 0],
+  ] as const;
+  for (const [i, [truck, date, minutes]] of trips.entries()) {
+    if (i)
+      await page.getByRole('button', { name: '+ Ajouter une ligne horaire', exact: true }).click();
+    const line = page.getByRole('group', { name: 'Ligne ' + (i + 1), exact: true });
+    await line.locator('#line-desc-' + i).fill('Transport ' + truck + ' ' + date);
+    await line.locator('#line-price-' + i).fill(truck === 'A' ? '132,73' : '125');
+    await line.getByLabel('Début', { exact: true }).fill('07:00');
+    await line.getByLabel('Fin', { exact: true }).fill('16:00');
+    await line.getByLabel('Lunch (minutes)').fill('0');
+    await line.getByRole('button', { name: 'Ajouter un bon de travail' }).click();
+    await line.getByLabel('Camion ou plaque').fill(truck);
+    await line.getByLabel('Date des travaux').fill(date);
+    if (minutes) {
+      await line.getByRole('button', { name: '+ Ajouter un voyage en double' }).click();
+      await line.getByLabel('Durée en double (minutes)').fill(String(minutes));
+    }
+  }
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  await open();
+  const path = '/api/invoices/' + draft.id;
+  const saved = await read<Invoice>(page.request.get(path, { headers }));
+  expect(saved.status).toBe('BROUILLON');
+  expect(saved.lines).toHaveLength(4);
+  for (const [i, [truck, workDate, minutes]] of trips.entries()) {
+    const line = saved.lines[i]!;
+    expect(line).toMatchObject({
+      workTicket: { truck, workDate },
+      quantity: 9,
+      unitPriceCents: truck === 'A' ? 13273 : 12500,
+      amountCents: truck === 'A' ? 119457 : 112500,
+    });
+    expect(line.doubleTrip).toEqual(
+      minutes ? { minutes, rateBps: 2000, amountCents: truck === 'A' ? 7964 : 5000 } : undefined,
+    );
+  }
+  expect(saved.subtotalCents).toBe(476878);
+
+  await page.getByRole('button', { name: 'Voir le PDF', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+  const rows = await pdfRows(await (await download).path());
+  expect(rows.filter(([label]) => /^(Transport [AB] |Voyage en double)/.test(label!))).toEqual([
+    ['Transport B 2026-12-15', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · B · 2026-12-15', '2 h 00', '20 %', '50,00 $'],
+    ['Transport A 2026-12-14', '9 h 00', '132,73 $', '1 194,57 $'],
+    ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+    ['Transport A 2026-12-15', '9 h 00', '132,73 $', '1 194,57 $'],
+    ['Transport B 2026-12-14', '9 h 00', '125,00 $', '1 125,00 $'],
+  ]);
+  const money = (cents: number) => formatCents(cents).replaceAll('\u00a0', ' ');
+  expect(rows).toContainEqual(['Sous-total', money(saved.subtotalCents)]);
+  expect(rows).toContainEqual(['TPS (5 %)', money(saved.gstCents)]);
+  expect(rows).toContainEqual(['TVQ (9,975 %)', money(saved.qstCents)]);
+  expect(rows).toContainEqual(['Total', money(saved.totalCents)]);
 });
