@@ -10,7 +10,13 @@ function EmailTime({ date }: { date: string }) {
   return <time dateTime={date}>{dateTimeFormat.format(new Date(date))}</time>;
 }
 
-export function InvoiceEmailTraceCard({ trace }: { trace: InvoiceEmailTrace | null }) {
+export function InvoiceEmailTraceCard({
+  trace,
+  lastReminderSentAt,
+}: {
+  trace: InvoiceEmailTrace | null;
+  lastReminderSentAt?: string | null;
+}) {
   const failed = trace?.outcome === 'FAILED';
   return (
     <Card padded role="region" aria-labelledby="invoice-email-trace-heading">
@@ -50,6 +56,14 @@ export function InvoiceEmailTraceCard({ trace }: { trace: InvoiceEmailTrace | nu
         </dl>
       ) : (
         <p className="mt-2 text-sm text-muted">Aucun essai d’envoi enregistré.</p>
+      )}
+      {lastReminderSentAt && (
+        <dl className="mt-3 grid grid-cols-1 gap-x-4 text-sm sm:grid-cols-[12rem_minmax(0,1fr)]">
+          <dt className="text-muted">Dernier rappel envoyé</dt>
+          <dd className="text-fg">
+            <EmailTime date={lastReminderSentAt} />
+          </dd>
+        </dl>
       )}
     </Card>
   );

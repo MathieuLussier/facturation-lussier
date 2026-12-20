@@ -499,6 +499,15 @@ export class InvoiceMailingService {
       attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
       extraAttachments: await this.loadEmailAttachments(invoice.id, dto.attachmentIds),
     });
+    // Deux rappels acceptés peuvent être enregistrés dans l’ordre inverse.
+    // Ne pas modifier updatedAt, qui sert au contrôle des éditions de la facture.
+    const acceptedAt = new Date();
+    const saved = await this.prisma.client.$executeRaw`
+      UPDATE "invoices"
+      SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${acceptedAt})
+      WHERE "id" = ${id}
+    `;
+    if (!saved) throw new InvoiceEmailUnconfirmedException();
     return { sent: true };
   }
 

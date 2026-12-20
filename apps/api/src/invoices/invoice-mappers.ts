@@ -217,6 +217,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     totalCents: row.totalCents,
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
+    lastReminderSentAt: row.lastReminderSentAt?.toISOString() ?? null,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
     ...(row.emailReservation !== undefined && {
       emailNeedsVerification: emailSendBlocked && !!reservation?.needsVerification,

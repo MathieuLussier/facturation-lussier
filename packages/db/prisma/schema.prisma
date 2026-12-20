@@ -183,6 +183,7 @@ model Invoice {
   totalCents    Int           @default(0)
   lines         InvoiceLine[]
   attachments   InvoiceAttachment[]
+  lastReminderSentAt DateTime?
   emailTrace    InvoiceEmailTrace?
   emailReservation InvoiceEmailReservation?
   statusHistory InvoiceStatusHistory[]
