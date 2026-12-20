@@ -103,6 +103,53 @@ async function compose(page: Page, to: string, subject: string) {
   return dialog;
 }
 
+for (const mode of ['send', 'remind'] as const) {
+  test(`affiche un expéditeur neutre dans le composeur (${mode})`, async ({ page }) => {
+    const companyName = 'Carrière du Nord';
+    const email = 'client@example.test';
+    const client: NonNullable<Invoice['client']> = {
+      id: draft.clientId,
+      type: 'COMPANY',
+      companyName,
+      email,
+      phone: null,
+      addressLine: null,
+      city: null,
+      province: null,
+      postalCode: null,
+      country: null,
+      neq: null,
+      contactName: null,
+      notes: null,
+      archivedAt: null,
+      createdAt: successTime,
+      updatedAt: successTime,
+    };
+    await mockInvoiceApi(page, [], {
+      ...draft,
+      client,
+      ...(mode === 'remind' && { status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
+    });
+
+    if (mode === 'remind') {
+      await page.getByRole('button', { name: 'Action', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Envoyer un rappel' }).click();
+    } else {
+      await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+    }
+
+    const dialog = page.getByRole('dialog', {
+      name: mode === 'send' ? 'Composer le courriel' : 'Composer le rappel',
+    });
+    const sender = dialog.getByText('De', { exact: true }).locator('..');
+    await expect(sender).toContainText('Expéditeur configuré');
+    await expect(sender).not.toContainText(companyName);
+    await expect(dialog.getByLabel('À', { exact: true })).toHaveValue(email);
+    await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  });
+}
+
 test('un refus avant transport conserve le brouillon et la saisie sans créer de référence', async ({ page }) => {
   await mockInvoiceApi(page, []);
   let sends = 0;

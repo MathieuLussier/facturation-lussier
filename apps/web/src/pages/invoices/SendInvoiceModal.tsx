@@ -173,7 +173,6 @@ export function SendInvoiceModal({
       ? 'Saisissez une adresse courriel valide pour le destinataire.'
       : 'Saisissez une adresse courriel de destinataire.';
   const alertMessage = sendWarning ?? (invalidRecipient ? recipientError : error);
-  const sender = invoice.client?.companyName ?? 'Votre entreprise';
 
   return (
     <Modal
@@ -237,7 +236,7 @@ export function SendInvoiceModal({
         <div className="rounded-lg border border-border">
           <div className="flex items-center gap-3 border-b border-border px-3 py-2">
             <span className="w-20 shrink-0 text-sm text-muted">De</span>
-            <span className="truncate text-sm text-fg">{sender}</span>
+            <span className="truncate text-sm text-fg">Expéditeur configuré</span>
           </div>
           <div className="flex items-center gap-3 border-b border-border px-3 py-2">
             <label htmlFor="send-to" className="w-20 shrink-0 text-sm text-muted">
