@@ -35,6 +35,9 @@ model User {
   updatedAt    DateTime       @updatedAt
   resetTokenHash String? @unique
   resetExpiresAt DateTime?
+  totpSecret      String?  // Secret chiffré, absent avant confirmation
+  totpLastCounter Int?
+  recoveryHashes  String[] @default([])
   authSessions    AuthSession[]
   createdClients  Client[]
   createdInvoices Invoice[]

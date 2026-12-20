@@ -46,6 +46,7 @@ export function passwordResetLengthError(password: string): string | undefined {
 export interface LoginRequest {
   email: string;
   password: string;
+  code?: string;
 }
 
 /**

@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { newRecoveryCodes, Totp } from './totp';
+import type { AuthenticatedSession } from './jwt.strategy';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { passwordResetLengthError, type AuthTokens, type AuthUser } from '@facturation/core';
@@ -28,6 +30,7 @@ function hashToken(token: string): string {
 
 @Injectable()
 export class AuthService {
+  private readonly totp: Totp;
   private readonly logger = new Logger(AuthService.name);
   private readonly accessSecret: string;
   private readonly refreshSecret: string;
@@ -46,6 +49,9 @@ export class AuthService {
       throw new Error('JWT_ACCESS_SECRET et JWT_REFRESH_SECRET sont obligatoires');
     }
 
+    // Une clé dédiée peut être fournie avant le premier appairage. Sans elle,
+    // une rotation du secret de renouvellement nécessite aussi un rechiffrement.
+    this.totp = new Totp(this.config.get<string>('TOTP_ENCRYPTION_KEY')?.trim() || refreshSecret);
     this.accessSecret = accessSecret;
     this.refreshSecret = refreshSecret;
     this.accessTtl = Number(this.config.get<string>('ACCESS_TTL') ?? '900');
@@ -69,7 +75,7 @@ export class AuthService {
   // Connexion
   // ---------------------------------------------------------------------------
 
-  async login(email: string, password: string): Promise<TokenPair> {
+  async login(email: string, password: string, code?: string): Promise<TokenPair> {
     const user = await this.prisma.client.user.findUnique({
       where: { email: email.toLowerCase() },
     });
@@ -104,12 +110,52 @@ export class AuthService {
         throw new UnauthorizedException('Identifiants invalides');
       }
 
+      if (current.totpSecret != null) {
+        const data = await this.totp.login(current, code);
+        await tx.user.update({ where: { id: current.id }, data });
+      }
+
       const now = new Date();
       await tx.authSession.deleteMany({ where: { userId: user.id, expiresAt: { lte: now } } });
       const session = await tx.authSession.create({
         data: { userId: user.id, expiresAt: this.sessionExpiry(now) },
       });
       return this.issueTokenPair(tx, user.id, session.id, now);
+    });
+  }
+
+  async totpStatus(userId: string) {
+    const user = await this.prisma.client.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { totpSecret: true },
+    });
+    return { enabled: user.totpSecret !== null };
+  }
+
+  async beginTotp(session: AuthenticatedSession) {
+    this.totp.assertInactive((await this.totpStatus(session.id)).enabled);
+    return this.totp.begin(session);
+  }
+
+  async issueRecoveryCodes(session: AuthenticatedSession, code: string, setup?: string) {
+    const id = session.id;
+    return this.prisma.client.$transaction(async (tx) => {
+      await this.lockUser(tx, id);
+      // Revalider après le verrou, notamment si le mot de passe vient d’être réinitialisé.
+      const user = await tx.user.findFirst({
+        where: {
+          id, isActive: true,
+          authSessions: { some: { id: session.sessionId, revokedAt: null } },
+        },
+      });
+      if (!user) throw new UnauthorizedException('Session inactive.');
+      if (setup !== undefined) this.totp.assertInactive(user.totpSecret !== null);
+      const proof = setup === undefined
+        ? await this.totp.verifyApp(user, code)
+        : await this.totp.confirm(session, setup, code);
+      const { codes, recoveryHashes } = newRecoveryCodes();
+      await tx.user.update({ where: { id }, data: { ...proof, recoveryHashes } });
+      return { codes };
     });
   }
 

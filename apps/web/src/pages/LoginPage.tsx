@@ -10,6 +10,9 @@ function loginErrorMessage(error: unknown): string {
     return 'Connexion réseau indisponible. Vérifiez votre connexion Internet et réessayez.';
   }
   if (error instanceof ApiError) {
+    if (error.code === 'TOTP_INVALID') {
+      return 'Code incorrect, expiré ou déjà utilisé. Essayez le prochain code ou un code de secours.';
+    }
     if (error.status === 401 || error.status === 403) {
       return 'Identifiants incorrects. Vérifiez votre adresse e-mail et votre mot de passe.';
     }
@@ -27,7 +30,7 @@ function loginErrorMessage(error: unknown): string {
 function validateForm(email: string, password: string): Record<string, string> {
   const errors: Record<string, string> = {};
   if (!email.trim()) {
-    errors.email = 'L\'adresse e-mail est requise.';
+    errors.email = "L'adresse e-mail est requise.";
   } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     errors.email = 'Adresse e-mail invalide.';
   }
@@ -44,6 +47,7 @@ export function LoginPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [globalError, setGlobalError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -58,10 +62,17 @@ export function LoginPage() {
 
     setLoading(true);
     try {
-      await login(email, password);
+      await login(email, password, code?.trim());
       void navigate('/', { replace: true });
     } catch (error) {
-      setGlobalError(loginErrorMessage(error));
+      if (error instanceof ApiError && error.code === 'TOTP_REQUIRED') {
+        setCode('');
+      } else {
+        if (error instanceof ApiError && error.status === 401 && error.code !== 'TOTP_INVALID') {
+          setCode(null);
+        }
+        setGlobalError(loginErrorMessage(error));
+      }
     } finally {
       setLoading(false);
     }
@@ -79,19 +90,23 @@ export function LoginPage() {
                 className="mx-auto mb-3 h-14 w-14"
               />
               <h1 className="text-2xl font-bold text-brand">Lussier Facturation</h1>
-              <p className="mt-1 text-sm text-muted">Connectez-vous à votre compte</p>
+              <p className="mt-1 text-sm text-muted">
+                {code === null ? 'Connectez-vous à votre compte' : 'Double authentification'}
+              </p>
             </div>
 
             {!automaticRenewalAvailable && (
               <p className="text-sm text-muted">
-                Le renouvellement automatique est indisponible dans ce navigateur. Connectez-vous
-                de nouveau dans un nouvel onglet, après un rechargement ou à l’expiration de la session.
+                Le renouvellement automatique est indisponible dans ce navigateur. Connectez-vous de
+                nouveau dans un nouvel onglet, après un rechargement ou à l’expiration de la
+                session.
               </p>
             )}
 
             {logoutUnconfirmed && (
               <p role="status" className="rounded-lg border border-border px-4 py-3 text-sm">
-                Déconnexion locale effectuée. La révocation de la session côté serveur reste à confirmer.
+                Déconnexion locale effectuée. La révocation de la session côté serveur reste à
+                confirmer.
               </p>
             )}
 
@@ -104,43 +119,86 @@ export function LoginPage() {
               </div>
             )}
 
-            <form onSubmit={(e) => { void handleSubmit(e); }} noValidate className="space-y-4">
-              <Input
-                id="email"
-                label="Adresse e-mail"
-                type="email"
-                autoComplete="email"
-                placeholder="vous@exemple.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                error={fieldErrors.email}
-                disabled={loading}
-              />
+            <form
+              onSubmit={(e) => {
+                void handleSubmit(e);
+              }}
+              noValidate
+              className="space-y-4"
+            >
+              {code !== null ? (
+                <>
+                  <p className="text-sm">
+                    Saisissez les six chiffres de votre application ou un code de secours pour{' '}
+                    {email}.
+                  </p>
+                  <Input
+                    id="code"
+                    label="Code de vérification ou de secours"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={64}
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    disabled={loading}
+                  />
+                </>
+              ) : (
+                <>
+                  <Input
+                    id="email"
+                    label="Adresse e-mail"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="vous@exemple.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    error={fieldErrors.email}
+                    disabled={loading}
+                  />
 
-              <Input
-                id="password"
-                label="Mot de passe"
-                type="password"
-                autoComplete="current-password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                error={fieldErrors.password}
-                disabled={loading}
-              />
+                  <Input
+                    id="password"
+                    label="Mot de passe"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    error={fieldErrors.password}
+                    disabled={loading}
+                  />
 
-              {import.meta.env.DEV && (
-                <p className="text-xs text-muted">
-                  Dev : laissez le mot de passe vide pour vous connecter.
-                </p>
+                  {import.meta.env.DEV && (
+                    <p className="text-xs text-muted">
+                      Dev : laissez le mot de passe vide pour vous connecter.
+                    </p>
+                  )}
+                </>
               )}
 
-              <Button type="submit" className="w-full" disabled={loading}>
+              <Button type="submit" className="w-full" disabled={loading || code?.trim() === ''}>
                 <LogIn className="h-4 w-4" aria-hidden="true" />
-                {loading ? 'Connexion…' : 'Se connecter'}
+                {loading ? 'Connexion…' : code === null ? 'Se connecter' : 'Vérifier'}
               </Button>
             </form>
-            <Link to="/mot-de-passe-oublie" className="text-brand underline">Mot de passe oublié</Link>
+            {code === null ? (
+              <Link to="/mot-de-passe-oublie" className="text-brand underline">
+                Mot de passe oublié
+              </Link>
+            ) : (
+              <Button
+                variant="ghost"
+                disabled={loading}
+                onClick={() => {
+                  setCode(null);
+                  setPassword('');
+                  setGlobalError('');
+                }}
+              >
+                Retour à la connexion
+              </Button>
+            )}
           </div>
         </Card>
       </div>

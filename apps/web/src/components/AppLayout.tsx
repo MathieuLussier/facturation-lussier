@@ -9,6 +9,7 @@ import {
   LogOut,
   Package,
   Receipt,
+  Settings,
   UserPlus,
   Users,
   UsersRound,
@@ -32,6 +33,7 @@ const BASE_NAV: NavItem[] = [
   { to: '/bons-de-travail', label: 'Bons de travail', icon: ClipboardList },
   { to: '/produits', label: 'Produits', icon: Package },
   { to: '/achats', label: 'Achats', icon: Receipt },
+  { to: '/compte', label: 'Réglages du compte', icon: Settings },
 ];
 
 const ADMIN_NAV: NavItem[] = [
@@ -62,7 +64,7 @@ export function AppLayout() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-2">
+        <nav className="flex-1 overflow-y-auto space-y-1 px-3 py-2">
           {items.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={navLinkClasses}>
               <item.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
