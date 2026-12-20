@@ -13,18 +13,9 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { InvoiceLineInput } from './create-invoice.dto';
+import { InvoiceLineInput, InvoiceWorkDayDto } from './create-invoice.dto';
 
-class InvoiceWorkTicketDto {
-  @IsString()
-  @Matches(/\S/)
-  @MaxLength(100)
-  truck!: string;
-
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
-  @IsISO8601({ strict: true })
-  workDate!: string;
-
+class InvoiceWorkTicketDto extends InvoiceWorkDayDto {
   @IsOptional()
   @IsString()
   @Matches(/\S/)

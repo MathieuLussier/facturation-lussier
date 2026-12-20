@@ -535,3 +535,68 @@ test('ajoute la nuit du samedi dans les journées du camion sans dédoubler la l
     },
   ]);
 });
+
+test('propose le dernier jour travaillé à la création et conserve la date choisie', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const issueDate = page.locator('#inv-issueDate');
+  const addDays = async () => {
+    const button = page.getByRole('button', { name: 'Ajouter des journées' });
+    await expect(button).toBeVisible();
+    await button.click();
+    const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+    const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+    await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-11-30');
+    await dialog.getByLabel(/Quels camions/).fill('A');
+    await next();
+    await dialog.getByLabel(/lundi/).check();
+    await dialog.getByLabel(/mardi/).check();
+    await next();
+    for (const day of ['2026-11-30', '2026-12-01']) {
+      await dialog.locator('#startTime' + day).fill('07:00');
+      await dialog.locator('#endTime' + day).fill('15:00');
+    }
+    await next();
+    await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
+  };
+
+  const client = await newDraft(page, headers);
+  await addHourlyLine(page, 0, '15:00', '30');
+  await expect(issueDate).toHaveValue('');
+  await addDays();
+  await expect(issueDate).toHaveValue('2026-12-01');
+  const draft = await save(page);
+  const reopened = await reopenDraft(page, draft.id, client);
+  expect(reopened.issueDate.slice(0, 10)).toBe('2026-12-01');
+  expect(reopened.lines.map((line) => line.workTicket?.workDate)).toEqual([
+    undefined,
+    '2026-11-30',
+    '2026-12-01',
+  ]);
+  await page.getByRole('button', { name: 'Voir le PDF', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  const pdf = await page.request.get('/api/invoices/' + draft.id + '/pdf', { headers });
+  await expect(pdf).toBeOK();
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(await pdf.body()) });
+  try {
+    const first = await (await task.promise).getPage(1);
+    const { items } = await first.getTextContent();
+    expect(items.map((item) => ('str' in item ? item.str : '')).join('')).toContain(
+      "Date d'émission : 2026-12-01",
+    );
+  } finally {
+    await task.destroy();
+  }
+  await page.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await page.locator('#work-date-2').fill('2026-12-03');
+  await expect(issueDate).toHaveValue('2026-12-01');
+
+  await newDraft(page, headers);
+  await issueDate.fill('2026-12-10');
+  await addDays();
+  await expect(issueDate).toHaveValue('2026-12-10');
+  expect((await save(page)).issueDate.slice(0, 10)).toBe('2026-12-10');
+});

@@ -177,7 +177,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [projectId, setProjectId] = useState('');
   const [clientId, setClientId] = useState('');
   const [billingContactId, setBillingContactId] = useState('');
-  const [issueDate, setIssueDate] = useState('');
+  const [chosenIssueDate, setIssueDate] = useState<string>();
   const [dueDate, setDueDate] = useState('');
   const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [notes, setNotes] = useState('');
@@ -274,6 +274,12 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const hasWorkTickets = savedWorkTickets || lines.some((line) => line.workTicket || line.doubleTrip);
   const canEditTickets =
     invoice?.status === 'BROUILLON' && Boolean(projectId && projectId === invoice.projectId);
+  const canAddDays = !isEdit || canEditTickets;
+  const lastWorkDate = lines.reduce((latest, line) => {
+    const date = line.workTicket?.workDate;
+    return date && date > latest ? date : latest;
+  }, '');
+  const issueDate = chosenIssueDate ?? (isEdit ? '' : lastWorkDate);
   const usedAttachmentIds = new Set(
     lines.flatMap((line) => line.workTicket?.attachmentId ? [line.workTicket.attachmentId] : []),
   );
@@ -516,7 +522,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         invoiceLines.push({
           ...(line.doubleTrip !== undefined && { doubleTrip: line.doubleTrip }),
           ...(hasWorkTickets && line.id && { id: line.id }),
-          ...(invoice?.status === 'BROUILLON' && (ticket || savedWorkTickets) && {
+          ...((!isEdit || invoice?.status === 'BROUILLON') && (ticket || savedWorkTickets) && {
             workTicket: ticket ?? null,
           }),
           description: line.description.trim(),
@@ -909,6 +915,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     <p className="text-xs text-muted">{ISSUED_DOUBLE_TRIP_ERROR}</p>
                   </div>
                 )}
+                {!isEdit && l.workTicket && (
+                  <p className="col-span-12 text-sm text-muted">
+                    {l.workTicket.truck} · {l.workTicket.workDate}
+                  </p>
+                )}
                 {canEditTickets && (
                   <>
                     <WorkTicketFields
@@ -958,7 +969,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               >
                 + Ajouter une ligne horaire
               </Button>
-              {canEditTickets && (
+              {canAddDays && (
                 <Button
                   type="button"
                   variant="secondary"
@@ -1021,7 +1032,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
-      {workWeek !== null && canEditTickets && (
+      {workWeek !== null && canAddDays && (
         <WorkDaysDialog
           weekDate={workWeek}
           onWeekChange={setWorkWeek}
@@ -1038,7 +1049,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               unitPrice:
                 hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
             }));
-            setLines((prev) => [...prev, ...added]);
+            setLines((prev) =>
+              prev.length === 1 && prev[0] === EMPTY_LINE ? added : [...prev, ...added],
+            );
             setWorkWeek(null);
           }}
         />
