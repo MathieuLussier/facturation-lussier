@@ -117,6 +117,9 @@ async function openInvoice(
       });
     }
     if (req.headers().authorization !== 'Bearer test-token') return route.fulfill({ status: 401 });
+    if (path === '/api/invoices/notifications' && req.method() === 'GET') {
+      return route.fulfill({ json: [] });
+    }
     if (path === endpoint && req.method() === 'GET') {
       return route.fulfill({ json: detail });
     }

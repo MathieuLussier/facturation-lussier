@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { ThemeToggle } from './ThemeToggle';
+import { InvoiceBell } from './InvoiceBell';
 
 interface NavItem {
   to: string;
@@ -124,6 +125,7 @@ export function AppLayout() {
               <UserPlus className="h-4 w-4" aria-hidden="true" />
               Client
             </Link>
+            {user && <InvoiceBell key={user.id} />}
             <ThemeToggle />
           </div>
         </header>
