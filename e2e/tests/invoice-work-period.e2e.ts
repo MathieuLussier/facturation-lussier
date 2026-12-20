@@ -536,35 +536,36 @@ test('ajoute la nuit du samedi dans les journées du camion sans dédoubler la l
   ]);
 });
 
+const firstDays = { lundi: '2026-11-30', mardi: '2026-12-01' };
+
+async function addWorkDays(page: Page, days: Record<string, string> = firstDays) {
+  const button = page.getByRole('button', { name: 'Ajouter des journées' });
+  await expect(button).toBeVisible();
+  await button.click();
+  const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-11-30');
+  await dialog.getByLabel(/Quels camions/).fill('A');
+  await next();
+  for (const label of Object.keys(days)) await dialog.getByLabel(label).check();
+  await next();
+  for (const day of Object.values(days)) {
+    await dialog.locator('#startTime' + day).fill('07:00');
+    await dialog.locator('#endTime' + day).fill('15:00');
+  }
+  await next();
+  await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
+}
+
 test('propose le dernier jour travaillé à la création et conserve la date choisie', async ({
   authenticatedSession,
 }) => {
   const { page, headers } = authenticatedSession;
   const issueDate = page.locator('#inv-issueDate');
-  const addDays = async () => {
-    const button = page.getByRole('button', { name: 'Ajouter des journées' });
-    await expect(button).toBeVisible();
-    await button.click();
-    const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
-    const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
-    await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-11-30');
-    await dialog.getByLabel(/Quels camions/).fill('A');
-    await next();
-    await dialog.getByLabel(/lundi/).check();
-    await dialog.getByLabel(/mardi/).check();
-    await next();
-    for (const day of ['2026-11-30', '2026-12-01']) {
-      await dialog.locator('#startTime' + day).fill('07:00');
-      await dialog.locator('#endTime' + day).fill('15:00');
-    }
-    await next();
-    await dialog.getByRole('button', { name: 'Ajouter à la facture' }).click();
-  };
-
   const client = await newDraft(page, headers);
   await addHourlyLine(page, 0, '15:00', '30');
   await expect(issueDate).toHaveValue('');
-  await addDays();
+  await addWorkDays(page);
   await expect(issueDate).toHaveValue('2026-12-01');
   const draft = await save(page);
   const reopened = await reopenDraft(page, draft.id, client);
@@ -594,9 +595,41 @@ test('propose le dernier jour travaillé à la création et conserve la date cho
   await page.locator('#work-date-2').fill('2026-12-03');
   await expect(issueDate).toHaveValue('2026-12-01');
 
-  await newDraft(page, headers);
+  const customClient = await newDraft(page, headers);
+  await page.locator('#inv-dueTerm').selectOption('custom');
+  const customDue = page.locator('#inv-dueDate');
+  await customDue.fill('2027-01-15');
   await issueDate.fill('2026-12-10');
-  await addDays();
+  await addWorkDays(page);
   await expect(issueDate).toHaveValue('2026-12-10');
-  expect((await save(page)).issueDate.slice(0, 10)).toBe('2026-12-10');
+  await expect(customDue).toHaveValue('2027-01-15');
+  const custom = await save(page);
+  const savedCustom = await reopenDraft(page, custom.id, customClient);
+  expect(savedCustom.issueDate.slice(0, 10)).toBe('2026-12-10');
+  expect(savedCustom.dueDate?.slice(0, 10)).toBe('2027-01-15');
+});
+
+test('recalcule Net 30 à chaque ajout et retrait de journée avant sauvegarde', async ({
+  authenticatedSession,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const issueDate = page.locator('#inv-issueDate');
+  const netClient = await newDraft(page, headers);
+  await addWorkDays(page);
+  const term = page.locator('#inv-dueTerm');
+  await term.selectOption('30');
+  const due = page.getByText(/^Échéance le /);
+  await expect(issueDate).toHaveValue('2026-12-01');
+  await expect(due).toHaveText('Échéance le 2026-12-31');
+  await addWorkDays(page, { jeudi: '2026-12-03' });
+  await expect(issueDate).toHaveValue('2026-12-03');
+  await expect(due).toHaveText('Échéance le 2027-01-02');
+  await page.getByRole('button', { name: 'Retirer la ligne' }).last().click();
+  await expect(issueDate).toHaveValue('2026-12-01');
+  await expect(due).toHaveText('Échéance le 2026-12-31');
+  await addWorkDays(page, { jeudi: '2026-12-03' });
+  const net = await save(page);
+  const savedNet = await reopenDraft(page, net.id, netClient);
+  expect(savedNet.issueDate.slice(0, 10)).toBe('2026-12-03');
+  expect(savedNet.dueDate?.slice(0, 10)).toBe('2027-01-02');
 });

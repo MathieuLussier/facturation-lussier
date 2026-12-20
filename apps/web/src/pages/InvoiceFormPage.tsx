@@ -178,7 +178,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [clientId, setClientId] = useState('');
   const [billingContactId, setBillingContactId] = useState('');
   const [chosenIssueDate, setIssueDate] = useState<string>();
-  const [dueDate, setDueDate] = useState('');
+  const [customDueDate, setCustomDueDate] = useState('');
   const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
@@ -233,7 +233,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         setIssueDate(inv.issueDate.slice(0, 10));
         if (inv.dueDate) {
           setDueTerm('custom');
-          setDueDate(inv.dueDate.slice(0, 10));
+          setCustomDueDate(inv.dueDate.slice(0, 10));
         }
         setNotes(inv.notes ?? '');
         setLines(
@@ -280,6 +280,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     return date && date > latest ? date : latest;
   }, '');
   const issueDate = chosenIssueDate ?? (isEdit ? '' : lastWorkDate);
+  const dueDate = dueTerm === 'custom' ? customDueDate : dueTerm ? addDays(issueDate, Number(dueTerm)) : '';
   const usedAttachmentIds = new Set(
     lines.flatMap((line) => line.workTicket?.attachmentId ? [line.workTicket.attachmentId] : []),
   );
@@ -699,12 +700,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               label="Date d'émission"
               type="date"
               value={issueDate}
-              onChange={(e) => {
-                const v = e.target.value;
-                setIssueDate(v);
-                // Recalcule l'échéance si un délai « Net N » est sélectionné.
-                if (dueTerm && dueTerm !== 'custom') setDueDate(addDays(v, Number(dueTerm)));
-              }}
+              onChange={(e) => setIssueDate(e.target.value)}
               disabled={submitting || !invoiceReady}
             />
             <div className="flex flex-col gap-1">
@@ -715,10 +711,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 id="inv-dueTerm"
                 value={dueTerm}
                 onChange={(e) => {
-                  const term = e.target.value;
-                  setDueTerm(term);
-                  if (term === '') setDueDate('');
-                  else if (term !== 'custom') setDueDate(addDays(issueDate, Number(term)));
+                  if (e.target.value === 'custom') setCustomDueDate(dueDate);
+                  setDueTerm(e.target.value);
                 }}
                 disabled={submitting || !invoiceReady || hasIssuedTrip}
                 className={SELECT_CLASS}
@@ -734,7 +728,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   id="inv-dueDate"
                   type="date"
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onChange={(e) => setCustomDueDate(e.target.value)}
                   disabled={submitting || !invoiceReady || hasIssuedTrip}
                   className={`${SELECT_CLASS} mt-1`}
                 />
