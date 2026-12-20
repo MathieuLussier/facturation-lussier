@@ -74,6 +74,9 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
         },
       });
     }
+    if (url.pathname === '/api/invoices/notifications' && request.method() === 'GET') {
+      return route.fulfill({ json: [] });
+    }
     if (url.pathname === '/api/invoices' && request.method() === 'GET') {
       const filter = url.searchParams.get('overdue');
       invoiceQueries.push(filter ?? '');

@@ -90,6 +90,8 @@ test('affiche les tableaux sur toute la largeur et garde les actions accessibles
     if (!url.pathname.startsWith('/api/')) return route.continue();
     const endpoint = `${request.method()} ${url.pathname}`;
     switch (endpoint) {
+      case 'GET /api/invoices/notifications':
+        return route.fulfill({ json: [] });
       case 'POST /api/auth/refresh':
         return route.fulfill({ json: { accessToken: 'test-token', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
       case 'GET /api/auth/me':

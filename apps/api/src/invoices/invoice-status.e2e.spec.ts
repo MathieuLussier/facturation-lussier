@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { Invoice, InvoiceStatus } from '@facturation/core';
+import type { Invoice, InvoiceNotification, InvoiceStatus } from '@facturation/core';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
@@ -77,6 +77,66 @@ describe('Actions de facture (PostgreSQL)', () => {
       },
     });
   }
+
+  it('isole les lectures, filtre les avis et exige une session active', async () => {
+    const auth = app.get(AuthService);
+    const email = `avis-${randomUUID()}@example.test`;
+    const password = 'FactureTest123!';
+    const other = await auth.createUser({ email, password, name: 'Autre membre', role: 'MEMBER' });
+    try {
+      const token = `Bearer ${(await auth.login(email, password)).tokens.accessToken}`;
+      const draft = await createInvoice('BROUILLON');
+      const sent = await createInvoice('ENVOYEE');
+      const reference = `FAC-${randomUUID()}`;
+      await db.invoiceEmailReservation.create({
+        data: { invoiceId: draft.id, token: randomUUID(), reference, needsVerification: true },
+      });
+      await db.invoice.update({
+        where: { id: sent.id },
+        data: { dueDate: new Date('2000-01-01') },
+      });
+
+      const path = '/invoices/notifications';
+      const list = async (session: string) => {
+        const response = await request(app.getHttpServer())
+          .get(path)
+          .set('Authorization', session)
+          .expect('Cache-Control', 'private, no-store')
+          .expect(200);
+        return (response.body as InvoiceNotification[]).filter((item) =>
+          [draft.id, sent.id].includes(item.invoiceId),
+        );
+      };
+      const verify = { invoiceId: draft.id, reference, kind: 'VERIFY_SEND', read: false };
+      const overdue = { invoiceId: sent.id, reference: sent.reference, kind: 'OVERDUE', read: false };
+      const read = `/invoices/${draft.id}/notifications/VERIFY_SEND/read`;
+      await request(app.getHttpServer()).get(path).expect(401);
+      await request(app.getHttpServer()).patch(read).expect(401);
+      expect(await list(authorization)).toHaveLength(2);
+      expect(await list(authorization)).toEqual(expect.arrayContaining([verify, overdue]));
+      for (let i = 0; i < 2; i++) {
+        await request(app.getHttpServer()).patch(read).set('Authorization', authorization).expect(204);
+      }
+      expect(await db.invoiceNotificationRead.count({ where: { invoiceId: draft.id } })).toBe(1);
+      expect(await list(authorization)).toEqual(
+        expect.arrayContaining([{ ...verify, read: true }, overdue]),
+      );
+      expect(await list(token)).toEqual(expect.arrayContaining([verify, overdue]));
+
+      await db.invoice.update({ where: { id: sent.id }, data: { archivedAt: new Date() } });
+      await db.invoiceEmailReservation.update({
+        where: { invoiceId: draft.id },
+        data: { needsVerification: false },
+      });
+      expect(await list(authorization)).toEqual([]);
+      await request(app.getHttpServer()).patch(read).set('Authorization', authorization).expect(404);
+      await db.user.update({ where: { id: other.id }, data: { isActive: false } });
+      await request(app.getHttpServer()).get(path).set('Authorization', token).expect(401);
+      await request(app.getHttpServer()).patch(read).set('Authorization', token).expect(401);
+    } finally {
+      await db.user.delete({ where: { id: other.id } });
+    }
+  }, 30000);
 
   function action(id: string, name: string) {
     return request(app.getHttpServer())

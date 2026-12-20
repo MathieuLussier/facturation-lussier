@@ -49,6 +49,11 @@ test('exige une connexion explicite après une déconnexion dont le marqueur loc
   await page.route('**/api/auth/me', (route) => route.fulfill({
     json: { id: 'compte-fictif-persistence', email: ADMIN_EMAIL, name: 'Compte fictif', role: 'ADMIN' },
   }), { times: 1 });
+  await page.route('**/api/invoices/notifications', (route) =>
+    route.request().headers().authorization === 'Bearer acces-fictif-persistence'
+      ? route.fulfill({ json: [] })
+      : route.fallback(),
+  );
   await page.route(HOME_STATS_URL, (route) => route.fulfill({ json: { countByStatus: {}, recent: [] } }));
   await login(page);
   const otherTab = await context.newPage();

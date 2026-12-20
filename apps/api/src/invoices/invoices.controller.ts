@@ -48,6 +48,22 @@ export class InvoicesController {
     return this.invoices.list(query);
   }
 
+  @Get('notifications')
+  @Header('Cache-Control', 'private, no-store')
+  notifications(@CurrentUser() user: AuthUser) {
+    return this.invoices.notifications(user.id);
+  }
+
+  @Patch(':id/notifications/:kind/read')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  markNotificationRead(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Param('kind') kind: string,
+  ) {
+    return this.invoices.markNotificationRead(user.id, id, kind);
+  }
+
   @Get('work-tickets/billed')
   @Header('Cache-Control', 'private, no-store')
   billedWorkTickets(@Query() query: BilledWorkTicketsQuery) {

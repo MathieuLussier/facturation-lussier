@@ -74,6 +74,7 @@ export type {
   PaymentMethod,
   InvoiceTotals,
   InvoiceStats,
+  InvoiceNotification,
   CreateInvoiceLineInput,
   CreateInvoiceRequest,
   UpdateInvoiceRequest,
