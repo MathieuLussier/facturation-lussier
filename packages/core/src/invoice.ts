@@ -153,6 +153,8 @@ export interface Invoice extends InvoiceTotals {
   emailSendBlocked?: boolean;
   /** Renvoi corrigé accepté dont la publication doit être terminée sans nouvel envoi. */
   resendFinalizationPending?: boolean;
+  /** Échéance prévue au premier envoi, ou conservée après acceptation. */
+  firstSendDueDate?: string | null;
   /** Référence préparée pour le PDF, distincte de la référence officielle. */
   reservedReference?: string | null;
   /** Présent dans le détail, dans l’ordre des transitions enregistrées. */
@@ -243,6 +245,10 @@ export type InvoicePaymentResult =
 export interface SendInvoiceRequest {
   /** Demande explicite de renvoi d’une facture déjà envoyée. */
   resend?: boolean;
+  /** Échéance présentée au composeur, même sans ouverture du PDF. */
+  expectedFirstSendDueDate?: string | null;
+  /** Version de l’aperçu du premier envoi, si consulté. */
+  firstSendPreview?: string;
   /** Version des données du PDF consulté dans le composeur de renvoi. */
   resendPreview?: string;
   to: string;

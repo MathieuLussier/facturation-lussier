@@ -108,6 +108,21 @@ export class InvoicesController {
     res.send(buffer);
   }
 
+  @Get(':id/first-send-pdf')
+  @Header('Content-Type', 'application/pdf')
+  @Header('Cache-Control', 'private, no-store')
+  async previewFirstSend(@Param('id') id: string, @Res() res: Response) {
+    const { buffer, version, totalCents, dueDate } = await this.mailing.previewFirstSend(
+      id,
+      this.pdf,
+      this.issuer,
+    );
+    res.set('X-First-Send-Preview', version);
+    res.set('X-First-Send-Total-Cents', String(totalCents));
+    res.set('X-First-Send-Due-Date', dueDate ?? '');
+    res.send(buffer);
+  }
+
   @Get(':id/resend-pdf')
   @Header('Content-Type', 'application/pdf')
   @Header('Cache-Control', 'private, no-store')

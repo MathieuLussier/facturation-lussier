@@ -239,6 +239,17 @@ export function fetchInvoicePdfBlob(id: string): Promise<Blob> {
   return apiFetchBlob(`/invoices/${id}/pdf`);
 }
 
+export async function fetchFirstSendPreview(id: string) {
+  const { blob, headers } = await apiFetchBlobWithHeaders(`/invoices/${id}/first-send-pdf`);
+  const version = headers.get('X-First-Send-Preview');
+  const totalCents = Number(headers.get('X-First-Send-Total-Cents') || NaN);
+  const dueDate = headers.get('X-First-Send-Due-Date');
+  if (!version || !Number.isSafeInteger(totalCents) || dueDate === null) {
+    throw new Error('Aperçu du premier envoi incomplet.');
+  }
+  return { blob, version, totalCents, dueDate: dueDate || null };
+}
+
 export async function fetchResendPreview(id: string) {
   const { blob, headers } = await apiFetchBlobWithHeaders(`/invoices/${id}/resend-pdf`);
   const version = headers.get('X-Resend-Preview');

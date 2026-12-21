@@ -379,6 +379,179 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
   });
 
+  describe('Premier envoi du brouillon', () => {
+    const beforeMidnight = '2026-12-09T04:59:00.000Z'; // 8 décembre à 23 h 59
+    const afterMidnight = '2026-12-09T05:01:00.000Z';
+    const original = '2026-12-31T00:00:00.000Z';
+    const projected = '2027-01-07T00:00:00.000Z';
+    const realPdf = new InvoicePdfService();
+    const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
+    const preview = () => mailing.previewFirstSend(invoiceId, realPdf, issuer);
+
+    beforeEach(async () => {
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          issueDate: new Date('2026-12-01'),
+          dueDate: new Date(original),
+          paymentTermDays: 30,
+        },
+      });
+      jest.useFakeTimers({
+        now: new Date(beforeMidnight),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each([30, null])('préserve le choix après édition des notes (délai %s)', async (term) => {
+      await db.invoice.update({ where: { id: invoiceId }, data: { paymentTermDays: term } });
+      await invoices.update(invoiceId, {
+        expectedUpdatedAt: (await read()).updatedAt,
+        notes: 'Note fictive',
+        dueDate: original,
+      });
+      const expected = term === null ? original : projected;
+      const draft = await read();
+      const { buffer, version } = await preview();
+      expect(draft).toMatchObject({ dueDate: original, firstSendDueDate: expected });
+      expect(await read()).toEqual(draft);
+      expect(firstPageTextRows(buffer).flat()).toContain('FACTURE BROUILLON');
+      expect(pdfDue(buffer)).toBe('Échéance : ' + expected.slice(0, 10));
+      const dto = { ...firstEmail, firstSendPreview: version, expectedFirstSendDueDate: expected };
+      sendMail.mockRejectedValueOnce(smtpRejection());
+      await expect(
+        mailing.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(await read()).toMatchObject({
+        dueDate: original,
+        status: 'BROUILLON',
+        reference: null,
+      });
+      await mailing.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender);
+      expect(pdfDue()).toBe(pdfDue(buffer));
+      expect(await read()).toMatchObject({
+        status: 'ENVOYEE',
+        issueDate: '2026-12-01T00:00:00.000Z',
+        dueDate: expected,
+        emailTrace: { lastSuccessAt: beforeMidnight, recipients: [firstEmail.to] },
+      });
+    });
+
+    it.each(['jour', 'rendu', 'client', 'note', 'récapitulatif'])(
+      'demande une relecture avant toute remise après changement (%s)',
+      async (change) => {
+        const { version } = await preview();
+        const renderer = new InvoicePdfService();
+        if (change === 'note') {
+          await invoices.update(invoiceId, {
+            expectedUpdatedAt: (await read()).updatedAt,
+            notes: 'Autre note',
+          });
+        } else if (change === 'rendu' || change === 'client') {
+          jest.spyOn(renderer, 'generate').mockImplementationOnce(async (...args) => {
+            const bytes = await realPdf.generate(...args);
+            if (change === 'client') {
+              await db.client.update({ where: { id: clientId }, data: { city: 'Québec' } });
+            } else {
+              jest.setSystemTime(new Date(afterMidnight));
+            }
+            return bytes;
+          });
+        } else {
+          jest.setSystemTime(new Date(afterMidnight));
+        }
+        const dto =
+          change === 'récapitulatif'
+            ? { ...firstEmail, expectedFirstSendDueDate: projected }
+            : { ...firstEmail, firstSendPreview: version };
+        await expect(
+          mailing.sendInvoice(invoiceId, dto, renderer, issuer, mail, sender),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_FIRST_SEND_PREVIEW_STALE' },
+        });
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(await read()).toMatchObject({
+          status: 'BROUILLON',
+          dueDate: original,
+          emailTrace: null,
+        });
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+        const fresh = await preview();
+        await mailing.sendInvoice(
+          invoiceId,
+          { ...firstEmail, firstSendPreview: fresh.version },
+          realPdf,
+          issuer,
+          mail,
+          sender,
+        );
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(pdfDue()).toBe(
+          change === 'note' || change === 'client'
+            ? 'Échéance : 2027-01-07'
+            : 'Échéance : 2027-01-08',
+        );
+      },
+    );
+
+    it.each([beforeMidnight, afterMidnight])(
+      'reprend le PDF remis le 8 à 23 h 59, accepté à %s, sans nouvelle remise',
+      async (acceptedAt) => {
+        const interrupted = db.$extends({
+          query: {
+            invoiceStatusHistory: {
+              async create() {
+                throw new Error('Interruption de la finalisation');
+              },
+            },
+          },
+        });
+        const service = new InvoiceMailingService(
+          { client: interrupted } as PrismaService,
+          numbering,
+        );
+        const dto = { ...firstEmail, firstSendPreview: (await preview()).version };
+        sendMail.mockImplementationOnce(async () => {
+          expect(new Date().toISOString()).toBe(beforeMidnight);
+          jest.setSystemTime(new Date(acceptedAt));
+          return { accepted: [firstEmail.to] };
+        });
+        await expect(
+          service.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender),
+        ).rejects.toMatchObject({ status: 503 });
+        const proof = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
+        expect(proof).toMatchObject({
+          acceptedAt: new Date(acceptedAt),
+          firstSendDueDate: new Date(projected),
+        });
+        expect(sendMail.mock.calls[0]![0].attachments[0].filename).toBe(
+          `facture-${proof.reference}.pdf`,
+        );
+        expect(pdfDue()).toBe('Échéance : 2027-01-07');
+        jest.setSystemTime(new Date('2026-12-15T15:00:00Z'));
+        expect(await read()).toMatchObject({
+          status: 'BROUILLON',
+          dueDate: original,
+          firstSendDueDate: projected,
+        });
+        expect(pdfDue((await preview()).buffer)).toBe(pdfDue());
+        await mailing.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender);
+        expect(await read()).toMatchObject({
+          status: 'ENVOYEE',
+          reference: proof.reference,
+          dueDate: projected,
+          emailTrace: { lastSuccessAt: acceptedAt },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
   it.each([30, null])(
     'ne renouvelle que l’échéance avec délai explicite (%s) au renvoi corrigé accepté',
     async (paymentTermDays) => {
@@ -1816,6 +1989,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
   it('reprend un ancien marqueur accepté en conservant sa trace déjà enregistrée', async () => {
     const reference = 'FAC-TEST-ACCEPTATION';
+    await db.invoice.update({ where: { id: invoiceId }, data: { paymentTermDays: 30 } });
     await db.invoiceEmailReservation.create({
       data: {
         invoiceId,
@@ -1841,7 +2015,11 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       sent: true,
       newStatus: 'ENVOYEE',
     });
-    expect(await invoices.findById(invoiceId)).toMatchObject({ status: 'ENVOYEE', reference });
+    expect(await invoices.findById(invoiceId)).toMatchObject({
+      status: 'ENVOYEE',
+      reference,
+      dueDate: dueDate.toISOString(),
+    });
     expect(await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } })).toEqual(trace);
     expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
     expect(sendMail).not.toHaveBeenCalled();

@@ -29,11 +29,43 @@ import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering.service';
 import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
+import { firstSendDueDate } from './first-send-due-date';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
 interface MailingInvoice extends Invoice {
   paymentTermDays: number | null;
   lastSuccessTotalCents: number | null;
+}
+
+function firstSendDocument(
+  invoice: MailingInvoice,
+  issuer: IssuerProfile | null,
+  pending?: InvoiceEmailReservation | null,
+) {
+  const civilDay = quebecCivilDay(new Date());
+  const dueDate = pending
+    ? (pending.firstSendDueDate?.toISOString() ?? invoice.dueDate)
+    : firstSendDueDate(invoice.dueDate, invoice.paymentTermDays, civilDay);
+  const draft = { ...invoice, dueDate };
+  // La référence officielle n’est attribuée qu’après consultation du brouillon.
+  const version = createHash('sha256')
+    .update(
+      JSON.stringify([
+        { ...draft, emailTrace: undefined, attachments: undefined },
+        issuer,
+        civilDay,
+      ]),
+    )
+    .digest('hex');
+  return { draft, civilDay, version };
+}
+
+function staleFirstSendPreview() {
+  return new ConflictException({
+    statusCode: 409,
+    code: 'INVOICE_FIRST_SEND_PREVIEW_STALE',
+    message: 'Le PDF a changé. Relisez le nouvel aperçu avant d’envoyer.',
+  });
 }
 
 function correctedDueDate(invoice: MailingInvoice, civilDay: Date): Date | undefined {
@@ -92,6 +124,7 @@ type AcceptedReservation = PreparedReference & {
   acceptedAt: Date | null;
   acceptedRecipients: string[];
   acceptedSubject: string | null;
+  firstSendDueDate: Date | null;
 };
 
 const SENT = { sent: true, newStatus: 'ENVOYEE' } satisfies SendInvoiceResponse;
@@ -144,6 +177,26 @@ export class InvoiceMailingService {
       ...toInvoice(row),
       paymentTermDays: row.paymentTermDays,
       lastSuccessTotalCents: row.emailTrace?.lastSuccessTotalCents ?? null,
+    };
+  }
+
+  async previewFirstSend(id: string, pdf: InvoicePdfService, issuerService: IssuerService) {
+    const invoice = await this.findInvoice(id);
+    if (invoice.status !== 'BROUILLON') {
+      throw new ConflictException(
+        'Seul un brouillon peut être prévisualisé avant le premier envoi.',
+      );
+    }
+    const issuer = await issuerService.get();
+    const pending = await this.prisma.client.invoiceEmailReservation.findUnique({
+      where: { invoiceId: id },
+    });
+    const { draft, civilDay, version } = firstSendDocument(invoice, issuer, pending);
+    return {
+      buffer: await pdf.generate(draft, issuer, civilDay),
+      version,
+      totalCents: draft.totalCents,
+      dueDate: draft.dueDate,
     };
   }
 
@@ -230,9 +283,18 @@ export class InvoiceMailingService {
       const issuer = await issuerService.get();
       let issuedInvoice: Invoice;
       let dueDate: Date | undefined;
-      let civilDay: Date | undefined;
+      let civilDay: Date;
       if (prepared) {
-        issuedInvoice = { ...invoice, ...prepared.reference, status: 'ENVOYEE' };
+        const first = firstSendDocument(invoice, issuer);
+        if (
+          (dto.firstSendPreview && dto.firstSendPreview !== first.version) ||
+          (dto.expectedFirstSendDueDate !== undefined &&
+            dto.expectedFirstSendDueDate !== first.draft.dueDate)
+        ) {
+          throw staleFirstSendPreview();
+        }
+        civilDay = first.civilDay;
+        issuedInvoice = { ...first.draft, ...prepared.reference, status: 'ENVOYEE' };
       } else {
         const resend = resendDocument(invoice, issuer);
         if (dto.resendPreview && dto.resendPreview !== resend.version) {
@@ -248,6 +310,18 @@ export class InvoiceMailingService {
       }
       const buffer = await pdf.generate(issuedInvoice, issuer, civilDay);
       const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
+      // Dernier contrôle après les opérations asynchrones, avant toute remise.
+      // Une fois remis, le PDF fait foi même si le relais répond le lendemain.
+      if (prepared && dto.firstSendPreview) {
+        // La réservation verrouille le brouillon, mais pas le client ni l’émetteur.
+        const [current, profile] = await Promise.all([this.findInvoice(id), issuerService.get()]);
+        if (firstSendDocument(current, profile).version !== dto.firstSendPreview) {
+          throw staleFirstSendPreview();
+        }
+      }
+      if (prepared && civilDay.getTime() !== quebecCivilDay(new Date()).getTime()) {
+        throw staleFirstSendPreview();
+      }
       result = await this.send(() =>
         mail.sendInvoiceEmail({
           to,
@@ -264,6 +338,7 @@ export class InvoiceMailingService {
           id,
           token,
           prepared.reference,
+          issuedInvoice.dueDate ? new Date(issuedInvoice.dueDate) : null,
           attemptedAt,
           result.recipients,
           dto.subject,
@@ -475,21 +550,25 @@ export class InvoiceMailingService {
     id: string,
     token: string,
     prepared: PreparedReference,
+    firstSendDueDate: Date | null,
     acceptedAt: Date,
     acceptedRecipients: string[],
     acceptedSubject: string,
   ): Promise<AcceptedReservation> {
     try {
       // Le rang et la preuve sont écrits ensemble, indépendamment de la trace.
-      const [saved] = await this.prisma.client.$queryRaw<{ acceptedAttemptOrder: bigint }[]>`
+      const [saved] = await this.prisma.client.$queryRaw<
+        { acceptedAttemptOrder: bigint; firstSendDueDate: Date | null }[]
+      >`
         UPDATE "invoice_email_reservations"
         SET "acceptedAttemptOrder" = nextval('invoice_email_attempt_order_seq'),
+            "firstSendDueDate" = ${firstSendDueDate},
             "acceptedAt" = ${acceptedAt},
             "acceptedRecipients" = ${acceptedRecipients},
             "acceptedSubject" = ${acceptedSubject}
         WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
           AND "reference" = ${prepared.reference} AND "acceptedAttemptOrder" IS NULL
-        RETURNING "acceptedAttemptOrder"
+        RETURNING "acceptedAttemptOrder", "firstSendDueDate"
       `;
       if (saved)
         return { ...prepared, token, ...saved, acceptedAt, acceptedRecipients, acceptedSubject };
@@ -541,7 +620,14 @@ export class InvoiceMailingService {
 
   private async finalizeAcceptedSend(
     id: string,
-    { token, acceptedAttemptOrder, reference, sequenceYear, sequenceNo }: AcceptedReservation,
+    {
+      token,
+      acceptedAttemptOrder,
+      reference,
+      sequenceYear,
+      sequenceNo,
+      firstSendDueDate,
+    }: AcceptedReservation,
     actor: InvoiceStatusActor,
     note?: string,
   ): Promise<void> {
@@ -555,7 +641,14 @@ export class InvoiceMailingService {
             status: 'BROUILLON',
             emailReservation: { token, acceptedAttemptOrder, reference },
           },
-          data: { status: 'ENVOYEE', reference, sequenceYear, sequenceNo },
+          data: {
+            status: 'ENVOYEE',
+            reference,
+            sequenceYear,
+            sequenceNo,
+            // Ancienne preuve sans instantané : conserver l’échéance du brouillon.
+            dueDate: firstSendDueDate ?? undefined,
+          },
         });
         if (count === 0) {
           const current = await tx.invoice.findUnique({

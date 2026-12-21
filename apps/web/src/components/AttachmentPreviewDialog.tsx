@@ -23,6 +23,7 @@ interface AttachmentPreviewDialogProps {
   fileName: string;
   load: () => Promise<Blob>;
   onClose: () => void;
+  onFirstPageRendered?: () => void;
 }
 
 export function supportsAttachmentPreview(mimeType: string): boolean {
@@ -40,6 +41,7 @@ export function AttachmentPreviewDialog({
   fileName,
   load,
   onClose,
+  onFirstPageRendered,
   details,
 }: AttachmentPreviewDialogProps) {
   const titleId = useId();
@@ -226,6 +228,7 @@ export function AttachmentPreviewDialog({
                   pageNumber={pageNumber}
                   available={available}
                   zoom={zoom}
+                  onRendered={pageNumber === 1 ? onFirstPageRendered : undefined}
                   onError={fail}
                 />
               ) : image ? (
@@ -280,13 +283,25 @@ interface PdfAttachmentPageProps {
   pageNumber: number;
   available: Size;
   zoom: number;
+  onRendered?: () => void;
   onError: () => void;
 }
 
-function PdfAttachmentPage({ pdf, pageNumber, available, zoom, onError }: PdfAttachmentPageProps) {
+function PdfAttachmentPage({
+  pdf,
+  pageNumber,
+  available,
+  zoom,
+  onError,
+  onRendered,
+}: PdfAttachmentPageProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [page, setPage] = useState<PDFPageProxy>();
   const [painted, setPainted] = useState(false);
+
+  useEffect(() => {
+    if (painted) onRendered?.();
+  }, [painted, onRendered]);
 
   useEffect(() => {
     let active = true;

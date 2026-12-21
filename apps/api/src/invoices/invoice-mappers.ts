@@ -23,6 +23,8 @@ import type {
   Project,
   ProjectStatus,
 } from '@facturation/core';
+import { quebecCivilDay } from '@facturation/core';
+import { firstSendDueDate } from './first-send-due-date';
 
 type DbProjectWithContacts = DbProject & { billingContacts?: DbContact[] };
 
@@ -36,7 +38,11 @@ export type InvoiceRow = DbInvoice & {
   emailTrace?: DbEmailTrace | null;
   emailReservation?: Pick<
     DbEmailReservation,
-    'needsVerification' | 'reference' | 'acceptedAttemptOrder' | 'resendDueDate'
+    | 'needsVerification'
+    | 'reference'
+    | 'acceptedAttemptOrder'
+    | 'resendDueDate'
+    | 'firstSendDueDate'
   > | null;
   statusHistory?: DbStatusHistory[];
 };
@@ -54,7 +60,13 @@ export const INCLUDE_FULL = {
 export const INCLUDE_DETAIL = {
   ...INCLUDE_FULL,
   emailReservation: {
-    select: { needsVerification: true, reference: true, acceptedAttemptOrder: true, resendDueDate: true },
+    select: {
+      needsVerification: true,
+      reference: true,
+      acceptedAttemptOrder: true,
+      resendDueDate: true,
+      firstSendDueDate: true,
+    },
   },
   statusHistory: {
     orderBy: [{ transitionedAt: 'asc' }, { previousStatus: 'asc' }, { id: 'asc' }],
@@ -193,6 +205,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
   // sendInvoice peut finaliser une acceptation enregistrée sans repasser par SMTP.
   const emailSendBlocked =
     !!reservation && (reservation.reference === null || reservation.acceptedAttemptOrder === null);
+  const dueDate = row.dueDate?.toISOString() ?? null;
   return {
     id: row.id,
     number: row.number,
@@ -207,7 +220,13 @@ export function toInvoice(row: InvoiceRow): Invoice {
     billingContactId: row.billingContactId,
     billingContact: row.billingContact ? toContact(row.billingContact) : undefined,
     issueDate: row.issueDate.toISOString(),
-    dueDate: row.dueDate ? row.dueDate.toISOString() : null,
+    dueDate,
+    ...(row.status === 'BROUILLON' &&
+      row.emailReservation !== undefined && {
+        firstSendDueDate: reservation
+          ? (reservation.firstSendDueDate?.toISOString() ?? dueDate)
+          : firstSendDueDate(dueDate, row.paymentTermDays, quebecCivilDay(new Date())),
+      }),
     notes: row.notes,
     paidAt: row.paidAt ? row.paidAt.toISOString() : null,
     paymentMethod: (row.paymentMethod as PaymentMethod | null) ?? null,
