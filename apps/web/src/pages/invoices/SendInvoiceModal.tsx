@@ -103,9 +103,11 @@ export function SendInvoiceModal({
   const [submitting, setSubmitting] = useState(false);
   const [invalidRecipient, setInvalidRecipient] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [preview, setPreview] = useState<{ fileName: string; load: () => Promise<Blob> } | null>(
-    null,
-  );
+  const [preview, setPreview] = useState<{
+    fileName: string;
+    load: () => Promise<Blob>;
+    onFirstPageRendered?: () => void;
+  } | null>(null);
 
   const options = useMemo(
     () => (mode === 'send' ? invoiceRecipientOptions(invoice) : []),
@@ -151,11 +153,7 @@ export function SendInvoiceModal({
   }, [open, invoice, mode, suggestedRecipient]);
 
   useEffect(() => {
-    if (
-      open &&
-      mode === 'send' &&
-      (isResendPreviewStale(error) || isFirstSendPreviewStale(error))
-    ) {
+    if (open && mode === 'send' && resend.current && isResendPreviewStale(error)) {
       setMessage((current) => updateMessageTotal(current, invoice));
     }
   }, [open, mode, invoice, error]);
@@ -185,22 +183,41 @@ export function SendInvoiceModal({
           ? 'Le PDF a changé. Aucun courriel envoyé. Relisez le nouvel aperçu du PDF joint avant d’envoyer.'
           : null))
       : null;
-  const loadInvoicePdf = async () => {
-    if (mode !== 'send') return fetchInvoicePdfBlob(invoice.id);
+  const openInvoicePdf = () => {
     const request = ++previewRequest.current;
-    const result = resend.current
-      ? { ...(await fetchResendPreview(invoice.id)), dueDate: undefined }
-      : await fetchFirstSendPreview(invoice.id);
-    const { blob, version, totalCents } = result;
-    // Un aperçu fermé ou remplacé ne doit pas invalider la version consultée.
-    if (request === previewRequest.current) {
-      if (result.dueDate !== undefined) setFirstPreview({ version, dueDate: result.dueDate });
-      else resendPreview.current = version;
-      // L’aperçu peut précéder la relecture de la fiche ou suivre une seconde correction.
-      setMessage((current) => updateMessageTotal(current, invoice, totalCents));
-      if (isResendPreviewStale(error) || reread) setError(null);
+    if (mode === 'send' && !resend.current) {
+      // Chaque ouverture garde ses propres données jusqu’au rendu de la première page.
+      let pending: Awaited<ReturnType<typeof fetchFirstSendPreview>> | undefined;
+      setPreview({
+        fileName: invoicePdfName,
+        load: async () => {
+          pending = await fetchFirstSendPreview(invoice.id);
+          return pending.blob;
+        },
+        onFirstPageRendered: () => {
+          if (!pending || request !== previewRequest.current) return;
+          const { version, dueDate, totalCents } = pending;
+          pending = undefined;
+          setFirstPreview({ version, dueDate });
+          setMessage((current) => updateMessageTotal(current, invoice, totalCents));
+          if (reread) setError(null);
+        },
+      });
+      return;
     }
-    return blob;
+    setPreview({
+      fileName: invoicePdfName,
+      load: async () => {
+        if (mode !== 'send') return fetchInvoicePdfBlob(invoice.id);
+        const { blob, version, totalCents } = await fetchResendPreview(invoice.id);
+        if (request === previewRequest.current) {
+          resendPreview.current = version;
+          setMessage((current) => updateMessageTotal(current, invoice, totalCents));
+          if (isResendPreviewStale(error)) setError(null);
+        }
+        return blob;
+      },
+    });
   };
   const changeRecipient = (value: string) => {
     setTo(value);
@@ -293,7 +310,7 @@ export function SendInvoiceModal({
               <dt>Destinataire choisi</dt>
               <dd>{to.trim() || 'Non renseigné'}</dd>
               <dt>Total</dt>
-              <dd>{formatCents(invoice.totalCents)}</dd>
+              <dd>{formatCents(message.totalCents)}</dd>
               <dt>Échéance prévue à l’envoi</dt>
               <dd>
                 {(firstDueDate === undefined ? invoice.dueDate : firstDueDate)?.slice(0, 10) ??
@@ -415,12 +432,7 @@ export function SendInvoiceModal({
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                setPreview({
-                  fileName: invoicePdfName,
-                  load: loadInvoicePdf,
-                })
-              }
+              onClick={openInvoicePdf}
               disabled={submitting}
               aria-label={`Voir le PDF : ${invoicePdfName}`}
               className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-sm text-fg hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
@@ -525,6 +537,7 @@ export function SendInvoiceModal({
         <AttachmentPreviewDialog
           fileName={preview.fileName}
           load={preview.load}
+          onFirstPageRendered={preview.onFirstPageRendered}
           onClose={() => {
             previewRequest.current++;
             setPreview(null);

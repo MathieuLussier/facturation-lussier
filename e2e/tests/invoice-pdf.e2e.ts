@@ -452,6 +452,80 @@ test('le premier envoi exige de relire un aperçu périmé sans perdre la saisie
   );
 });
 
+for (const interruption of ['échec PDF.js', 'fermeture anticipée', 'montant concurrent']) {
+  test(`premier envoi après 409 — ${interruption}`, async ({ page }) => {
+    const { sends, endpoint } = await openInvoice(page, { changeDue: true });
+    await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+    const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+    await composer.getByLabel('À', { exact: true }).fill('test@example.invalid');
+    const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+    await send.click();
+    await expect(composer.getByRole('alert')).toContainText('Relisez le nouvel aperçu');
+    const open = composer.getByRole('button', { name: /Voir le PDF/ });
+    const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
+    const close = viewer.getByRole('button', { name: 'Fermer l’aperçu' });
+    const summary = composer.getByRole('region', { name: 'Récapitulatif avant envoi' });
+    const body = composer.locator('textarea');
+    const serve = (version: string, total: number, bytes: Buffer) =>
+      page.route(
+        `**${endpoint}/first-send-pdf`,
+        (route) =>
+          route.fulfill({
+            contentType: 'application/pdf',
+            headers: {
+              'X-First-Send-Preview': version.repeat(64),
+              'X-First-Send-Total-Cents': String(total),
+              'X-First-Send-Due-Date': '2027-01-08T00:00:00.000Z',
+            },
+            body: bytes,
+          }),
+        { times: 1 },
+      );
+
+    if (interruption !== 'montant concurrent') {
+      const early = interruption === 'fermeture anticipée';
+      if (early) {
+        // Suspendre la lecture du blob déjà reçu, puis la terminer après fermeture.
+        await page.evaluate(() => {
+          const read = Blob.prototype.arrayBuffer;
+          Blob.prototype.arrayBuffer = async function () {
+            Blob.prototype.arrayBuffer = read;
+            document.body.dataset.reading = 'yes';
+            await new Promise((resolve) =>
+              window.addEventListener('resume-pdf', resolve, { once: true }),
+            );
+            return read.call(this);
+          };
+        });
+      }
+      await serve('c', 34500, early ? pdf : Buffer.from('%PDF-1.7 invalide'));
+      await open.click();
+      if (early) await expect(page.locator('body')).toHaveAttribute('data-reading', 'yes');
+      else await expect(viewer.getByRole('alert')).toBeVisible();
+      await close.click();
+      if (early) await page.evaluate(() => window.dispatchEvent(new Event('resume-pdf')));
+      await expect(send).toBeHidden();
+      await expect(body).toHaveValue(/114,97/);
+      await expect(summary).toContainText('114,97');
+    }
+
+    await serve('d', 22995, pdf);
+    await open.click();
+    await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+    await close.click();
+    await expect(body).toHaveValue(/229,95/);
+    await expect(summary).toContainText('229,95');
+    expect(sends).toHaveLength(1);
+    await send.click();
+    await expect(composer).toBeHidden();
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({
+      firstSendPreview: 'd'.repeat(64),
+      body: expect.stringMatching(/229,95/),
+    });
+  });
+}
+
 test('le renvoi transmet la version du PDF consulté dans le composeur', async ({ page }) => {
   const { calls, endpoint, sends } = await openInvoice(page, { sent: true });
   const composer = await editComposer(page);
