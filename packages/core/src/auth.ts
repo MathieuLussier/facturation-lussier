@@ -47,6 +47,7 @@ export interface LoginRequest {
   email: string;
   password: string;
   code?: string;
+  rememberMe?: boolean;
 }
 
 /**
@@ -60,6 +61,8 @@ export interface AuthTokens {
   resumeProof: string;
   /** Durée de vie de l'access token en secondes. */
   expiresInSec: number;
+  /** Dernier accès d’une session persistante, sans renouvellement anticipé. */
+  sessionEndsInMs?: number;
 }
 
 /** Réponse du endpoint GET /auth/me — identique à AuthUser. */

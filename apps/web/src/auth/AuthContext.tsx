@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { AuthUser } from '@facturation/core';
+import type { AuthTokens, AuthUser, LoginRequest } from '@facturation/core';
 import { useLocation } from 'react-router-dom';
 import {
   clearAccessSession,
@@ -34,7 +34,7 @@ export interface AuthContextValue {
   status: AuthStatus;
   logoutUnconfirmed: boolean;
   automaticRenewalAvailable: boolean;
-  login: (email: string, password: string, code?: string) => Promise<void>;
+  login: (credentials: LoginRequest) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -56,6 +56,7 @@ const SESSION_KEY = 'facturation.auth.logout';
 const TAB_SESSION_KEY = 'facturation.auth.resume';
 const HISTORY_LOGOUT_KEY = 'facturation.auth.logoutUnconfirmed';
 const SESSION_COOKIE_LOCK = 'facturation.auth.cookie';
+const MAX_TIMER_MS = 2_147_483_647;
 type LogoutMarker = 'unconfirmed' | 'confirmed';
 type TabSessionMarker = LogoutMarker | 'reconnect' | `resume:${string}`;
 type BrowserResume = { generation: string; resumeProof: string };
@@ -251,15 +252,33 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return true;
   }, [clearIdentity]);
 
-  const scheduleRefresh = useCallback((expiresInSec: number) => {
+  const scheduleRefresh = useCallback(({ expiresInSec, sessionEndsInMs }: AuthTokens) => {
     if (refreshTimerRef.current) {
       clearTimeout(refreshTimerRef.current);
+    }
+    if (sessionEndsInMs !== undefined) {
+      // Aucun successeur ne prolongerait cet accès. Invalider aussi une
+      // réponse /me encore en vol lors de la reprise dans un nouvel onglet.
+      const expire = (remainingMs: number) => {
+        // Un délai de 30 jours dépasse la plage de setTimeout.
+        if (remainingMs > MAX_TIMER_MS) {
+          refreshTimerRef.current = setTimeout(() => expire(remainingMs - MAX_TIMER_MS), MAX_TIMER_MS);
+          return;
+        }
+        refreshTimerRef.current = setTimeout(() => {
+          authGeneration.current += 1;
+          refreshBlocked.current = true;
+          clearIdentity();
+        }, remainingMs);
+      };
+      expire(sessionEndsInMs);
+      return;
     }
     if (!navigator.locks) return;
     refreshTimerRef.current = setTimeout(() => {
       void performRefreshRef.current?.();
     }, refreshDelayMs(expiresInSec));
-  }, []);
+  }, [clearIdentity]);
 
   const performRefresh = useCallback(async (resume?: BrowserResume): Promise<string | null> => {
     if (!checkSharedSession() || refreshBlocked.current) {
@@ -294,7 +313,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         return null;
       }
       setAccessToken(tokens.accessToken);
-      scheduleRefresh(tokens.expiresInSec);
+      scheduleRefresh(tokens);
       return tokens.accessToken;
     }));
     inFlightRefreshRef.current = run;
@@ -374,7 +393,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [authenticateIdentity, checkSharedSession, clearIdentity, performRefresh]);
 
   const login = useCallback(
-    (email: string, password: string, code?: string): Promise<void> => {
+    (credentials: LoginRequest): Promise<void> => {
       checkSharedSession();
       const generation = ++authGeneration.current;
       refreshBlocked.current = true;
@@ -383,7 +402,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       return withSessionCookie(async () => {
         if (!isCurrent()) return;
-        const tokens = await apiLogin({ email, password, code });
+        const tokens = await apiLogin(credentials);
         if (!isCurrent()) return;
 
         const session = newBrowserSession(null, tokens.resumeProof);
@@ -399,7 +418,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           refreshBlocked.current = false;
           if (markerPersisted && tabGuardPersisted) reloadGeneration.current = session.generation;
           authenticateIdentity(userData, markerPersisted ? session : undefined);
-          scheduleRefresh(tokens.expiresInSec);
+          scheduleRefresh(tokens);
         } catch (error) {
           if (isCurrent()) clearIdentity();
           throw error;

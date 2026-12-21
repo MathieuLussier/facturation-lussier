@@ -16,10 +16,12 @@ import { claimAccountEmail } from './account-email';
 import { PrismaService } from '../prisma/prisma.service';
 
 const SALT_ROUNDS = 12;
+const REMEMBER_SECONDS = 30 * 24 * 60 * 60;
 
-interface TokenPair {
+export interface TokenPair {
   tokens: AuthTokens;
   refreshToken: string;
+  fixedExpiry?: Date;
 }
 
 type RefreshProof = { accessToken: string } | { resumeProof: string };
@@ -58,7 +60,7 @@ export class AuthService {
     this.refreshTtl = Number(this.config.get<string>('REFRESH_TTL') ?? '604800');
   }
 
-  /** TTL (secondes) du refresh token — source unique pour le cookie et le JWT. */
+  /** Durée glissante du cookie des sessions ordinaires, en secondes. */
   get refreshTtlSeconds(): number {
     return this.refreshTtl;
   }
@@ -75,7 +77,7 @@ export class AuthService {
   // Connexion
   // ---------------------------------------------------------------------------
 
-  async login(email: string, password: string, code?: string): Promise<TokenPair> {
+  async login(email: string, password: string, code?: string, rememberMe = false): Promise<TokenPair> {
     const user = await this.prisma.client.user.findUnique({
       where: { email: email.toLowerCase() },
     });
@@ -115,12 +117,21 @@ export class AuthService {
         await tx.user.update({ where: { id: current.id }, data });
       }
 
-      const now = new Date();
+      // Les JWT et Expires ont une précision d’une seconde. Arrondir vers
+      // le bas une seule fois, après validation de tous les facteurs.
+      const now = new Date(Date.now());
+      const fixedExpiry = rememberMe === true && !devEmptyPasswordLogin
+        ? new Date((Math.floor(now.getTime() / 1000) + REMEMBER_SECONDS) * 1000)
+        : undefined;
       await tx.authSession.deleteMany({ where: { userId: user.id, expiresAt: { lte: now } } });
       const session = await tx.authSession.create({
-        data: { userId: user.id, expiresAt: this.sessionExpiry(now) },
+        data: {
+          userId: user.id,
+          remembered: !!fixedExpiry,
+          expiresAt: fixedExpiry ?? this.sessionExpiry(now),
+        },
       });
-      return this.issueTokenPair(tx, user.id, session.id, now);
+      return this.issueTokenPair(tx, user.id, session.id, now, fixedExpiry);
     });
   }
 
@@ -164,7 +175,12 @@ export class AuthService {
       const user = await tx.user.findFirst({
         where: {
           id, isActive: true,
-          authSessions: { some: { id: session.sessionId, revokedAt: null } },
+          authSessions: {
+            some: {
+              id: session.sessionId, revokedAt: null,
+              OR: [{ remembered: false }, { expiresAt: { gt: new Date(Date.now()) } }],
+            },
+          },
         },
       });
       if (!user || (activation && user.passwordHash !== verifiedHash)) {
@@ -195,21 +211,24 @@ export class AuthService {
         : previousSession === stored.sessionId;
       if (!matches) return null;
 
-      const now = new Date();
+      const now = new Date(Date.now());
       if (stored.consumedAt) {
         await this.revokeSessions(tx, userId, stored.sessionId);
         return null;
       }
 
       await tx.refreshToken.update({ where: { id: stored.id }, data: { consumedAt: now } });
-      await tx.authSession.update({
-        where: { id: stored.sessionId },
-        data: { expiresAt: this.sessionExpiry(now) },
-      });
+      const fixedExpiry = stored.session.remembered ? stored.session.expiresAt : undefined;
+      if (!fixedExpiry) {
+        await tx.authSession.update({
+          where: { id: stored.sessionId },
+          data: { expiresAt: this.sessionExpiry(now) },
+        });
+      }
       await tx.refreshToken.deleteMany({
         where: { sessionId: stored.sessionId, expiresAt: { lte: now } },
       });
-      return this.issueTokenPair(tx, userId, stored.sessionId, now);
+      return this.issueTokenPair(tx, userId, stored.sessionId, now, fixedExpiry);
     });
 
     // La révocation doit être validée en base avant de répondre 401.
@@ -301,16 +320,20 @@ export class AuthService {
           select: {
             userId: true,
             revokedAt: true,
+            remembered: true,
+            expiresAt: true,
             user: { select: { isActive: true } },
           },
         },
       },
     });
+    const now = Date.now();
     if (
       !stored ||
       stored.session.userId !== userId ||
       !stored.session.user.isActive ||
-      stored.expiresAt <= new Date()
+      stored.expiresAt.getTime() <= now ||
+      (stored.session.remembered && stored.session.expiresAt.getTime() <= now)
     ) {
       return null;
     }
@@ -332,27 +355,36 @@ export class AuthService {
     userId: string,
     sessionId: string,
     now: Date,
+    fixedExpiry?: Date,
   ): Promise<TokenPair> {
+    // Fixer iat pour que franchir une seconde entre les signatures ne
+    // décale jamais exp, même pour la dernière rotation.
+    const issuedAt = Math.floor(now.getTime() / 1000);
+    const timestamp = fixedExpiry ? { iat: issuedAt } : {};
+    const refreshTtl = fixedExpiry ? fixedExpiry.getTime() / 1000 - issuedAt : this.refreshTtl;
+    const accessTtl = fixedExpiry ? Math.min(this.accessTtl, refreshTtl) : this.accessTtl;
+    if (refreshTtl <= 0) throw new UnauthorizedException('Session expirée');
     const accessToken = this.jwtService.sign(
-      { sub: userId, sid: sessionId },
-      { secret: this.accessSecret, expiresIn: `${this.accessTtl}s` },
+      { sub: userId, sid: sessionId, ...timestamp },
+      { secret: this.accessSecret, expiresIn: `${accessTtl}s` },
     );
     const refreshToken = this.jwtService.sign(
-      { sub: userId, jti: crypto.randomUUID() },
-      { secret: this.refreshSecret, expiresIn: `${this.refreshTtl}s` },
+      { sub: userId, jti: crypto.randomUUID(), ...timestamp },
+      { secret: this.refreshSecret, expiresIn: `${refreshTtl}s` },
     );
 
     await tx.refreshToken.create({
       data: {
         sessionId,
         tokenHash: hashToken(refreshToken),
-        expiresAt: new Date(now.getTime() + this.refreshTtl * 1000),
+        expiresAt: fixedExpiry ?? new Date(now.getTime() + this.refreshTtl * 1000),
       },
     });
 
     return {
-      tokens: { accessToken, expiresInSec: this.accessTtl, resumeProof: this.resumeProof(sessionId) },
+      tokens: { accessToken, expiresInSec: accessTtl, resumeProof: this.resumeProof(sessionId) },
       refreshToken,
+      fixedExpiry,
     };
   }
 

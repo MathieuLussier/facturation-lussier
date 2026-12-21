@@ -46,6 +46,29 @@ npm run dev
 
 L'app est servie sur http://localhost:4000 (le web proxifie `/api` vers `:4001`).
 
+## Durée de connexion
+
+La case **Rester connecté** est décochée par défaut. Le choix peut encore
+être modifié à l’écran du second facteur. Seule une connexion complète
+avec la case cochée fixe une échéance de 30 jours (30 × 24 h, arrondie
+à la seconde inférieure). Le raccourci local sans mot de passe en est exclu.
+
+Sur le même profil de navigateur, la reprise après fermeture utilise le
+cookie HttpOnly et la preuve de la même session, avec les verrous entre
+onglets habituels. L’application ne conserve ni mot de passe ni code.
+Chaque rotation garde la même échéance. Un accès reste limité à
+`ACCESS_TTL` et au temps restant. Déconnexion, révocation et réinitialisation
+du mot de passe invalident la session. Un autre profil ou une session expirée
+exige une nouvelle connexion avec le second facteur si le compte l’utilise.
+
+La migration additive `20261221010000_remember_session` ajoute
+`auth_sessions.remembered` avec la valeur par défaut `false`. Les sessions
+existantes et les connexions sans la case conservent le renouvellement
+glissant (`REFRESH_TTL`, sept jours par défaut), y compris après fermeture.
+Appliquer la migration avant la nouvelle API et remplacer toutes les anciennes
+instances avant d’activer la case. Avant de revenir à une ancienne API,
+révoquer les sessions mémorisées car elle ignorerait leur échéance fixe.
+
 ## Scripts
 
 ```bash

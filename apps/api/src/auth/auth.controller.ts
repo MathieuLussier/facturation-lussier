@@ -19,7 +19,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { ExtractJwt } from 'passport-jwt';
 import type { AuthTokens, MeResponse } from '@facturation/core';
-import { AuthService } from './auth.service';
+import { AuthService, type TokenPair } from './auth.service';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
 import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
@@ -88,11 +88,9 @@ export class AuthController {
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthTokens> {
-    const { tokens, refreshToken } = await this.authService.login(dto.email, dto.password, dto.code);
+    const pair = await this.authService.login(dto.email, dto.password, dto.code, dto.rememberMe);
 
-    this.setRefreshCookie(res, refreshToken);
-
-    return tokens;
+    return this.sendTokens(res, pair);
   }
 
   @Get('totp')
@@ -150,11 +148,9 @@ export class AuthController {
       : resumeProof && !req.get('Authorization') ? { resumeProof }
         : null;
     if (!proof) throw new UnauthorizedException('Preuve de renouvellement manquante ou invalide');
-    const { tokens, refreshToken } = await this.authService.refresh(rawToken, proof);
+    const pair = await this.authService.refresh(rawToken, proof);
 
-    this.setRefreshCookie(res, refreshToken);
-
-    return tokens;
+    return this.sendTokens(res, pair);
   }
 
   // ---------------------------------------------------------------------------
@@ -213,17 +209,26 @@ export class AuthController {
   // Helpers cookie
   // ---------------------------------------------------------------------------
 
-  private setRefreshCookie(res: Response, token: string): void {
+  private sendTokens(res: Response, pair: TokenPair): AuthTokens {
+    const { tokens, refreshToken, fixedExpiry } = pair;
     const secure = this.config.get<string>('COOKIE_SECURE') === 'true';
-    const maxAge = this.authService.refreshTtlSeconds * 1000;
+    if (fixedExpiry) {
+      const remainingMs = fixedExpiry.getTime() - Date.now();
+      if (remainingMs <= 0) throw new UnauthorizedException('Session expirée');
+      if (remainingMs <= tokens.expiresInSec * 1000) {
+        tokens.sessionEndsInMs = remainingMs;
+      }
+    }
 
-    res.cookie(REFRESH_COOKIE, token, {
+    res.cookie(REFRESH_COOKIE, refreshToken, {
       httpOnly: true,
       secure,
       sameSite: 'lax',
       path: COOKIE_PATH,
-      maxAge,
+      // Max-Age est relatif à la réception et prime sur Expires.
+      ...(fixedExpiry ? { expires: fixedExpiry } : { maxAge: this.authService.refreshTtlSeconds * 1000 }),
     });
+    return tokens;
   }
 
   private clearRefreshCookie(res: Response): void {

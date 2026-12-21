@@ -65,6 +65,8 @@ model User {
 model AuthSession {
   id            String         @id @default(cuid())
   userId        String
+  // Pour une session mémorisée, expiresAt est fixé à la connexion.
+  remembered    Boolean        @default(false)
   expiresAt     DateTime
   revokedAt     DateTime?
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)

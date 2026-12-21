@@ -197,6 +197,7 @@ test('la réinitialisation depuis Utilisateurs coupe une session ouverte dans un
     await member.goto('/login');
     await member.locator('#email').fill(email);
     await member.locator('#password').fill(password);
+    await member.getByRole('checkbox', { name: /Rester connecté/ }).check();
     await member.getByRole('button', { name: 'Se connecter' }).click();
     await expect(member.getByRole('button', { name: 'Déconnexion' })).toBeVisible();
 
