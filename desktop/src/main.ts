@@ -12,7 +12,6 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 import { URL } from 'node:url';
 import log from 'electron-log';
-import { autoUpdater } from 'electron-updater';
 import { config } from './config';
 import { listScanDevices, performScan, type ScanOptions } from './scan/index';
 
@@ -105,8 +104,8 @@ if (!gotLock) {
       if (mainWindow === null) createWindow();
     });
 
-    if (app.isPackaged) {
-      setupAutoUpdater();
+    if (app.isPackaged && !config.localTest) {
+      void setupAutoUpdater();
     }
   });
 }
@@ -205,7 +204,8 @@ async function printInvoicePdf(viewer: BrowserWindow): Promise<void> {
 }
 
 // ── Mises à jour automatiques (prod packagée uniquement) ───────────────────
-function setupAutoUpdater(): void {
+async function setupAutoUpdater(): Promise<void> {
+  const { autoUpdater } = await import('electron-updater');
   autoUpdater.logger = log;
   log.transports.file.level = 'info';
 
