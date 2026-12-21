@@ -12,6 +12,9 @@
  */
 
 import 'reflect-metadata';
+import jsQR from 'jsqr';
+import sharp from 'sharp';
+import { TOTP, URI } from 'otpauth';
 import { Test } from '@nestjs/testing';
 import { CanActivate, ExecutionContext, ValidationPipe, type INestApplication } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
@@ -60,6 +63,20 @@ function extractCookie(res: HttpResponse, name: string): string | null {
     if (key?.trim() === name) return value?.trim() ?? null;
   }
   return null;
+}
+
+async function scanPairing(api: ReturnType<typeof request>, auth: string) {
+  const { body } = await api.post('/auth/totp/setup').set('Authorization', auth)
+    .expect(201).expect('Cache-Control', 'no-store');
+  const { qr, setup } = body as { qr: string; setup: string };
+  const png = Buffer.from(qr.split(',')[1], 'base64');
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const decoded = jsQR(new Uint8ClampedArray(data), info.width, info.height);
+  if (!decoded) throw new Error('QR illisible');
+  const otp = URI.parse(decoded.data);
+  if (!(otp instanceof TOTP)) throw new Error('QR incompatible');
+  expect([otp.issuer, otp.algorithm, otp.digits, otp.period]).toEqual(['Lussier Facturation', 'SHA1', 6, 30]);
+  return { setup, otp };
 }
 
 async function buildApp(bypassThrottler = false): Promise<{ app: INestApplication; authService: AuthService }> {
@@ -123,6 +140,152 @@ describe('Auth e2e', () => {
   // -------------------------------------------------------------------------
   // POST /auth/login
   // -------------------------------------------------------------------------
+
+  it('laisse un appairage abandonné, expiré ou ouvert dans une autre session sans effet', async () => {
+    const email = `abandon-${Date.now()}@example.invalid`;
+    const password = 'Fictif-abandon-82';
+    const user = await authService.createUser({ email, password, name: 'Test 82', role: 'ADMIN' });
+    const db = app.get(PrismaService).client;
+    const api = request(app.getHttpServer());
+    const login = async () => {
+      const { body } = await api.post('/auth/login').send({ email, password }).expect(200);
+      return 'Bearer ' + (body as { accessToken: string }).accessToken;
+    };
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await api.post('/auth/totp/setup').expect(401);
+      const first = await login();
+      const { setup, otp } = await scanPairing(api, first);
+      const second = await login();
+      const confirm = (auth: string) => api.post('/auth/totp/confirm')
+        .set('Authorization', auth).send({ setup, code: otp.generate(), currentPassword: password });
+      await confirm(second).expect(400);
+      clock.mockReturnValue(Date.now() + 601_000);
+      await confirm(first).expect(400);
+      await api.get('/auth/totp').set('Authorization', first).expect(200, { enabled: false });
+      await login();
+    } finally {
+      clock.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  }, 30_000);
+
+  it('exige le mot de passe actuel et le nouveau code sans modifier la session en cas de refus', async () => {
+    const email = `confirmation-${Date.now()}@example.invalid`;
+    const password = 'Fictif-confirmation-82';
+    const user = await authService.createUser({ email, password, name: 'Test 82', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const api = request(app.getHttpServer());
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const { body } = await api.post('/auth/login').send({ email, password }).expect(200);
+      const auth = 'Bearer ' + (body as { accessToken: string }).accessToken;
+      const { setup, otp } = await scanPairing(api, auth);
+      const confirm = (currentPassword?: string) => api.post('/auth/totp/confirm')
+        .set('Authorization', auth).send({ setup, code: otp.generate(), currentPassword });
+      for (const value of [undefined, '', 'Fictif-incorrect-82']) {
+        const refused = await confirm(value).expect(400);
+        expect(refused.body).not.toHaveProperty('codes');
+        expect(extractCookie(refused, 'refresh_token')).toBeNull();
+        await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: false });
+        const state = await db.user.findUniqueOrThrow({
+          where: { id: user.id },
+          select: {
+            totpSecret: true, totpLastCounter: true, recoveryHashes: true,
+            authSessions: { select: { revokedAt: true } },
+          },
+        });
+        expect(state).toEqual({
+          totpSecret: null, totpLastCounter: null, recoveryHashes: [],
+          authSessions: [{ revokedAt: null }],
+        });
+      }
+      await confirm(password).expect(201);
+      await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: true });
+    } finally {
+      clock.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  }, 30_000);
+
+  it('lie le TOTP, les secours et leur rotation au compte, même après réinitialisation', async () => {
+    const email = `totp-${Date.now()}@example.invalid`;
+    let password = 'Test-totp-82';
+    const user = await authService.createUser({ email, password, name: 'Test 82', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const api = request(app.getHttpServer());
+    const mail = jest.spyOn(app.get(MailService), 'sendPasswordReset').mockResolvedValue(undefined);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const login = (code?: string) => api.post('/auth/login').send({ email, password, code });
+    const sessions = () => db.authSession.count({ where: { userId: user.id } });
+    try {
+      const initial = await login().expect(200);
+      const auth = 'Bearer ' + (initial.body as { accessToken: string }).accessToken;
+      const { setup, otp } = await scanPairing(api, auth);
+      expect(otp.label).toBe(email);
+      const first = otp.generate();
+      const wrong = first === '000000' ? '111111' : '000000';
+      const confirm = (code: string) => api.post('/auth/totp/confirm')
+        .set('Authorization', auth).send({ setup, code, currentPassword: password });
+      await confirm(wrong).expect(400);
+      await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: false });
+      const enabled = await confirm(first).expect(201).expect('Cache-Control', 'no-store');
+      const { codes } = enabled.body as { codes: string[] };
+      expect(new Set(codes).size).toBe(10);
+      await confirm(first).expect(409);
+      await api.post('/auth/totp/setup').set('Authorization', auth).expect(409);
+      await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: true });
+      await api.get('/auth/me').set('Authorization', auth).expect(200, user);
+      const stored = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(stored.totpSecret?.includes(otp.secret.base32)).toBe(false);
+      expect(stored.recoveryHashes.some((hash) => codes.includes(hash))).toBe(false);
+      expect(mail).not.toHaveBeenCalled();
+
+      const pending = await login().expect(401);
+      expect((pending.body as { code: string }).code).toBe('TOTP_REQUIRED');
+      expect(extractCookie(pending, 'refresh_token')).toBeNull();
+      expect(pending.body).not.toHaveProperty('accessToken');
+      expect(pending.body).not.toHaveProperty('resumeProof');
+      await login(wrong).expect(401);
+      await login(first).expect(401);
+      clock.mockReturnValue(Date.now() + 30_000);
+      // Deux fenêtres distinctes peuvent produire les mêmes six chiffres.
+      while (otp.generate() === first) clock.mockReturnValue(Date.now() + 30_000);
+      await login(first).expect(401);
+      expect(await sessions()).toBe(1);
+      const valid = otp.generate();
+      await login(valid).expect(200);
+      await login(valid).expect(401);
+
+      const concurrent = await Promise.all([login(codes[0]), login(codes[0])]);
+      expect(concurrent.map((r) => r.status).sort()).toEqual([200, 401]);
+      await login(codes[0]).expect(401);
+      const rotate = (code: string) => api.post('/auth/totp/recovery-codes')
+        .set('Authorization', auth).send({ code });
+      await rotate(valid).expect(400);
+      await login(codes[1]).expect(200);
+      clock.mockReturnValue(Date.now() + 30_000);
+      const rotated = await rotate(otp.generate()).expect(201).expect('Cache-Control', 'no-store');
+      const next = (rotated.body as { codes: string[] }).codes;
+      await login(codes[2]).expect(401);
+      expect(mail).not.toHaveBeenCalled();
+
+      await api.post('/auth/password-reset/request').send({ email }).expect(204);
+      password = 'Test-nouveau-82';
+      await api.post('/auth/password-reset/confirm')
+        .send({ token: mail.mock.calls[0][1], password }).expect(204);
+      await api.get('/auth/totp').set('Authorization', auth).expect(401);
+      await login().expect(401);
+      await login(next[0]).expect(200);
+      await login(next[0]).expect(401);
+      clock.mockReturnValue(Date.now() + 30_000);
+      await login(otp.generate()).expect(200);
+    } finally {
+      clock.mockRestore();
+      mail.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  }, 30_000);
 
   it('réinitialise un compte admissible et révoque ses sessions à la confirmation', async () => {
     const email = `reset-${Date.now()}@example.invalid`;

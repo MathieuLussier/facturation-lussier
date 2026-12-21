@@ -6,6 +6,7 @@ import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AppLayout } from './components/AppLayout';
 import { ToastProvider } from './components/Toast';
 import { ConfirmProvider } from './components/Confirm';
+import { AccountPage } from './pages/AccountPage';
 import { HomePage } from './pages/HomePage';
 import { PasswordResetPage } from './pages/PasswordResetPage';
 import { LoginPage } from './pages/LoginPage';
@@ -67,6 +68,7 @@ const app = (
               }
             >
               <Route path="/" element={<HomePage />} />
+              <Route path="/compte" element={<AccountPage />} />
               <Route path="/clients" element={<ClientsPage />} />
               <Route path="/clients/:id" element={<ClientDetailPage />} />
               <Route path="/achats" element={<PurchasesPage />} />

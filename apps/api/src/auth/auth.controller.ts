@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Logger,
@@ -23,6 +24,7 @@ import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
 import { MailService, PasswordResetNotDelivered } from '../mail/mail.service';
 import { ConfirmPasswordResetDto, RequestPasswordResetDto } from './dto/password-reset.dto';
+import { TotpCodeDto, TotpConfirmDto } from './dto/totp.dto';
 import { LoginDto } from './dto/login.dto';
 import type { AuthenticatedSession } from './jwt.strategy';
 
@@ -86,11 +88,41 @@ export class AuthController {
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthTokens> {
-    const { tokens, refreshToken } = await this.authService.login(dto.email, dto.password);
+    const { tokens, refreshToken } = await this.authService.login(dto.email, dto.password, dto.code);
 
     this.setRefreshCookie(res, refreshToken);
 
     return tokens;
+  }
+
+  @Get('totp')
+  @Header('Cache-Control', 'no-store')
+  totpStatus(@CurrentUser() session: AuthenticatedSession) {
+    return this.authService.totpStatus(session.id);
+  }
+
+  @Post('totp/setup')
+  @UseGuards(ThrottlerGuard)
+  @Header('Cache-Control', 'no-store')
+  beginTotp(@CurrentUser() session: AuthenticatedSession) {
+    return this.authService.beginTotp(session);
+  }
+
+  @Post('totp/confirm')
+  @UseGuards(ThrottlerGuard)
+  @Header('Cache-Control', 'no-store')
+  confirmTotp(@CurrentUser() session: AuthenticatedSession, @Body() dto: TotpConfirmDto) {
+    return this.authService.issueRecoveryCodes(session, dto.code, {
+      setup: dto.setup,
+      currentPassword: dto.currentPassword,
+    });
+  }
+
+  @Post('totp/recovery-codes')
+  @UseGuards(ThrottlerGuard)
+  @Header('Cache-Control', 'no-store')
+  regenerateCodes(@CurrentUser() session: AuthenticatedSession, @Body() dto: TotpCodeDto) {
+    return this.authService.issueRecoveryCodes(session, dto.code);
   }
 
   // ---------------------------------------------------------------------------

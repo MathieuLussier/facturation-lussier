@@ -34,7 +34,7 @@ export interface AuthContextValue {
   status: AuthStatus;
   logoutUnconfirmed: boolean;
   automaticRenewalAvailable: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, code?: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -374,7 +374,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [authenticateIdentity, checkSharedSession, clearIdentity, performRefresh]);
 
   const login = useCallback(
-    (email: string, password: string): Promise<void> => {
+    (email: string, password: string, code?: string): Promise<void> => {
       checkSharedSession();
       const generation = ++authGeneration.current;
       refreshBlocked.current = true;
@@ -383,7 +383,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       return withSessionCookie(async () => {
         if (!isCurrent()) return;
-        const tokens = await apiLogin({ email, password });
+        const tokens = await apiLogin({ email, password, code });
         if (!isCurrent()) return;
 
         const session = newBrowserSession(null, tokens.resumeProof);
