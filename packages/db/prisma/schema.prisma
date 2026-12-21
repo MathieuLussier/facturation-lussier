@@ -253,6 +253,8 @@ model InvoiceEmailReservation {
   acceptedAt           DateTime?
   acceptedRecipients   String[] @default([])
   acceptedSubject      String?
+  /** Échéance du premier PDF accepté. Null pour les anciennes réservations. */
+  firstSendDueDate     DateTime?
   /** Instantané du renvoi corrigé accepté, jusqu’à publication de sa trace. */
   resendTotalCents     Int?
   resendPreviousDueDate DateTime?

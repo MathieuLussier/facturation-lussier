@@ -7,10 +7,16 @@ import {
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
 import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
-import { invoiceSendError, isResendPreviewStale, resendWarning } from '../../lib/invoice-errors';
+import {
+  invoiceSendError,
+  isFirstSendPreviewStale,
+  isResendPreviewStale,
+  resendWarning,
+} from '../../lib/invoice-errors';
 import { invoiceRecipientOptions, recipientEmail } from '../../lib/invoice-recipient';
 import { invoiceSendWarning } from '../../lib/invoice-view';
 import {
+  fetchFirstSendPreview,
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
   fetchResendPreview,
@@ -88,6 +94,7 @@ export function SendInvoiceModal({
   const initializedFor = useRef<string | null>(null);
   const resend = useRef(false);
   const resendPreview = useRef<string | undefined>(undefined);
+  const [firstPreview, setFirstPreview] = useState<{ version: string; dueDate: string | null }>();
   const previewRequest = useRef(0);
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
@@ -130,6 +137,7 @@ export function SendInvoiceModal({
     initializedFor.current = draftKey;
     previewRequest.current++;
     resendPreview.current = undefined;
+    setFirstPreview(undefined);
     resend.current = invoice.status === 'ENVOYEE';
     const ref = refLabel(invoice);
     setTo(suggestedRecipient ?? '');
@@ -143,7 +151,11 @@ export function SendInvoiceModal({
   }, [open, invoice, mode, suggestedRecipient]);
 
   useEffect(() => {
-    if (open && mode === 'send' && resend.current && isResendPreviewStale(error)) {
+    if (
+      open &&
+      mode === 'send' &&
+      (isResendPreviewStale(error) || isFirstSendPreviewStale(error))
+    ) {
       setMessage((current) => updateMessageTotal(current, invoice));
     }
   }, [open, mode, invoice, error]);
@@ -163,20 +175,30 @@ export function SendInvoiceModal({
   const missingDays =
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
+  const firstDueDate = firstPreview ? firstPreview.dueDate : invoice.firstSendDueDate;
+  const reread = isFirstSendPreviewStale(error);
   const sendWarning =
     mode === 'send'
-      ? (resendWarning(error, invoice.resendFinalizationPending) ?? invoiceSendWarning(invoice))
+      ? (resendWarning(error, invoice.resendFinalizationPending) ??
+        invoiceSendWarning(invoice) ??
+        (reread
+          ? 'Le PDF a changé. Aucun courriel envoyé. Relisez le nouvel aperçu du PDF joint avant d’envoyer.'
+          : null))
       : null;
   const loadInvoicePdf = async () => {
-    if (mode !== 'send' || !resend.current) return fetchInvoicePdfBlob(invoice.id);
+    if (mode !== 'send') return fetchInvoicePdfBlob(invoice.id);
     const request = ++previewRequest.current;
-    const { blob, version, totalCents } = await fetchResendPreview(invoice.id);
+    const result = resend.current
+      ? { ...(await fetchResendPreview(invoice.id)), dueDate: undefined }
+      : await fetchFirstSendPreview(invoice.id);
+    const { blob, version, totalCents } = result;
     // Un aperçu fermé ou remplacé ne doit pas invalider la version consultée.
     if (request === previewRequest.current) {
-      resendPreview.current = version;
+      if (result.dueDate !== undefined) setFirstPreview({ version, dueDate: result.dueDate });
+      else resendPreview.current = version;
       // L’aperçu peut précéder la relecture de la fiche ou suivre une seconde correction.
       setMessage((current) => updateMessageTotal(current, invoice, totalCents));
-      if (isResendPreviewStale(error)) setError(null);
+      if (isResendPreviewStale(error) || reread) setError(null);
     }
     return blob;
   };
@@ -205,6 +227,10 @@ export function SendInvoiceModal({
           ...payload,
           resend: resend.current,
           resendPreview: resendPreview.current,
+          ...(isDraftSend && {
+            expectedFirstSendDueDate: firstDueDate,
+            firstSendPreview: firstPreview?.version,
+          }),
         });
       } else {
         await sendInvoiceReminder(invoice.id, payload);
@@ -212,6 +238,7 @@ export function SendInvoiceModal({
       onSent();
       onClose();
     } catch (err) {
+      if (isFirstSendPreviewStale(err)) setFirstPreview(undefined);
       setError(err);
       if (mode === 'send') onSendFailed?.();
     } finally {
@@ -267,6 +294,11 @@ export function SendInvoiceModal({
               <dd>{to.trim() || 'Non renseigné'}</dd>
               <dt>Total</dt>
               <dd>{formatCents(invoice.totalCents)}</dd>
+              <dt>Échéance prévue à l’envoi</dt>
+              <dd>
+                {(firstDueDate === undefined ? invoice.dueDate : firstDueDate)?.slice(0, 10) ??
+                  'Aucune'}
+              </dd>
               <dt>Lignes de travail identifiées</dt>
               <dd>
                 {invoice.lines.filter((line) => line.workPeriod || line.workTicket).length} sur{' '}
@@ -395,7 +427,9 @@ export function SendInvoiceModal({
             >
               <Eye className="h-4 w-4 text-muted" aria-hidden="true" />
               <span className="max-w-[14rem] truncate">{invoicePdfName}</span>
-              <span className="text-xs text-muted">PDF · toujours joint</span>
+              <span className="text-xs text-muted">
+                {isDraftSend ? 'Aperçu du brouillon · PDF toujours joint' : 'PDF · toujours joint'}
+              </span>
             </button>
             {attachments.map((att) => {
               const checked = selectedIds.includes(att.id);

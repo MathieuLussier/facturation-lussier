@@ -58,6 +58,10 @@ export function hourlyRateSaveError(error: unknown): string {
   return 'Impossible d’enregistrer le taux horaire. Vérifiez le montant, puis réessayez.';
 }
 
+export function isFirstSendPreviewStale(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'INVOICE_FIRST_SEND_PREVIEW_STALE';
+}
+
 export function isResendPreviewStale(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'INVOICE_RESEND_PREVIEW_STALE';
 }

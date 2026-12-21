@@ -50,7 +50,14 @@ test.beforeAll(async ({ browser }) => {
 
 async function openInvoice(
   page: Page,
-  { pdfStatus = 200, includeScans = false, sent = false, workTickets = false, changeTotal = false } = {},
+  {
+    pdfStatus = 200,
+    includeScans = false,
+    sent = false,
+    workTickets = false,
+    changeTotal = false,
+    changeDue = false,
+  } = {},
 ) {
   const calls: string[] = [];
   const sends: unknown[] = [];
@@ -61,6 +68,7 @@ async function openInvoice(
   const origin = new URL(baseURL).origin;
   const detail = {
     ...invoice,
+    firstSendDueDate: '2027-01-07T00:00:00.000Z',
     ...(sent && {
       status: 'ENVOYEE',
       reference: 'FAC-FICTIVE-34',
@@ -140,6 +148,18 @@ async function openInvoice(
         body: pdf,
       });
     }
+    if (path === `${endpoint}/first-send-pdf` && req.method() === 'GET') {
+      if (pdfStatus !== 200) return route.fulfill({ status: pdfStatus });
+      return route.fulfill({
+        contentType: 'application/pdf',
+        headers: {
+          'X-First-Send-Preview': (sends.length ? 'b' : 'a').repeat(64),
+          'X-First-Send-Total-Cents': String(detail.totalCents),
+          'X-First-Send-Due-Date': detail.firstSendDueDate,
+        },
+        body: pdf,
+      });
+    }
     if (path === `${endpoint}/pdf` && req.method() === 'GET') {
       if (pdfStatus !== 200) return route.fulfill({ status: pdfStatus });
       return route.fulfill({ contentType: 'application/pdf', body: pdf });
@@ -160,6 +180,10 @@ async function openInvoice(
     }
     if (path === `${endpoint}/send` && req.method() === 'POST') {
       sends.push(req.postDataJSON());
+      if (changeDue && sends.length === 1) {
+        detail.firstSendDueDate = '2027-01-08T00:00:00.000Z';
+        return route.fulfill({ status: 409, json: { code: 'INVOICE_FIRST_SEND_PREVIEW_STALE' } });
+      }
       if (changeTotal && sends.length === 1) {
         detail.totalCents = 22995;
         return route.fulfill({ status: 409, json: { code: 'INVOICE_RESEND_PREVIEW_STALE' } });
@@ -390,8 +414,42 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
   await composer.getByRole('button', { name: 'Revenir au brouillon' }).click();
   await expect(composer).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
-  expect(calls).toEqual([`GET ${endpoint}/pdf`]);
+  expect(calls).toEqual([`GET ${endpoint}/first-send-pdf`]);
   expect(sends).toEqual([]);
+});
+
+test('le premier envoi exige de relire un aperçu périmé sans perdre la saisie', async ({
+  page,
+}) => {
+  const { sends } = await openInvoice(page, { changeDue: true });
+  const composer = await editComposer(page);
+  const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+  const preview = async () => {
+    await composer.getByRole('button', { name: /Voir le PDF/ }).click();
+    const viewer = page.getByRole('dialog', { name: 'facture-8.pdf' });
+    await expectCanvasColor(viewer.getByRole('img', { name: 'Page 1 du PDF' }), 0);
+    await viewer.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+  };
+  await expect(composer).toContainText('Aperçu du brouillon');
+  await expect(composer).toContainText('2027-01-07');
+  await preview();
+  await send.click();
+  await expect(composer.getByRole('alert')).toContainText('Relisez le nouvel aperçu');
+  await expect(send).toBeHidden();
+  await preview();
+  await expectEditedComposer(composer);
+  await expect(composer).toContainText('2027-01-08');
+  expect(sends).toHaveLength(1);
+  await send.click();
+  await expect(composer).toBeHidden();
+  expect(sends).toEqual(
+    ['a', 'b'].map((letter, index) =>
+      expect.objectContaining({
+        firstSendPreview: letter.repeat(64),
+        expectedFirstSendDueDate: `2027-01-0${7 + index}T00:00:00.000Z`,
+      }),
+    ),
+  );
 });
 
 test('le renvoi transmet la version du PDF consulté dans le composeur', async ({ page }) => {
@@ -473,7 +531,7 @@ test('ouvre et agrandit le PDF de la facture depuis le composeur', async ({ page
   await expect(viewer).toBeHidden();
   await expect(trigger).toBeFocused();
   await expectEditedComposer(composer);
-  expect(calls).toEqual([`GET ${endpoint}/pdf`]);
+  expect(calls).toEqual([`GET ${endpoint}/first-send-pdf`]);
   expect(external).toEqual([]);
 });
 
@@ -545,7 +603,7 @@ test('explique l’indisponibilité d’un bon et de la facture sans perdre le b
   await expect(page.locator('[aria-current="step"]')).toHaveText('Brouillon');
   expect(calls).toEqual([
     `GET ${endpoint}/attachments/${missingAttachment.id}/download`,
-    `GET ${endpoint}/pdf`,
+    `GET ${endpoint}/first-send-pdf`,
   ]);
   expect(external).toEqual([]);
 });
@@ -585,7 +643,7 @@ test('permet l’envoi explicite simulé sans ouvrir d’aperçu', async ({ page
   const composer = await editComposer(page);
   await composer.getByRole('button', { name: 'Envoyer', exact: true }).click();
   await expect(composer).toBeHidden();
-  expect(calls).not.toContain(`GET /api/invoices/${invoice.id}/pdf`);
+  expect(calls).not.toContain(`GET /api/invoices/${invoice.id}/first-send-pdf`);
   expect(sends).toEqual([
     {
       to: 'destinataire@example.invalid',
@@ -593,6 +651,7 @@ test('permet l’envoi explicite simulé sans ouvrir d’aperçu', async ({ page
       body: 'Message corrigé',
       attachmentIds: [],
       resend: false,
+      expectedFirstSendDueDate: '2027-01-07T00:00:00.000Z',
     },
   ]);
 });
