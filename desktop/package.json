@@ -12,7 +12,10 @@
     "dev": "npm run build && cross-env FACT_DEV=1 electron .",
     "build:win": "npm run build && electron-builder --win --x64",
     "publish:win": "npm run build && electron-builder --win --x64 --publish always",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build:win:local": "npm run build && node scripts/local-nsis.cjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron-builder.local.cjs --win nsis --x64 --publish never",
+    "test": "npm run build && node --test test/*.test.cjs",
+    "postbuild:win:local": "node scripts/check-local.cjs"
   },
   "dependencies": {
     "electron-log": "^5.2.4",

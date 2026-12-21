@@ -1,5 +1,7 @@
 # Facturation Lussier — Application de bureau (Electron)
 
+> **Essai #19** — suivre uniquement [Windows local non signé](WINDOWS-LOCAL.md). Les commandes de production ci-dessous sont hors périmètre.
+
 Coquille de bureau Windows qui **charge l'app web** (hébergée sur le VPS) dans une
 fenêtre native et ajoute la **numérisation directe depuis le scanner de l'imprimante**
 (bouton « Scanner » de la fiche facture).
