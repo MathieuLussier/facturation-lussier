@@ -287,7 +287,7 @@ describe('Auth e2e', () => {
     }
   }, 30_000);
 
-  it('réinitialise un compte admissible et révoque ses sessions à la confirmation', async () => {
+  it('réinitialise un compte admissible et révoque sa session mémorisée à la confirmation', async () => {
     const email = `reset-${Date.now()}@example.invalid`;
     const password = 'Fictif-initial-81';
     const nextPassword = 'Fictif-modifie-81';
@@ -297,9 +297,10 @@ describe('Auth e2e', () => {
     const api = request(app.getHttpServer());
     const ask = (address: string) => api.post('/auth/password-reset/request').send({ email: address });
     const confirm = (token: string) => api.post('/auth/password-reset/confirm').send({ token, password: nextPassword });
-    const login = (value: string) => api.post('/auth/login').send({ email, password: value });
+    const login = (value: string, rememberMe = false) =>
+      api.post('/auth/login').send({ email, password: value, rememberMe });
     try {
-      const session = await login(password).expect(200);
+      const session = await login(password, true).expect(200);
       const absent = await ask('inconnu@example.invalid').expect(204);
       expect(mail).toHaveBeenCalledTimes(0);
       const known = await ask(email).expect(204);
@@ -413,6 +414,129 @@ describe('Auth e2e', () => {
       mail.mockRestore();
       await app.get(PrismaService).client.user.delete({ where: { id: user.id } });
     }
+  });
+
+  describe('Rester connecté', () => {
+    const day = 86_400_000;
+    const jwt = new JwtService();
+    const claims = (token: string) => jwt.decode(token) as { iat: number; exp: number; sid: string };
+    const cookie = (response: HttpResponse) => extractCookie(response, 'refresh_token')!;
+    const renew = (response: import('supertest').Response) => request(app.getHttpServer())
+      .post('/auth/refresh').set('Cookie', `refresh_token=${cookie(response)}`)
+      .set('X-Session-Resume', response.body.resumeProof);
+    const me = (response: import('supertest').Response) => request(app.getHttpServer())
+      .get('/auth/me').set('Authorization', `Bearer ${response.body.accessToken}`);
+
+    it('conserve la durée glissante habituelle sans consentement', async () => {
+      const now = Date.now();
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const ttl = authService.refreshTtlSeconds;
+      try {
+        const initial = await request(app.getHttpServer()).post('/auth/login')
+          .send({ email: memberEmail, password: memberPassword, rememberMe: false }).expect(200);
+        clock.mockReturnValue(now + Math.floor(ttl / 2) * 1000);
+        const next = await renew(initial).expect(200);
+        for (const response of [initial, next]) {
+          const { exp, iat } = claims(cookie(response));
+          expect(exp - iat).toBe(ttl);
+          expect(response.headers['set-cookie'][0]).toContain(`Max-Age=${ttl}`);
+          expect(response.body.sessionEndsInMs).toBeUndefined();
+        }
+        expect(claims(cookie(next)).exp).toBeGreaterThan(claims(cookie(initial)).exp);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('fixe la limite après le TOTP et la conserve jusqu’à la dernière milliseconde', async () => {
+      const api = request(app.getHttpServer());
+      const db = app.get(PrismaService).client;
+      const email = `session-83-${Date.now()}@example.invalid`;
+      const password = 'Compte-fictif-83';
+      const user = await authService.createUser({ email, password, name: 'Essai 83', role: 'MEMBER' });
+      const start = Math.floor(Date.now() / 1000) * 1000;
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+      const login = (code?: string) => api.post('/auth/login').send({ email, password, code, rememberMe: true });
+      try {
+        const setupSession = await api.post('/auth/login').send({ email, password }).expect(200);
+        const bearer = `Bearer ${setupSession.body.accessToken}`;
+        const { setup, otp } = await scanPairing(api, bearer);
+        await api.post('/auth/totp/confirm').set('Authorization', bearer)
+          .send({ setup, code: otp.generate(), currentPassword: password }).expect(201);
+        const pending = await login().expect(401);
+        expect(pending.body.code).toBe('TOTP_REQUIRED');
+        expect(pending.headers['set-cookie']).toBeUndefined();
+        expect(await db.authSession.count({ where: { userId: user.id } })).toBe(1);
+
+        clock.mockReturnValue(start + 60_987);
+        const initial = await login(otp.generate()).expect(200);
+        const deadline = start + 60_000 + 30 * day;
+        const id = claims(initial.body.accessToken).sid;
+        const check = async (response: typeof initial) => {
+          const access = claims(response.body.accessToken);
+          expect(access.sid).toBe(id);
+          expect(access.exp * 1000).toBeLessThanOrEqual(deadline);
+          expect(access.exp - access.iat).toBe(response.body.expiresInSec);
+          expect(claims(cookie(response)).exp * 1000).toBe(deadline);
+          expect(response.body.resumeProof).toBe(initial.body.resumeProof);
+          const header = response.headers['set-cookie'][0];
+          expect(header).toContain(`Expires=${new Date(deadline).toUTCString()}`);
+          expect(header).not.toContain('Max-Age');
+          expect(header).toContain('HttpOnly');
+          const session = await db.authSession.findUniqueOrThrow({
+            where: { id }, include: { refreshTokens: true },
+          });
+          expect(session.remembered).toBe(true);
+          expect(session.expiresAt.getTime()).toBe(deadline);
+          expect(session.refreshTokens.filter((r) => !r.consumedAt)).toHaveLength(1);
+          for (const row of session.refreshTokens) expect(row.expiresAt.getTime()).toBe(deadline);
+          await me(response).expect(200, user);
+        };
+        await check(initial);
+        const accessTtl = Number(process.env.ACCESS_TTL ?? 900);
+        expect(initial.body.expiresInSec).toBe(Math.min(accessTtl, 30 * day / 1000));
+        clock.mockReturnValue(deadline - day);
+        const reopened = await renew(initial).expect(200);
+        expect(cookie(reopened)).not.toBe(cookie(initial));
+        await check(reopened);
+        clock.mockReturnValue(deadline - 12_345);
+        const nearEnd = await api.post('/auth/refresh')
+          .set('Cookie', `refresh_token=${cookie(reopened)}`)
+          .set('Authorization', `Bearer ${reopened.body.accessToken}`).expect(200);
+        await check(nearEnd);
+        expect(nearEnd.body.expiresInSec).toBe(Math.min(accessTtl, 13));
+        if (accessTtl >= 13) expect(nearEnd.body.sessionEndsInMs).toBe(12_345);
+        clock.mockReturnValue(deadline - 1);
+        const last = await renew(nearEnd).expect(200);
+        await check(last);
+        expect(last.body).toMatchObject({ expiresInSec: 1, sessionEndsInMs: 1 });
+        for (const time of [deadline, deadline + 1]) {
+          clock.mockReturnValue(time);
+          await me(last).expect(401);
+          expect((await renew(last).expect(401)).headers['set-cookie']).toBeUndefined();
+        }
+        expect((await login().expect(401)).body.code).toBe('TOTP_REQUIRED');
+      } finally {
+        clock.mockRestore();
+        await db.user.delete({ where: { id: user.id } });
+      }
+    }, 30_000);
+
+    it('ferme les sessions mémorisées à la déconnexion et à la révocation', async () => {
+      const api = request(app.getHttpServer());
+      const login = () => api.post('/auth/login')
+        .send({ email: memberEmail, password: memberPassword, rememberMe: true }).expect(200);
+      const first = await login();
+      const second = await login();
+      await api.post('/auth/logout').set('Authorization', `Bearer ${first.body.accessToken}`)
+        .set('Cookie', `refresh_token=${cookie(first)}`).expect(204);
+      await me(first).expect(401);
+      await renew(first).expect(401);
+      const current = await me(second).expect(200);
+      await authService.revokeUserTokens(current.body.id);
+      await me(second).expect(401);
+      await renew(second).expect(401);
+    });
   });
 
   describe('POST /auth/login', () => {
@@ -589,10 +713,10 @@ describe('Auth e2e', () => {
       expect(refreshRes2.body).toHaveProperty('accessToken');
     });
 
-    it('un seul renouvellement concurrent réussit et sa session seule est révoquée', async () => {
+    it.each([false, true])('une seule rotation concurrente réussit et sa session seule est révoquée (rememberMe=%s)', async (rememberMe) => {
       const http = request(app.getHttpServer());
       const signIn = () => http.post('/auth/login')
-        .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
+        .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD, rememberMe })
         .expect(200);
       const renew = (cookie: string | null, proof: string) => http.post('/auth/refresh')
         .set('Cookie', `refresh_token=${cookie}`).set('X-Session-Resume', proof);

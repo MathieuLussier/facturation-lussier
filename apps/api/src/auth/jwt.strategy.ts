@@ -39,10 +39,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const session = await this.prisma.client.authSession.findUnique({
       where: { id: payload.sid, userId: payload.sub, revokedAt: null },
       select: {
+        remembered: true,
+        expiresAt: true,
         user: { select: { id: true, email: true, name: true, role: true, isActive: true } },
       },
     });
-    if (!session?.user.isActive) {
+    if (!session?.user.isActive || (session.remembered && session.expiresAt.getTime() <= Date.now())) {
       throw new UnauthorizedException('Compte ou session inactive');
     }
 

@@ -261,7 +261,8 @@ describe('AuthService', () => {
       const prev = process.env.NODE_ENV;
       process.env.NODE_ENV = 'development';
       try {
-        const result = await service.login(dbUser.email, '');
+        const result = await service.login(dbUser.email, '', undefined, true);
+        expect(result.fixedExpiry).toBeUndefined();
         expect(result.tokens).toHaveProperty('accessToken');
       } finally {
         process.env.NODE_ENV = prev;

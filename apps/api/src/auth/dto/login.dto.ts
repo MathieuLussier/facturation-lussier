@@ -1,4 +1,4 @@
-import { IsEmail, IsOptional, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsOptional, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class LoginDto {
   @IsEmail({}, { message: "L'adresse email est invalide" })
@@ -16,4 +16,8 @@ export class LoginDto {
   @IsString()
   @MaxLength(64)
   code?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  rememberMe?: boolean;
 }

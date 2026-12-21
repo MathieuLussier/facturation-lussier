@@ -47,6 +47,7 @@ export function LoginPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [code, setCode] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [globalError, setGlobalError] = useState('');
@@ -62,7 +63,12 @@ export function LoginPage() {
 
     setLoading(true);
     try {
-      await login(email, password, code?.trim());
+      await login({
+        email,
+        password,
+        code: code?.trim(),
+        ...(rememberMe && automaticRenewalAvailable && { rememberMe: true }),
+      });
       void navigate('/', { replace: true });
     } catch (error) {
       if (error instanceof ApiError && error.code === 'TOTP_REQUIRED') {
@@ -177,6 +183,17 @@ export function LoginPage() {
                 </>
               )}
 
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  disabled={loading || !automaticRenewalAvailable}
+                  className="h-4 w-4 accent-brand"
+                />
+                Rester connecté sur ce navigateur (30 jours max.)
+              </label>
+
               <Button type="submit" className="w-full" disabled={loading || code?.trim() === ''}>
                 <LogIn className="h-4 w-4" aria-hidden="true" />
                 {loading ? 'Connexion…' : code === null ? 'Se connecter' : 'Vérifier'}
@@ -193,6 +210,7 @@ export function LoginPage() {
                 onClick={() => {
                   setCode(null);
                   setPassword('');
+                  setRememberMe(false);
                   setGlobalError('');
                 }}
               >
