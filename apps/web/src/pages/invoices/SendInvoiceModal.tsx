@@ -153,10 +153,15 @@ export function SendInvoiceModal({
   }, [open, invoice, mode, suggestedRecipient]);
 
   useEffect(() => {
-    if (open && mode === 'send' && resend.current && isResendPreviewStale(error)) {
+    if (!open || mode !== 'send') return;
+    // Sans aperçu, le brouillon relu après un refus fournit le montant du prochain PDF.
+    // Après un conflit, attendre le rendu de la nouvelle version.
+    const followDraft =
+      invoice.status === 'BROUILLON' && !firstPreview && !isFirstSendPreviewStale(error);
+    if (followDraft || (resend.current && isResendPreviewStale(error))) {
       setMessage((current) => updateMessageTotal(current, invoice));
     }
-  }, [open, mode, invoice, error]);
+  }, [open, mode, invoice, error, firstPreview]);
 
   const toggleAttachment = (id: string): void =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));

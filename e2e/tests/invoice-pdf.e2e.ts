@@ -186,6 +186,17 @@ async function openInvoice(
       }
       if (changeTotal && sends.length === 1) {
         detail.totalCents = 22995;
+        if (!sent) {
+          detail.emailTrace = {
+            attemptedAt: '2026-12-08T18:00:00.000Z',
+            recipients: ['test@example.invalid'],
+            subject: 'Facture #8',
+            outcome: 'FAILED',
+            errorMessage: 'Refus du transport fictif',
+            lastSuccessAt: null,
+          };
+          return route.fulfill({ status: 503, json: { message: 'Refus du transport fictif' } });
+        }
         return route.fulfill({ status: 409, json: { code: 'INVOICE_RESEND_PREVIEW_STALE' } });
       }
       return route.fulfill({ json: { sent: true } });
@@ -417,6 +428,53 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
   expect(calls).toEqual([`GET ${endpoint}/first-send-pdf`]);
   expect(sends).toEqual([]);
 });
+
+for (const custom of [false, true]) {
+  test(`premier envoi sans aperçu après refus — message ${custom ? 'personnalisé' : 'proposé'}`, async ({
+    page,
+  }) => {
+    const { calls, endpoint, sends } = await openInvoice(page, { changeTotal: true });
+    await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+    const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+    const summary = composer.getByRole('region', { name: 'Récapitulatif avant envoi' });
+    const body = composer.locator('textarea');
+    const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+    await composer.getByLabel('À', { exact: true }).fill('test@example.invalid');
+    await expect(summary).toContainText('114,97');
+    await expect(body).toHaveValue(/114,97/);
+    const original = 'Bonjour, voici la facture de 114,97 $.';
+    if (custom) await body.fill(original);
+    await send.click();
+    await expect(composer.getByRole('alert')).toBeVisible();
+    await expect(summary).toContainText('229,95');
+    await expect(summary).toContainText('2027-01-07');
+    const check = composer.getByRole('checkbox', { name: /J’ai vérifié le message.*229,95/ });
+    if (custom) {
+      await expect(body).toHaveValue(original);
+      await expect(send).toBeDisabled();
+      await check.check();
+      await body.fill(original.replace('114,97', '229,95'));
+      await expect(check).not.toBeChecked();
+      await expect(send).toBeDisabled();
+      await check.check();
+    } else {
+      await expect(check).toHaveCount(0);
+    }
+    await expect(body).toHaveValue(/229,95/);
+    const reviewed = await body.inputValue();
+    expect(sends).toHaveLength(1);
+    await send.click();
+    await expect(composer).toBeHidden();
+    expect(calls).toEqual([`POST ${endpoint}/send`, `POST ${endpoint}/send`]);
+    expect(sends[1]).toMatchObject({
+      to: 'test@example.invalid',
+      body: reviewed,
+      expectedFirstSendDueDate: '2027-01-07T00:00:00.000Z',
+      resend: false,
+    });
+    expect(sends[1]).not.toHaveProperty('firstSendPreview');
+  });
+}
 
 test('le premier envoi exige de relire un aperçu périmé sans perdre la saisie', async ({
   page,
