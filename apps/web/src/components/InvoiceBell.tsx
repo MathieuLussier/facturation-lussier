@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Clock, TriangleAlert } from 'lucide-react';
 import type { InvoiceNotification } from '@facturation/core';
@@ -14,6 +14,7 @@ export function InvoiceBell() {
   const { key } = useLocation();
   const navigate = useNavigate();
   const trigger = useRef<HTMLButtonElement>(null);
+  const visitActive = useRef(false);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -24,14 +25,26 @@ export function InvoiceBell() {
   const items = loading || error ? null : data;
   const unread = items?.filter((item) => !item.read).length;
 
+  // Une navigation (même un aller-retour) ou un démontage annule seulement la redirection.
+  useLayoutEffect(() => {
+    return () => {
+      visitActive.current = false;
+    };
+  }, [key]);
+
   async function visit({ invoiceId, kind }: InvoiceNotification) {
     if (saving) return;
+    visitActive.current = true;
     setSaving(true);
     setFailed(false);
     try {
       await apiFetch<void>(`/invoices/${invoiceId}/notifications/${kind}/read`, {
         method: 'PATCH',
       });
+      if (!visitActive.current) {
+        reload();
+        return;
+      }
       setOpen(false);
       trigger.current?.focus();
       void navigate(`/invoices/${invoiceId}`);
