@@ -12,6 +12,7 @@ import type { PrismaService } from '../prisma/prisma.service';
 
 function makePrisma() {
   const client = {
+    userInvitation: { deleteMany: jest.fn() },
     user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     authSession: {
       create: jest.fn().mockResolvedValue({ id: 'session-1' }),
@@ -26,6 +27,7 @@ function makePrisma() {
       deleteMany: jest.fn(),
     },
     $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(),
   };
   return {
     client: { ...client, $transaction: jest.fn((run: (tx: typeof client) => unknown) => run(client)) },

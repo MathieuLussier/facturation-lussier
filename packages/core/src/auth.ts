@@ -68,6 +68,13 @@ export type MeResponse = AuthUser;
 // Gestion des utilisateurs (opérations ADMIN)
 // ---------------------------------------------------------------------------
 
+export interface UserInvitation {
+  id: string;
+  email: string;
+  role: Role;
+  status: 'PENDING' | 'EXPIRED' | 'FAILED' | 'SENDING';
+}
+
 /** Corps de la requête de création d'un utilisateur (réservé aux ADMINs). */
 export interface CreateUserRequest {
   email: string;

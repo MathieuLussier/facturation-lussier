@@ -7,6 +7,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { useAuth } from '../auth/AuthContext';
 import { UserFormModal } from './users/UserFormModal';
+import { InvitationsCard } from './users/InvitationsCard';
 import { ResetPasswordModal } from './users/ResetPasswordModal';
 
 // ---------------------------------------------------------------------------
@@ -122,6 +123,8 @@ export function UsersPage() {
         </div>
         <Button onClick={() => setCreateOpen(true)}>Nouvel utilisateur</Button>
       </div>
+
+      <InvitationsCard users={users} refreshUsers={fetchUsers} />
 
       <Card>
         <div className="flex items-center justify-between border-b border-border px-4 py-3">

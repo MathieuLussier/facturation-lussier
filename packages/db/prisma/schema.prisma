@@ -24,6 +24,18 @@ enum Role {
 // Utilisateurs
 // ---------------------------------------------------------------------------
 
+// Une invitation ne donne ni compte, ni session avant son acceptation.
+model UserInvitation {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  role      Role
+  tokenHash String?  @unique
+  confirmed Boolean  @default(false)
+  expiresAt DateTime
+
+  @@map("user_invitations")
+}
+
 model User {
   id           String         @id @default(cuid())
   email        String         @unique

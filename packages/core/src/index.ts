@@ -6,6 +6,7 @@ export { passwordResetLengthError } from './auth';
 export type {
   Role,
   AuthUser,
+  UserInvitation,
   LoginRequest,
   AuthTokens,
   MeResponse,

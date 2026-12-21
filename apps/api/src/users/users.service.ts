@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import type { Prisma } from '@facturation/db';
 import type { AuthUser } from '@facturation/core';
+import { claimAccountEmail } from '../auth/account-email';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateUserDto } from './dto/create-user.dto';
@@ -115,16 +116,7 @@ export class UsersService {
       const email = dto.email?.toLowerCase();
       const emailChanged = email !== undefined && email !== existing.email;
 
-      // Unicité du courriel.
-      if (emailChanged) {
-        const conflict = await tx.user.findUnique({
-          where: { email },
-        });
-
-        if (conflict) {
-          throw new ConflictException('Un utilisateur avec cet email existe déjà');
-        }
-      }
+      if (emailChanged) await claimAccountEmail(tx, email);
 
       return tx.user.update({
         where: { id },

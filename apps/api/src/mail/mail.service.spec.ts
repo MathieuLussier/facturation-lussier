@@ -46,6 +46,8 @@ describe('MailService', () => {
     }));
     await expect(svc.sendPasswordReset('autre@example.invalid', 'jeton-fictif'))
       .rejects.toBeInstanceOf(PasswordResetNotDelivered);
+    await expect(svc.sendInvitation('autre@example.invalid', 'invitation-fictive'))
+      .rejects.toThrow('Destinataire non autorisé.');
     expect(sendMail).not.toHaveBeenCalled();
     await svc.sendPasswordReset(testRecipient, 'jeton-fictif');
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
