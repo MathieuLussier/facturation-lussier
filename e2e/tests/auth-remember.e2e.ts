@@ -4,13 +4,15 @@ import { join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { ADMIN_EMAIL, ADMIN_PASSWORD } from './helpers';
 
-test.use({ channel: 'chromium' });
-
 test('Rester connecté reprend la session après fermeture du même profil Chromium', async ({
   page, baseURL, launchOptions,
 }) => {
   const profile = await mkdtemp(join(tmpdir(), 'session-83-'));
-  const open = () => chromium.launchPersistentContext(profile, { ...launchOptions, baseURL });
+  // Conserver le lot des tests de connexion. Seul le profil persistant
+  // nécessite le navigateur complet pour retrouver ses données sur disque.
+  const open = () => chromium.launchPersistentContext(profile, {
+    ...launchOptions, baseURL, channel: 'chromium',
+  });
   let context = await open();
   const cookie = async () => (await context.cookies()).find((c) => c.name === 'refresh_token')!;
   try {
@@ -30,7 +32,9 @@ test('Rester connecté reprend la session après fermeture du même profil Chrom
 
     context = await open();
     const resumed = await context.newPage();
+    const renewal = resumed.waitForResponse('**/api/auth/refresh');
     await resumed.goto('/clients');
+    expect((await renewal).status()).toBe(200);
     await expect(resumed.getByText(ADMIN_EMAIL, { exact: true })).toBeVisible();
     const rotated = await cookie();
     expect(rotated.value === original.value).toBe(false);
