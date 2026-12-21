@@ -90,7 +90,9 @@ export function AccountPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const code = new FormData(event.currentTarget).get('code');
+    const form = new FormData(event.currentTarget);
+    const code = form.get('code');
+    if (pairing) event.currentTarget.reset();
     setError('');
     setBusy(true);
     try {
@@ -101,7 +103,11 @@ export function AccountPage() {
         setStep(
           await apiFetch<{ codes: string[] }>('/auth/totp/' + path, {
             method: 'POST',
-            body: JSON.stringify({ code, setup: pairing?.setup }),
+            body: JSON.stringify(
+              pairing
+                ? { code, setup: pairing.setup, currentPassword: form.get('currentPassword') }
+                : { code },
+            ),
           }),
         );
       }
@@ -150,6 +156,16 @@ export function AccountPage() {
                   application TOTP. Confirmez dans les 10 minutes.
                 </p>
                 <img src={pairing.qr} alt="QR d’appairage TOTP" className="mx-auto max-w-full" />
+                <Input
+                  id="current-password"
+                  name="currentPassword"
+                  type="password"
+                  label="Mot de passe actuel"
+                  autoComplete="current-password"
+                  maxLength={128}
+                  required
+                  disabled={busy}
+                />
               </>
             ) : (
               <p>

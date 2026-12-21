@@ -158,12 +158,50 @@ describe('Auth e2e', () => {
       const { setup, otp } = await scanPairing(api, first);
       const second = await login();
       const confirm = (auth: string) => api.post('/auth/totp/confirm')
-        .set('Authorization', auth).send({ setup, code: otp.generate() });
+        .set('Authorization', auth).send({ setup, code: otp.generate(), currentPassword: password });
       await confirm(second).expect(400);
       clock.mockReturnValue(Date.now() + 601_000);
       await confirm(first).expect(400);
       await api.get('/auth/totp').set('Authorization', first).expect(200, { enabled: false });
       await login();
+    } finally {
+      clock.mockRestore();
+      await db.user.delete({ where: { id: user.id } });
+    }
+  }, 30_000);
+
+  it('exige le mot de passe actuel et le nouveau code sans modifier la session en cas de refus', async () => {
+    const email = `confirmation-${Date.now()}@example.invalid`;
+    const password = 'Fictif-confirmation-82';
+    const user = await authService.createUser({ email, password, name: 'Test 82', role: 'MEMBER' });
+    const db = app.get(PrismaService).client;
+    const api = request(app.getHttpServer());
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const { body } = await api.post('/auth/login').send({ email, password }).expect(200);
+      const auth = 'Bearer ' + (body as { accessToken: string }).accessToken;
+      const { setup, otp } = await scanPairing(api, auth);
+      const confirm = (currentPassword?: string) => api.post('/auth/totp/confirm')
+        .set('Authorization', auth).send({ setup, code: otp.generate(), currentPassword });
+      for (const value of [undefined, '', 'Fictif-incorrect-82']) {
+        const refused = await confirm(value).expect(400);
+        expect(refused.body).not.toHaveProperty('codes');
+        expect(extractCookie(refused, 'refresh_token')).toBeNull();
+        await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: false });
+        const state = await db.user.findUniqueOrThrow({
+          where: { id: user.id },
+          select: {
+            totpSecret: true, totpLastCounter: true, recoveryHashes: true,
+            authSessions: { select: { revokedAt: true } },
+          },
+        });
+        expect(state).toEqual({
+          totpSecret: null, totpLastCounter: null, recoveryHashes: [],
+          authSessions: [{ revokedAt: null }],
+        });
+      }
+      await confirm(password).expect(201);
+      await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: true });
     } finally {
       clock.mockRestore();
       await db.user.delete({ where: { id: user.id } });
@@ -188,7 +226,7 @@ describe('Auth e2e', () => {
       const first = otp.generate();
       const wrong = first === '000000' ? '111111' : '000000';
       const confirm = (code: string) => api.post('/auth/totp/confirm')
-        .set('Authorization', auth).send({ setup, code });
+        .set('Authorization', auth).send({ setup, code, currentPassword: password });
       await confirm(wrong).expect(400);
       await api.get('/auth/totp').set('Authorization', auth).expect(200, { enabled: false });
       const enabled = await confirm(first).expect(201).expect('Cache-Control', 'no-store');

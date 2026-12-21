@@ -112,7 +112,10 @@ export class AuthController {
   @UseGuards(ThrottlerGuard)
   @Header('Cache-Control', 'no-store')
   confirmTotp(@CurrentUser() session: AuthenticatedSession, @Body() dto: TotpConfirmDto) {
-    return this.authService.issueRecoveryCodes(session, dto.code, dto.setup);
+    return this.authService.issueRecoveryCodes(session, dto.code, {
+      setup: dto.setup,
+      currentPassword: dto.currentPassword,
+    });
   }
 
   @Post('totp/recovery-codes')

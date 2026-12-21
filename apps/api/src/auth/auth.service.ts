@@ -137,8 +137,27 @@ export class AuthService {
     return this.totp.begin(session);
   }
 
-  async issueRecoveryCodes(session: AuthenticatedSession, code: string, setup?: string) {
+  async issueRecoveryCodes(
+    session: AuthenticatedSession,
+    code: string,
+    activation?: { setup: string; currentPassword: string },
+  ) {
     const id = session.id;
+    let verifiedHash: string | undefined;
+    if (activation) {
+      // Comparaison coûteuse hors du verrou, sans le raccourci de connexion DEV.
+      const account = await this.prisma.client.user.findUnique({
+        where: { id, isActive: true },
+        select: { passwordHash: true },
+      });
+      if (!account) throw new UnauthorizedException('Session inactive.');
+      if (!activation.currentPassword ||
+          !(await bcrypt.compare(activation.currentPassword, account.passwordHash))) {
+        throw new BadRequestException('Mot de passe actuel incorrect.');
+      }
+      verifiedHash = account.passwordHash;
+    }
+
     return this.prisma.client.$transaction(async (tx) => {
       await this.lockUser(tx, id);
       // Revalider après le verrou, notamment si le mot de passe vient d’être réinitialisé.
@@ -148,11 +167,13 @@ export class AuthService {
           authSessions: { some: { id: session.sessionId, revokedAt: null } },
         },
       });
-      if (!user) throw new UnauthorizedException('Session inactive.');
-      if (setup !== undefined) this.totp.assertInactive(user.totpSecret !== null);
-      const proof = setup === undefined
-        ? await this.totp.verifyApp(user, code)
-        : await this.totp.confirm(session, setup, code);
+      if (!user || (activation && user.passwordHash !== verifiedHash)) {
+        throw new UnauthorizedException('Session inactive.');
+      }
+      if (activation) this.totp.assertInactive(user.totpSecret !== null);
+      const proof = activation
+        ? await this.totp.confirm(session, activation.setup, code)
+        : await this.totp.verifyApp(user, code);
       const { codes, recoveryHashes } = newRecoveryCodes();
       await tx.user.update({ where: { id }, data: { ...proof, recoveryHashes } });
       return { codes };
