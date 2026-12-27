@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   ISSUED_DOUBLE_TRIP_ERROR,
+  ISSUED_FUEL_ERROR,
   type InvoiceStatus,
   type UpdateInvoiceRequest,
 } from '@facturation/core';
@@ -23,6 +24,7 @@ export async function resolveWorkTickets(
       workDate: true,
       workTicketNumber: true,
       workAttachmentId: true,
+      fuelAmountCents: true,
       doubleTripMinutes: true,
       doubleTripRateBps: true,
       doubleTripAmountCents: true,
@@ -47,22 +49,25 @@ export async function resolveWorkTickets(
     }
     if (id) seenLines.add(id);
     const issued = sent && saved?.doubleTripMinutes != null ? saved : null;
-    if (issued) {
+    const issuedFuel = sent ? saved?.fuelAmountCents : null;
+    if (saved && (issued || issuedFuel != null)) {
       // Une correction peut changer le libellé ou les autres lignes, jamais la base du supplément.
       if (
         projectId !== current.projectId ||
         workTicket !== undefined ||
-        unitPriceCents !== issued.unitPriceCents ||
-        workPeriod?.startTime !== issued.startTime ||
-        workPeriod?.endTime !== issued.endTime ||
-        workPeriod?.lunchMinutes !== issued.lunchMinutes ||
-        (workPeriod?.endsNextDay ?? false) !== issued.endsNextDay ||
-        (workPeriod?.validatedMinutes ?? null) !== issued.validatedMinutes ||
-        (doubleTrip !== undefined &&
-          (doubleTrip?.minutes !== issued.doubleTripMinutes ||
-            doubleTrip?.expectedRateBps !== issued.doubleTripRateBps))
+        unitPriceCents !== saved.unitPriceCents ||
+        workPeriod?.startTime !== saved.startTime ||
+        workPeriod?.endTime !== saved.endTime ||
+        workPeriod?.lunchMinutes !== saved.lunchMinutes ||
+        (workPeriod?.endsNextDay ?? false) !== saved.endsNextDay ||
+        (workPeriod?.validatedMinutes ?? null) !== saved.validatedMinutes ||
+        (issued
+          ? doubleTrip !== undefined &&
+            (doubleTrip?.minutes !== issued.doubleTripMinutes ||
+              doubleTrip?.expectedRateBps !== issued.doubleTripRateBps)
+          : doubleTrip != null)
       ) {
-        throw new ConflictException(ISSUED_DOUBLE_TRIP_ERROR);
+        throw new ConflictException(issued ? ISSUED_DOUBLE_TRIP_ERROR : ISSUED_FUEL_ERROR);
       }
     } else if (sent && doubleTrip) {
       throw new ConflictException(ISSUED_DOUBLE_TRIP_ERROR);
@@ -115,6 +120,7 @@ export async function resolveWorkTickets(
       workAttachmentId: fields?.workAttachmentId,
       // Seuls les voyages du brouillon sont tarifés selon le chantier actuel.
       doubleTrip: issued ? null : trip,
+      ...(issuedFuel != null && { fuelAmountCents: issuedFuel }),
       ...(issued && {
         doubleTripMinutes: issued.doubleTripMinutes,
         doubleTripRateBps: issued.doubleTripRateBps,
