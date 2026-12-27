@@ -145,6 +145,29 @@ function defaultSendBody(invoice: Invoice): string {
   );
 }
 
+function assertReminderEligible(
+  invoice: Pick<Invoice, 'status' | 'totalCents' | 'paymentMethod'> & { paidAt: string | Date | null },
+): void {
+  // L’encaissement actuel règle toujours le total de la facture.
+  let reason: string;
+  if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
+    reason = 'Cette facture est déjà payée.';
+  } else if (invoice.status === 'ANNULEE') {
+    reason = 'Cette facture a été annulée.';
+  } else if (invoice.status !== 'ENVOYEE') {
+    reason = 'Cette facture n’a pas encore été envoyée.';
+  } else if (invoice.totalCents <= 0) {
+    reason = 'Cette facture n’a aucun solde à payer.';
+  } else {
+    return;
+  }
+  throw new BadRequestException({
+    statusCode: 400,
+    code: 'INVOICE_REMINDER_INELIGIBLE',
+    message: `${reason} Aucun rappel envoyé.`,
+  });
+}
+
 /** Corps par défaut d'un courriel de rappel (facture en attente de paiement). */
 function defaultReminderBody(invoice: Invoice): string {
   const echeance = invoice.dueDate ? ` (échéance : ${invoice.dueDate.slice(0, 10)})` : '';
@@ -814,11 +837,7 @@ export class InvoiceMailingService {
   ): Promise<{ sent: boolean }> {
     const to = mail.resolveRecipient(dto.to);
     const invoice = await this.findInvoice(id);
-    if (invoice.status !== 'ENVOYEE') {
-      throw new BadRequestException(
-        'Seules les factures envoyées peuvent faire l’objet d’un rappel.',
-      );
-    }
+    assertReminderEligible(invoice);
     const { ids, extraAttachments } = await this.loadEmailAttachments(id, dto.attachmentIds);
     const { missing } = workTicketCoverage(invoice.lines, ids);
     if (missing.length) {
@@ -827,6 +846,15 @@ export class InvoiceMailingService {
     }
     const issuer = await issuerService.get();
     const buffer = await pdf.generate(invoice, issuer);
+
+    // La lecture et la remise externe ne sont pas atomiques. Un paiement
+    // validé après cette lecture peut encore précéder l’appel au transport.
+    const current = await this.prisma.client.invoice.findUnique({
+      where: { id },
+      select: { status: true, totalCents: true, paidAt: true, paymentMethod: true },
+    });
+    if (!current) throw new NotFoundException('Facture introuvable');
+    assertReminderEligible(current);
     await mail.sendInvoiceEmail({
       to,
       subject: dto.subject,

@@ -451,6 +451,20 @@ it('conserve le courriel du client pour un rappel sans contact explicite', async
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
+it('explique le refus du rappel quand la facture est déjà payée', async () => {
+  const { fakeFetch } = mockInvoiceApi(invoice);
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
+  const message = 'Cette facture est déjà payée. Aucun rappel envoyé.';
+  fakeFetch.mockResolvedValueOnce(
+    Response.json({ code: 'INVOICE_REMINDER_INELIGIBLE', message }, { status: 400 }),
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  expect((await dialog.findByRole('alert')).textContent).toBe(message);
+});
+
 it('laisse le champ vide et garde la saisie ponctuelle dans le composeur ouvert', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...draft,

@@ -1080,6 +1080,67 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail.mock.calls[0][0].attachments[1].path).toBe(attachmentAbsPath('bon.pdf'));
   });
 
+  it.each([
+    ['PAYEE', /déjà payée/],
+    ['ANNULEE', /annulée/],
+    ['SOLDE_NUL', /aucun solde à payer/],
+  ] as const)('refuse le rappel si le PDF devient caduc (%s)', async (change, reason) => {
+    const renderer = new InvoicePdfService();
+    const controller = new InvoicesController(invoices, mailing, issuer, renderer, mail);
+    const read = () => controller.findOne(invoiceId);
+    const remind = () => controller.remind(invoiceId, { ...firstEmail, subject: 'Rappel' });
+    sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+    await controller.send(invoiceId, firstEmail, sender);
+    // Isoler le paiement des exports CSV des factures actives exécutés en parallèle.
+    if (change === 'PAYEE') await invoices.archive(invoiceId);
+    await remind();
+    const before = await read();
+    expect(before.lastReminderSentAt).not.toBeNull();
+    sendMail.mockClear();
+
+    // Terminer la transition et la relire avant de rendre le PDF au service d’envoi.
+    const render = renderer.generate.bind(renderer);
+    let changed!: Invoice;
+    const generate = jest.spyOn(renderer, 'generate').mockImplementationOnce(async (...args) => {
+      const buffer = await render(...args);
+      if (change === 'PAYEE') {
+        await controller.recordPayment(
+          invoiceId,
+          { amountCents: before.totalCents, paidAt: '2030-01-21', paymentMethod: 'CHEQUE' },
+          sender,
+        );
+      } else if (change === 'ANNULEE') {
+        await controller.cancel(invoiceId, sender);
+      } else {
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: before.updatedAt,
+          dueDate: dueDate.toISOString(),
+          lines: [{ description: 'Transport offert', quantity: 1, unitPriceCents: 0 }],
+        });
+      }
+      changed = await read();
+      return buffer;
+    });
+
+    const refusal = {
+      status: 400,
+      response: { code: 'INVOICE_REMINDER_INELIGIBLE', message: expect.stringMatching(reason) },
+    };
+    await expect(remind()).rejects.toMatchObject(refusal);
+    expect(changed).toMatchObject({
+      status: change === 'SOLDE_NUL' ? 'ENVOYEE' : change,
+      reference: before.reference,
+      dueDate: before.dueDate,
+      emailTrace: before.emailTrace,
+      lastReminderSentAt: before.lastReminderSentAt,
+    });
+    // Un second clic doit être refusé dès la lecture initiale, sans nouveau rendu.
+    await expect(remind()).rejects.toMatchObject(refusal);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(await read()).toEqual(changed);
+  });
+
   it('conserve le dernier rappel accepté indépendamment des envois de facture', async () => {
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     const read = () => controller.findOne(invoiceId);
