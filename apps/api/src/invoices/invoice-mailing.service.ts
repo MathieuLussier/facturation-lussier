@@ -869,24 +869,51 @@ export class InvoiceMailingService {
     });
     if (!current) throw new NotFoundException('Facture introuvable');
     assertReminderEligible(current);
-    await mail.sendInvoiceEmail({
-      to,
-      subject: dto.subject,
-      body,
-      pdfBuffer: buffer,
-      attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
-      extraAttachments,
-    });
+    try {
+      await mail.sendInvoiceEmail({
+        to,
+        subject: dto.subject,
+        body,
+        pdfBuffer: buffer,
+        attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+        extraAttachments,
+      });
+    } catch (error) {
+      if (error instanceof InvoiceEmailUnconfirmedException) {
+        throw new ServiceUnavailableException({
+          statusCode: 503,
+          code: 'INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED',
+          message:
+            'Acceptation du rappel par le relais non confirmée. Vérifiez avant de réessayer.',
+        });
+      }
+      if (!(error instanceof InvoiceEmailRejectedException)) throw error;
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'INVOICE_REMINDER_REJECTED',
+        message: 'Le relais a refusé le rappel. Vérifiez le destinataire avant de réessayer.',
+      });
+    }
     // Deux rappels acceptés peuvent être enregistrés dans l’ordre inverse.
     // Ne pas modifier updatedAt, qui sert au contrôle des éditions de la facture.
     const acceptedAt = new Date();
-    const saved = await this.prisma.client.$executeRaw`
-      UPDATE "invoices"
-      SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${acceptedAt})
-      WHERE "id" = ${id}
-    `;
-    if (!saved) throw new InvoiceEmailUnconfirmedException();
-    return { sent: true };
+    try {
+      const saved = await this.prisma.client.$executeRaw`
+        UPDATE "invoices"
+        SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${acceptedAt})
+        WHERE "id" = ${id}
+      `;
+      if (saved === 1) return { sent: true };
+    } catch {
+      // Une erreur peut aussi survenir après validation de l’écriture.
+    }
+    this.logger.warn(`Enregistrement du rappel accepté non confirmé pour la facture ${id}.`);
+    throw new ServiceUnavailableException({
+      statusCode: 503,
+      code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED',
+      message:
+        'Rappel accepté par le relais. Enregistrement à vérifier. Ne le renvoyez pas avant vérification.',
+    });
   }
 
   /**

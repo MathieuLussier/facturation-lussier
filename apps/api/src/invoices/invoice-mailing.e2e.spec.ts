@@ -1205,6 +1205,98 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(await read()).toEqual(changed);
   });
 
+  describe('Rappel après acceptation du relais', () => {
+    const t2 = '2030-01-08T17:00:00.000Z';
+    const t3 = '2030-01-08T17:01:00.000Z';
+    const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
+    const remind = (service = mailing) =>
+      service.sendReminder(invoiceId, firstEmail, pdf, issuer, mail);
+
+    beforeEach(async () => {
+      sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+      await mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail, sender);
+      jest.useFakeTimers({
+        now: new Date('2030-01-05T16:00:00Z'),
+        doNotFake: ['nextTick', 'setImmediate', 'setTimeout'],
+      });
+      await expect(remind()).resolves.toEqual({ sent: true });
+      sendMail.mockClear();
+      jest.setSystemTime(new Date(t2));
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function interceptUpdate(write: (execute: () => Promise<number>) => Promise<number>) {
+      const client = db.$extends({
+        query: {
+          async $executeRaw({ args, query }) {
+            if (
+              args.strings.join(' ').includes('SET "lastReminderSentAt"') &&
+              args.values.includes(invoiceId)
+            ) {
+              return write(() => query(args));
+            }
+            return query(args);
+          },
+        },
+      });
+      return new InvoiceMailingService({ client } as PrismaService, numbering);
+    }
+
+    it.each(['avant SQL', 'zéro ligne', 'après SQL'])(
+      'signale la trace incertaine sans renvoi (%s)',
+      async (failure) => {
+        const before = await read();
+        const write = jest.fn(async (execute: () => Promise<number>) => {
+          if (failure === 'zéro ligne') return 0;
+          if (failure === 'après SQL') await execute();
+          throw new Error('Erreur SQL interne fictive');
+        });
+        await expect(remind(interceptUpdate(write))).rejects.toMatchObject({
+          status: 503,
+          response: {
+            code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED',
+            message:
+              'Rappel accepté par le relais. Enregistrement à vérifier. Ne le renvoyez pas avant vérification.',
+          },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(await read()).toEqual({
+          ...before,
+          lastReminderSentAt: failure === 'après SQL' ? t2 : before.lastReminderSentAt,
+        });
+      },
+    );
+
+    it('conserve T3 quand l’écriture du rappel T2 aboutit ensuite', async () => {
+      const before = await read();
+      const started = gate();
+      const resume = gate();
+      const delayed = remind(
+        interceptUpdate(async (execute) => {
+          started.open();
+          await resume.waiting;
+          return execute();
+        }),
+      );
+      try {
+        await started.waiting;
+        expect(await read()).toEqual(before);
+        jest.setSystemTime(new Date(t3));
+        await expect(remind()).resolves.toEqual({ sent: true });
+        expect((await read()).lastReminderSentAt).toBe(t3);
+      } finally {
+        resume.open();
+        await delayed;
+      }
+      expect(sendMail).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual({ ...before, lastReminderSentAt: t3 });
+    });
+  });
+
   it('conserve le dernier rappel accepté indépendamment des envois de facture', async () => {
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     const read = () => controller.findOne(invoiceId);
@@ -1235,12 +1327,38 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         emailTrace: { subject: firstEmail.subject, attemptedAt: t2, lastSuccessAt: t2 },
       });
 
-      sendMail.mockRejectedValueOnce(smtpRejection()).mockResolvedValueOnce({ accepted: [] });
+      sendMail.mockRejectedValueOnce(
+        Object.assign(new Error(simulatedSmtpError), {
+          code: 'EENVELOPE',
+          command: 'RCPT TO',
+          responseCode: 550,
+        }),
+      );
+      await expect(remind()).rejects.toMatchObject({
+        status: 503,
+        response: {
+          code: 'INVOICE_REMINDER_REJECTED',
+          message: 'Le relais a refusé le rappel. Vérifiez le destinataire avant de réessayer.',
+        },
+      });
+      expect(await read()).toEqual(resent);
+      sendMail
+        .mockResolvedValueOnce({ accepted: [] })
+        .mockRejectedValueOnce(
+          Object.assign(new Error(simulatedSmtpError), { code: 'ESOCKET', responseCode: 550 }),
+        );
       for (let i = 0; i < 2; i++) {
-        await expect(remind()).rejects.toMatchObject({ status: 503 });
+        await expect(remind()).rejects.toMatchObject({
+          status: 503,
+          response: {
+            code: 'INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED',
+            message:
+              'Acceptation du rappel par le relais non confirmée. Vérifiez avant de réessayer.',
+          },
+        });
         expect(await read()).toEqual(resent);
       }
-      expect(sendMail).toHaveBeenCalledTimes(5);
+      expect(sendMail).toHaveBeenCalledTimes(6);
     } finally {
       jest.useRealTimers();
     }

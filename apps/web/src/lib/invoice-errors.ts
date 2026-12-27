@@ -86,6 +86,10 @@ export function resendWarning(error: unknown, pending?: boolean): string | null 
   return null;
 }
 
+export function isReminderTraceUnconfirmed(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'INVOICE_REMINDER_TRACE_UNCONFIRMED';
+}
+
 export function invoiceSendError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
     return 'Connexion réseau indisponible. Rétablissez-la et vérifiez l’état de l’envoi avant de réessayer.';
@@ -104,6 +108,12 @@ export function invoiceSendError(error: unknown): string {
         }
         return 'Le courriel ne peut pas être envoyé. Vérifiez l’état de la facture.';
       case 503:
+        if (isReminderTraceUnconfirmed(error)) {
+          return 'Rappel accepté par le relais. Enregistrement à vérifier. Ne le renvoyez pas avant vérification.';
+        }
+        if (error.code === 'INVOICE_REMINDER_REJECTED') {
+          return 'Le relais a refusé le rappel. Vérifiez le destinataire avant de réessayer.';
+        }
         if (error.code === 'INVOICE_EMAIL_NOT_ATTEMPTED') {
           return 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.';
         }
