@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { getIssuer } from '../../lib/issuer';
@@ -156,7 +156,9 @@ function Composer({
   }));
   const [selectedIds, setSelectedIds] = useState(() => attachments.map((a) => a.id));
 
-  useEffect(() => {
+  // Publier ensemble la révision, le montant et la demande de vérification.
+  // Un effet différé pourrait annuler une confirmation faite dès le premier rendu.
+  useLayoutEffect(() => {
     if (!open || mode !== 'send') return;
     // Sans aperçu, le brouillon relu après un refus fournit le montant du prochain PDF.
     // Un aperçu périmé reste soumis à la relecture du PDF (#147).
