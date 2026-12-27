@@ -88,7 +88,16 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
     }
     if (request.method() === 'GET') {
       const detail = all.find(({ id }) => url.pathname === `/api/invoices/${id}`);
-      if (detail) return route.fulfill({ json: detail });
+      if (detail) {
+        return route.fulfill({
+          json: {
+            ...detail,
+            editable: detail.status === 'ENVOYEE' || detail.status === 'BROUILLON',
+            client: { id: detail.clientId, companyName: 'Client fictif', email: null },
+            attachments: [],
+          },
+        });
+      }
     }
     if (request.method() === 'PATCH' && url.pathname === `/api/invoices/${overdue.id}/cancel`) {
       cancellations += 1;

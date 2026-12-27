@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ConfirmProvider } from '../components/Confirm';
+import { ToastProvider } from '../components/Toast';
+import { InvoicesPage } from './InvoicesPage';
+
+const date = '2020-01-02T00:00:00.000Z';
+const row = (id: string, number: number) => ({
+  id,
+  number,
+  reference: 'FAC-' + id,
+  status: 'ENVOYEE',
+  clientId: 'client',
+  client: { id: 'client', companyName: 'Client fictif', email: 'test@example.invalid' },
+  projectId: null,
+  billingContactId: null,
+  issueDate: date,
+  dueDate: date,
+  updatedAt: date,
+  paidAt: null,
+  paymentMethod: null,
+  notes: null,
+  subtotalCents: 1000,
+  gstCents: 50,
+  qstCents: 100,
+  totalCents: 1150,
+  lines: [],
+});
+const a = row('A', 1);
+const b = row('B', 2);
+
+function detail(row: typeof a, file: string, linked = true) {
+  return Response.json({
+    ...row,
+    editable: true,
+    attachments: [
+      {
+        id: file,
+        invoiceId: row.id,
+        fileName: file + '.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 20,
+      },
+    ],
+    lines: [
+      {
+        id: 'ligne-' + row.id,
+        description: 'Transport',
+        workTicket: {
+          truck: row.id,
+          workDate: '2020-01-01',
+          attachmentId: linked ? file : undefined,
+        },
+      },
+    ],
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const button = (name: string) => screen.getByRole('button', { name });
+async function open(id: string) {
+  const row = await screen.findByRole('row', { name: new RegExp('FAC-' + id) });
+  fireEvent.click(within(row).getByRole('button', { name: 'Rappel' }));
+}
+
+function renderList(...responses: Promise<Response>[]) {
+  const reads: string[] = [];
+  const sends: unknown[] = [];
+  // Les promesses sont livrées même après la fermeture du dialogue.
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      sends.push({ url, ...JSON.parse(String(init.body)) });
+      return Response.json({ sent: true });
+    }
+    reads.push(url);
+    if (url === '/api/invoices?pageSize=500') return Response.json({ items: [a, b] });
+    return responses.shift() ?? new Response(null, { status: 500 });
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ConfirmProvider>
+          <InvoicesPage />
+        </ConfirmProvider>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  return { reads, sends };
+}
+
+it.each([true, false])(
+  'ignore la première lecture A après A → B → A (nouveau bon lié : %s)',
+  async (linked) => {
+    let release!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const { reads, sends } = renderList(
+      first,
+      Promise.resolve(detail(b, 'B')),
+      Promise.resolve(detail(a, 'A2', linked)),
+    );
+
+    await open('A');
+    expect(screen.getByRole('status').textContent).toContain('Chargement');
+    expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+    fireEvent.click(button('Annuler'));
+    await open('B');
+    await screen.findByLabelText('Joindre B.pdf');
+    fireEvent.click(button('Annuler'));
+    await open('A');
+    await screen.findByLabelText('Joindre A2.pdf');
+    await act(async () => release(detail(a, 'A1')));
+
+    expect(reads).toEqual([
+      '/api/invoices?pageSize=500',
+      '/api/invoices/A',
+      '/api/invoices/B',
+      '/api/invoices/A',
+    ]);
+    expect(screen.getAllByLabelText(/^Joindre /)).toEqual([
+      screen.getByLabelText('Joindre A2.pdf'),
+    ]);
+    expect(sends).toEqual([]);
+    const send = button('Envoyer');
+    expect(send.hasAttribute('disabled')).toBe(!linked);
+    fireEvent.click(send);
+    if (linked) {
+      await screen.findByText('Rappel envoyé');
+      expect(sends).toEqual([
+        expect.objectContaining({ url: '/api/invoices/A/remind', attachmentIds: ['A2'] }),
+      ]);
+    } else {
+      expect(sends).toEqual([]);
+    }
+  },
+);
+
+it('refuse une erreur, une ligne légère ou une autre facture, puis permet une reprise', async () => {
+  const { sends } = renderList(
+    Promise.resolve(new Response(null, { status: 503 })),
+    Promise.resolve(Response.json(a)),
+    Promise.resolve(detail(b, 'B')),
+    Promise.resolve(detail(a, 'A')),
+  );
+  await open('A');
+  for (let i = 0; i < 3; i++) {
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+    expect(screen.queryByLabelText(/^Joindre /)).toBeNull();
+    fireEvent.click(button('Réessayer'));
+  }
+  await screen.findByLabelText('Joindre A.pdf');
+  fireEvent.click(button('Annuler'));
+  expect(sends).toEqual([]);
+});
+
+it.each([{ status: 'PAYEE' }, { status: 'ANNULEE' }, { status: 'BROUILLON' }, { totalCents: 0 }])(
+  'ne propose pas le rappel si le détail a changé (%o)',
+  async (change) => {
+    const { sends } = renderList(Promise.resolve(detail({ ...a, ...change }, 'A')));
+    await open('A');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(change.status === 'PAYEE' ? 'déjà payée' : 'ne peut plus');
+    expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+    expect(sends).toEqual([]);
+  },
+);
