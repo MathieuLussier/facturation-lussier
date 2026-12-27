@@ -451,3 +451,66 @@ test('relit le dernier rappel sans remplacer la trace de facture', async ({ page
   await expect(trace.locator('time').last()).toHaveAttribute('datetime', reminderTime);
   expect(requests).toBe(2);
 });
+
+for (const { code, message, accepted } of [
+  {
+    code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED',
+    message:
+      'Rappel accepté par le relais. Enregistrement à vérifier. Ne le renvoyez pas avant vérification.',
+    accepted: true,
+  },
+  {
+    code: 'INVOICE_REMINDER_REJECTED',
+    message: 'Le relais a refusé le rappel. Vérifiez le destinataire avant de réessayer.',
+    accepted: false,
+  },
+  { code: 'INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED', message: serverMessage, accepted: false },
+  { code: undefined, message: serverMessage, accepted: false },
+]) {
+  test(`rend visible le résultat du rappel (${code ?? 'indéterminé'})`, async ({ page }) => {
+    await mockInvoiceApi(page, [], {
+      ...draft,
+      status: 'ENVOYEE',
+      reference: 'FAC-2026-0001',
+      lastReminderSentAt: successTime,
+    });
+    let requests = 0;
+    await page.route(`**/api${invoicePath}/remind`, (route) => {
+      requests++;
+      return route.fulfill({ status: 503, json: { code, message: internalDetail } });
+    });
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Envoyer un rappel' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+    const to = dialog.getByLabel('À', { exact: true });
+    const subject = dialog.getByLabel('Objet');
+    const body = dialog.locator('#send-body');
+    const attachment = dialog.getByRole('checkbox', { name: /note-fictive.pdf/ });
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    await to.fill('essai@example.test');
+    await subject.fill('Rappel fictif');
+    await body.fill('Message relu');
+    await attachment.uncheck();
+    await send.click();
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toHaveText(message);
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    await expect(to).toHaveValue('essai@example.test');
+    await expect(subject).toHaveValue('Rappel fictif');
+    await expect(body).toHaveValue('Message relu');
+    await expect(attachment).not.toBeChecked();
+    if (accepted) {
+      await expect(dialog.getByText('Récapitulatif du rappel accepté')).toBeVisible();
+      await expect(send).toHaveCount(0);
+      for (const field of [to, subject, body]) await expect(field).not.toBeEditable();
+      await expect(attachment).toBeDisabled();
+    } else {
+      await expect(send).toBeEnabled();
+    }
+    await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+    await expect(
+      page.getByText('Dernier rappel envoyé').locator('..').locator('time'),
+    ).toHaveAttribute('datetime', successTime);
+    expect(requests).toBe(1);
+  });
+}

@@ -192,3 +192,25 @@ Pour Docker, suivre la [configuration SMTP et la surcharge de démonstration](do
 prévu. Après un envoi de test, l’interface affiche une confirmation générique. La trace de
 l’envoi de facture indique la boîte de test, y compris en cas de refus du transport.
 Un rappel utilise le même routage et préserve la trace du dernier envoi de facture.
+
+#### Résultat de `POST /invoices/:id/remind`
+
+- **201** `{"sent":true}` — Le relais a accepté le rappel et la mise à jour de
+  `lastReminderSentAt` est confirmée. La date reste celle du rappel accepté le plus récent.
+- **503** `INVOICE_REMINDER_TRACE_UNCONFIRMED` — Le relais a accepté le rappel,
+  mais la mise à jour a levé une erreur ou n’a pas confirmé une ligne. Ne pas
+  répéter le POST. Vérifier les journaux du relais et relire la fiche avant
+  tout nouvel envoi. La date précédente peut subsister même après acceptation.
+- **503** `INVOICE_REMINDER_REJECTED` — Refus explicite du relais avant acceptation.
+  La date reste inchangée.
+- **503** `INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED` — Le transport ne confirme
+  ni acceptation ni refus. Aucun changement de date. Un 503 sans code métier ou
+  une réponse perdue ne prouve pas un refus.
+
+Le champ `code` distingue les résultats. L’acceptation ne prouve pas la
+livraison au destinataire. Aucun renvoi ni nouvelle écriture automatique. Si la trace
+est incertaine, le composeur garde le destinataire saisi, l’objet, le message et la
+sélection des pièces en lecture seule jusqu’à sa fermeture. Après fermeture,
+actualisation ou reconnexion, seule la date enregistrée en base est disponible.
+Sans écriture, il n’existe aucune preuve durable de cette tentative dans la fiche,
+ni de blocage entre sessions.

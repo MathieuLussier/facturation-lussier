@@ -12,6 +12,7 @@ import {
   invoiceSendError,
   isFirstSendDraftStale,
   isFirstSendPreviewStale,
+  isReminderTraceUnconfirmed,
   isResendPreviewStale,
   resendWarning,
 } from '../../lib/invoice-errors';
@@ -184,7 +185,13 @@ function Composer({
   const coverage = checkTickets ? workTicketCoverage(invoice.lines, attachmentIds) : null;
   const count = coverage?.missing.length ?? 0;
   const textError = mode === 'remind' ? reminderError({ subject, body: message.text }, 'final') : null;
-  const reminderBlocked = mode === 'remind' && (count > 0 || !!textError);
+  const acceptedReminder = mode === 'remind' && isReminderTraceUnconfirmed(error);
+  const reminderBlocked = mode === 'remind' && (acceptedReminder || count > 0 || !!textError);
+  const alertRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // Après le clic en bas du composeur, l’alerte peut être hors du cadre défilant.
+    if (mode === 'remind' && error) alertRef.current?.focus();
+  }, [mode, error]);
   const warning =
     count === 1 ? 'Il manque 1 bon de travail.' : `Il manque ${count} bons de travail.`;
   const missingDays =
@@ -301,7 +308,9 @@ function Composer({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (mode !== 'remind' || !submitting) onClose();
+      }}
       size="2xl"
       title={mode === 'send' ? 'Composer le courriel' : 'Composer le rappel'}
     >
@@ -315,6 +324,8 @@ function Composer({
         )}
         {alertMessage && (
           <p
+            ref={alertRef}
+            tabIndex={-1}
             role="alert"
             className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"
           >
@@ -332,7 +343,7 @@ function Composer({
             className="rounded-lg border border-border p-3 text-sm"
           >
             <h3 id="send-summary" className="mb-2 font-medium">
-              Récapitulatif avant envoi
+              {acceptedReminder ? 'Récapitulatif du rappel accepté' : 'Récapitulatif avant envoi'}
             </h3>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 [&_dt]:text-muted [&_dd]:break-words">
               <dt>Client</dt>
@@ -380,6 +391,7 @@ function Composer({
               type="email"
               value={to}
               onChange={(e) => changeRecipient(e.target.value)}
+              readOnly={acceptedReminder}
               disabled={submitting}
               placeholder="destinataire@exemple.com"
               className="flex-1 bg-transparent text-sm text-fg placeholder:text-muted focus:outline-none disabled:opacity-50"
@@ -418,6 +430,7 @@ function Composer({
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
+              readOnly={acceptedReminder}
               disabled={submitting}
               className="flex-1 bg-transparent text-sm font-medium text-fg focus:outline-none disabled:opacity-50"
             />
@@ -437,6 +450,7 @@ function Composer({
               review: message.review === 'confirmed' ? 'required' : message.review,
             })
           }
+          readOnly={acceptedReminder}
           disabled={submitting}
           className="block w-full resize-y rounded-lg border border-border bg-surface px-3 py-2.5 text-sm leading-relaxed text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
         />
@@ -495,7 +509,7 @@ function Composer({
                     aria-label={`Joindre ${att.fileName}`}
                     checked={checked}
                     onChange={() => toggleAttachment(att.id)}
-                    disabled={submitting}
+                    disabled={submitting || acceptedReminder}
                     className="h-4 w-4 shrink-0 rounded border-border accent-brand"
                   />
                   {supportsAttachmentPreview(att.mimeType) ? (
@@ -555,9 +569,9 @@ function Composer({
         )}
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
-            {isDraftSend && count ? 'Revenir au brouillon' : 'Annuler'}
+            {acceptedReminder ? 'Fermer le rappel' : isDraftSend && count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
-          {!sendWarning && (
+          {!sendWarning && !acceptedReminder && (
             <Button
               variant="primary"
               onClick={() => void submit()}
