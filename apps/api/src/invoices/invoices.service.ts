@@ -52,6 +52,12 @@ interface ListParams {
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
 
+function pricedTotals(lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[]) {
+  return computeInvoiceTotalsFromAmounts(
+    lines.map((line) => line.amountCents + (line.doubleTripAmountCents ?? 0)),
+  );
+}
+
 function priceInvoiceLine(
   line: CreateInvoiceLineInput,
   position: number,
@@ -381,12 +387,17 @@ export class InvoicesService {
     createdById: string,
   ): Promise<Invoice> {
     let clientId = data.clientId;
+    type DraftProject = Pick<Project, 'companyId' | 'doubleTripEnabled' | 'doubleTripRateBps'> & {
+      archivedAt: Date | null;
+    };
+    let project: DraftProject | undefined;
 
     // Si un projet est fourni, l'entreprise est dérivée du projet.
     if (data.projectId) {
       // Sérialiser la création avec un archivage concurrent jusqu’à l’insertion.
-      const [project] = await db.$queryRaw<Array<{ companyId: string; archivedAt: Date | null }>>`
-        SELECT "companyId", "archivedAt" FROM "projects" WHERE "id" = ${data.projectId} FOR SHARE
+      [project] = await db.$queryRaw<DraftProject[]>`
+        SELECT "companyId", "archivedAt", "doubleTripEnabled", "doubleTripRateBps"
+        FROM "projects" WHERE "id" = ${data.projectId} FOR SHARE
       `;
       if (!project) {
         throw new NotFoundException('Projet introuvable');
@@ -409,16 +420,23 @@ export class InvoicesService {
     }
 
     const lines = data.lines.map((line, i) => {
-      if (!line.workTicket) return priceInvoiceLine(line, i);
+      if (!line.workTicket) {
+        if (line.doubleTrip) {
+          throw new BadRequestException(
+            'Le voyage en double nécessite un camion et une date de travaux.',
+          );
+        }
+        return priceInvoiceLine(line, i);
+      }
       if (!data.projectId) throw new BadRequestException('Un bon de travail nécessite un chantier.');
       const workDate = new Date(line.workTicket.workDate);
       return {
-        ...priceInvoiceLine(line, i, workDate),
+        ...priceInvoiceLine(line, i, workDate, line.doubleTrip, project),
         workDate,
         workTruck: line.workTicket.truck.trim(),
       };
     });
-    const totals = computeInvoiceTotalsFromAmounts(lines.map((line) => line.amountCents));
+    const totals = pricedTotals(lines);
 
     const row = await db.invoice.create({
       data: {
@@ -674,9 +692,7 @@ export class InvoicesService {
         const { doubleTrip, ...ticket } = tickets[i]!;
         return { ...priceInvoiceLine(line, i, ticket.workDate, doubleTrip, project), ...ticket };
       });
-      const totals = computeInvoiceTotalsFromAmounts(
-        pricedLines.map((line) => line.amountCents + (line.doubleTripAmountCents ?? 0)),
-      );
+      const totals = pricedTotals(pricedLines);
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
         where: { id },

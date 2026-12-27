@@ -4,7 +4,6 @@ import {
   IsArray,
   IsISO8601,
   IsIn,
-  IsInt,
   IsObject,
   Matches,
   IsOptional,
@@ -29,21 +28,7 @@ class InvoiceWorkTicketDto extends InvoiceWorkDayDto {
   attachmentId?: string;
 }
 
-class DoubleTripDto {
-  @IsInt()
-  minutes!: number;
-
-  @IsInt()
-  expectedRateBps!: number;
-}
-
 class UpdateInvoiceLineDto extends InvoiceLineInput {
-  @IsOptional()
-  @IsObject()
-  @ValidateNested()
-  @Type(() => DoubleTripDto)
-  doubleTrip?: DoubleTripDto | null;
-
   @ValidateIf((_object, value) => value !== undefined)
   @IsString()
   @MinLength(1)

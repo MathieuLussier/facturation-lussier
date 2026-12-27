@@ -36,7 +36,21 @@ class InvoiceWorkPeriodInput {
   validatedMinutes?: number;
 }
 
+class DoubleTripDto {
+  @IsInt()
+  minutes!: number;
+
+  @IsInt()
+  expectedRateBps!: number;
+}
+
 export class InvoiceLineInput {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => DoubleTripDto)
+  doubleTrip?: DoubleTripDto | null;
+
   @IsString()
   @MinLength(1)
   @MaxLength(500)

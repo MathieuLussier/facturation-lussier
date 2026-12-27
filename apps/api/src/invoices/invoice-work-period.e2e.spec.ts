@@ -192,6 +192,47 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     }
   });
 
+  it('valide aussi le voyage en double lors de la création des journées', async () => {
+    const doubleTrip = { minutes: 180, expectedRateBps: 2000 };
+    const line = {
+      ...hourly,
+      unitPriceCents: 13273,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      workTicket: { truck: 'A', workDate: '2026-12-14' },
+      doubleTrip,
+    };
+    await create([line]).expect(400);
+    await configure({ doubleTripEnabled: true, doubleTripRateBps: null }).expect(200);
+    try {
+      await create([line]).expect(400);
+      await configure({ doubleTripRateBps: 2000 }).expect(200);
+      await create([{ ...line, workTicket: null }]).expect(400);
+      await create([{ ...line, workPeriod: undefined }]).expect(400);
+      for (const invalid of [
+        { minutes: 0 },
+        { minutes: 16 },
+        { minutes: 555 },
+        { expectedRateBps: 0 },
+        { amountCents: 1 },
+      ]) {
+        await create([{ ...line, doubleTrip: { ...doubleTrip, ...invalid } }]).expect(400);
+      }
+      const draft = (await create([line]).expect(201)).body as Invoice;
+      expect(await read(draft.id)).toMatchObject({
+        subtotalCents: 127421,
+        lines: [
+          {
+            quantity: 9,
+            workTicket: line.workTicket,
+            doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+          },
+        ],
+      });
+    } finally {
+      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    }
+  });
+
   it('valide et conserve une majoration taxable par intervention dans le brouillon', async () => {
     const draft = (await create([hourly, hourly]).expect(201)).body as Invoice;
     const interventions = ['A', 'B'].map((truck, index) => ({
