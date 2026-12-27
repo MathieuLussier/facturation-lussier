@@ -58,6 +58,10 @@ export function hourlyRateSaveError(error: unknown): string {
   return 'Impossible d’enregistrer le taux horaire. Vérifiez le montant, puis réessayez.';
 }
 
+export function isFirstSendDraftStale(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'INVOICE_FIRST_SEND_DRAFT_STALE';
+}
+
 export function isFirstSendPreviewStale(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'INVOICE_FIRST_SEND_PREVIEW_STALE';
 }
@@ -95,6 +99,9 @@ export function invoiceSendError(error: unknown): string {
       case 404:
         return 'Facture introuvable. Revenez à la liste des factures.';
       case 409:
+        if (isFirstSendDraftStale(error)) {
+          return 'Le brouillon a changé. Aucun courriel envoyé. Vérifiez le récapitulatif actualisé et le message.';
+        }
         return 'Le courriel ne peut pas être envoyé. Vérifiez l’état de la facture.';
       case 503:
         if (error.code === 'INVOICE_EMAIL_NOT_ATTEMPTED') {

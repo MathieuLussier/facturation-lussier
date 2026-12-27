@@ -452,7 +452,11 @@ describe('Actions de facture (PostgreSQL)', () => {
       await request(app.getHttpServer())
         .post(`/invoices/${draft.id}/send`)
         .set('Authorization', authorization)
-        .send({ to: 'destinataire@example.test', subject: 'Facture fictive' })
+        .send({
+          to: 'destinataire@example.test',
+          subject: 'Facture fictive',
+          expectedFirstSendUpdatedAt: draft.updatedAt.toISOString(),
+        })
         .expect(201);
       expect(sendInvoiceEmail).toHaveBeenCalledTimes(1);
     } finally {

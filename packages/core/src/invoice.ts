@@ -245,6 +245,8 @@ export type InvoicePaymentResult =
 export interface SendInvoiceRequest {
   /** Demande explicite de renvoi d’une facture déjà envoyée. */
   resend?: boolean;
+  /** Révision du brouillon présenté, obligatoire au premier envoi sans aperçu. */
+  expectedFirstSendUpdatedAt?: string;
   /** Échéance présentée au composeur, même sans ouverture du PDF. */
   expectedFirstSendDueDate?: string | null;
   /** Version de l’aperçu du premier envoi, si consulté. */

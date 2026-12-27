@@ -357,6 +357,32 @@ it('garde le composeur ouvert si un autre renvoi doit être finalisé', async ()
   expect(writes.map(([url]) => url)).toEqual([`${apiInvoicePath}/send`]);
 });
 
+it('bloque la nouvelle tentative tant que la fiche périmée ne peut pas être relue', async () => {
+  const { fakeFetch, deferNextRead, setStored } = mockInvoiceApi(draft);
+  renderInvoice();
+  const dialog = await openComposer();
+  const to = dialog.getByLabelText<HTMLInputElement>('À', { exact: true });
+  fireEvent.change(to, { target: { value: 'choix@example.test' } });
+  const finishRead = deferNextRead();
+  fakeFetch.mockResolvedValueOnce(
+    Response.json({ code: 'INVOICE_FIRST_SEND_DRAFT_STALE' }, { status: 409 }),
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  const reload = await dialog.findByRole('button', { name: 'Actualiser le brouillon' });
+  expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  await finishRead(Response.json({}, { status: 503 }));
+  expect(dialog.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  setStored({ ...draft, updatedAt: savedTimestamp, notes: 'Montant inchangé' });
+  fireEvent.click(reload);
+  const verify = await dialog.findByRole('checkbox', { name: /J’ai vérifié le récapitulatif/ });
+  const send = dialog.getByRole<HTMLButtonElement>('button', { name: 'Envoyer' });
+  expect(send.disabled).toBe(true);
+  expect(to.value).toBe('choix@example.test');
+  fireEvent.click(verify);
+  expect(send.disabled).toBe(false);
+  expect(fakeFetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1);
+});
+
 it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
   const { fakeFetch } = mockInvoiceApi({
     ...draft,
@@ -379,6 +405,7 @@ it('transmet uniquement l’adresse choisie au clic sur Envoyer', async () => {
     body: expect.any(String),
     attachmentIds: ['bon-fictif'],
     resend: false,
+    expectedFirstSendUpdatedAt: draft.updatedAt,
   });
 });
 
