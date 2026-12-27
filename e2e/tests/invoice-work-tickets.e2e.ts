@@ -695,6 +695,8 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
         client: { connect: { id: client.id } },
         project: { create: { companyId: client.id, name: 'Chantier fictif' } },
         status: 'ENVOYEE',
+        issueDate: new Date('2020-12-01'),
+        dueDate: new Date('2021-01-01'),
         reference: 'TEST-' + randomUUID(),
         subtotalCents: 10000,
         gstCents: 500,
@@ -737,7 +739,15 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
       if (route.request().method() !== 'GET') writes.push(new URL(route.request().url()).pathname);
       await route.continue();
     });
-    await page.goto('/invoices/' + invoice.id);
+    // Le routeur évite de renouveler la session avant le vrai rechargement de contrôle.
+    const invoicesLink = page
+      .getByRole('navigation')
+      .first()
+      .getByRole('link', { name: 'Factures', exact: true });
+    const invoiceRow = page.getByRole('row').filter({ hasText: invoice.reference! });
+    await invoicesLink.click();
+    await invoiceRow.click();
+    await expect(page).toHaveURL('/invoices/' + invoice.id);
     const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
     const openReminder = async () => {
       await page.getByRole('button', { name: 'Action', exact: true }).click();
@@ -749,6 +759,25 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
     await expect(dialog.getByText('Camion B — 2026-12-11')).toBeVisible();
     await expect(send).toBeDisabled();
     await cancel.click();
+
+    const openFromList = async () => {
+      await invoicesLink.click();
+      const filter = page.getByRole('button', { name: 'En retard', exact: true });
+      await filter.click();
+      await invoiceRow.getByRole('button', { name: 'Rappel', exact: true }).click();
+      await expect(dialog.getByRole('checkbox')).toHaveCount(2);
+      for (const id of [first, second]) {
+        await expect(dialog.locator(`#send-attachment-${id}`)).toBeChecked();
+      }
+      await expect(filter).toHaveAttribute('aria-pressed', 'true');
+      await expect(page).toHaveURL('/invoices');
+    };
+    await openFromList();
+    await expect(dialog.getByText('Camion B — 2026-12-11')).toBeVisible();
+    await expect(send).toBeDisabled();
+    await cancel.click();
+    await invoiceRow.click();
+    await expect(page).toHaveURL('/invoices/' + invoice.id);
 
     const row = page.getByRole('row').filter({ hasText: 'Transport B' });
     const select = row.getByRole('combobox', { name: 'Bon signé pour B le 2026-12-11' });
@@ -774,6 +803,19 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
     await expect(send).toBeDisabled();
     await checkbox.check();
     await expect(send).toBeEnabled();
+    await cancel.click();
+    await openFromList();
+    await expect(send).toBeEnabled();
+    const download = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === `${endpoint}/attachments/${second}/download`,
+    );
+    await dialog.getByRole('button', { name: 'Voir la pièce jointe : bon.pdf' }).last().click();
+    expect((await download).status()).toBe(200);
+    await expect(preview.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+    await preview.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    await checkbox.uncheck();
+    await expect(dialog.getByText('Camion A — 2026-12-11')).toBeVisible();
+    await expect(send).toBeDisabled();
     await cancel.click();
     expect(writes).toEqual([`${endpoint}/lines/${invoice.lines[1].id}/work-ticket`]);
     const saved = await read<Invoice>(page.request.get(endpoint, { headers }));

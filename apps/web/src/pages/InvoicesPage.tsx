@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Button, Card, buttonClasses } from '@facturation/ui';
+import { Button, Card, Modal, buttonClasses } from '@facturation/ui';
 import { Layers, Plus } from 'lucide-react';
 import type { Invoice, InvoiceStatus, RecordInvoicePaymentRequest } from '@facturation/core';
 import {
   archiveInvoice,
   buildInvoicesQuery,
   cancelInvoice,
+  getInvoice,
   listInvoices,
   unarchiveInvoice,
   recordInvoicePayment,
@@ -22,6 +23,11 @@ import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import type { InvoiceGroupBy } from '../lib/invoice-view';
 
 type FilterChip = InvoiceStatus | 'overdue' | 'all';
+
+type Reminder =
+  | { state: 'loading' }
+  | { state: 'error'; id: string; message: string }
+  | { state: 'ready'; invoice: Invoice };
 
 const FILTER_CHIPS: Array<{ id: FilterChip; label: string }> = [
   { id: 'all', label: 'Toutes' },
@@ -42,7 +48,7 @@ export function InvoicesPage() {
   const [selected, setSelected] = useState<Set<Invoice>>(new Set());
   const [groupPayment, setGroupPayment] = useState<Invoice[] | null>(null);
   const [paying, setPaying] = useState(false);
-  const [reminderInvoice, setReminderInvoice] = useState<Invoice | null>(null);
+  const [reminder, setReminder] = useState<Reminder | null>(null);
 
   const filters = {
     status: activeFilter !== 'all' && activeFilter !== 'overdue' ? activeFilter : undefined,
@@ -75,6 +81,29 @@ export function InvoicesPage() {
     if (chip !== activeFilter) setSelected(new Set());
     setActiveFilter(chip);
   };
+
+  const openReminder = async (id: string) => {
+    // Chaque clic crée une requête distincte, y compris après A → B → A.
+    const request: Reminder = { state: 'loading' };
+    setReminder(request);
+    const finish = (result: Reminder) =>
+      setReminder((current) => (current === request ? result : current));
+
+    try {
+      const invoice = await getInvoice(id, { cache: 'no-store', requireComplete: true });
+      if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
+        finish({ state: 'error', id, message: 'Cette facture est déjà payée.' });
+      } else if (invoice.status !== 'ENVOYEE' || invoice.totalCents <= 0) {
+        finish({ state: 'error', id, message: 'Cette facture ne peut plus faire l’objet d’un rappel.' });
+      } else {
+        finish({ state: 'ready', invoice });
+      }
+    } catch {
+      finish({ state: 'error', id, message: 'Impossible de charger la facture et ses pièces jointes.' });
+    }
+  };
+
+  const closeReminder = () => setReminder((current) => (current === reminder ? null : current));
 
   const handlePaymentConfirm = async (payment: RecordInvoicePaymentRequest): Promise<void> => {
     if (!paymentInvoice) return;
@@ -277,7 +306,7 @@ export function InvoicesPage() {
             selection={{ selected, toggle }}
             onRecordPayment={setPaymentInvoice}
             onCancelInvoice={(invoice) => void handleCancel(invoice)}
-            onSendReminder={(inv) => setReminderInvoice(inv)}
+            onSendReminder={(inv) => void openReminder(inv.id)}
             onToggleArchive={(inv) => void toggleArchive(inv)}
           />
         )}
@@ -299,14 +328,30 @@ export function InvoicesPage() {
           busy={paying}
         />
       )}
-      {reminderInvoice && (
+      {reminder?.state === 'ready' ? (
         <SendInvoiceModal
           open
           mode="remind"
-          invoice={reminderInvoice}
-          onClose={() => setReminderInvoice(null)}
+          invoice={reminder.invoice}
+          onClose={closeReminder}
           onSent={() => notify('Rappel envoyé', 'success')}
         />
+      ) : reminder && (
+        <Modal open onClose={closeReminder} title="Composer le rappel">
+          {reminder.state === 'loading' ? (
+            <p role="status">Chargement de la facture et des pièces jointes…</p>
+          ) : (
+            <p role="alert">{reminder.message}</p>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="secondary" onClick={closeReminder}>
+              Annuler
+            </Button>
+            {reminder.state === 'error' && (
+              <Button onClick={() => void openReminder(reminder.id)}>Réessayer</Button>
+            )}
+          </div>
+        </Modal>
       )}
     </div>
   );
