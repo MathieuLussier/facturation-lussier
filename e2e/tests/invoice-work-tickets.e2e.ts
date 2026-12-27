@@ -1650,3 +1650,375 @@ test('ajoute les journées en double sans multiplier les interventions ni les bo
     doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
   });
 });
+
+async function openDaysWithMissingRate(
+  page: Page,
+  headers: Record<string, string>,
+  twoTrucks = false,
+) {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Journées ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier fictif',
+    doubleTripEnabled: true,
+    hourlyRateCents: 13273,
+  });
+  // Une intervention offerte permet de contrôler le sous-total exact et la conservation du bon.
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    issueDate: '2026-12-14T00:00:00.000Z',
+    lines: [
+      {
+        description: 'Visite offerte',
+        quantity: 1,
+        unitPriceCents: 0,
+        workPeriod: { startTime: '07:00', endTime: '08:00', lunchMinutes: 0 },
+        workTicket: { truck: 'C', workDate: '2026-12-11' },
+      },
+    ],
+  });
+  const path = '/api/projects/' + project.id;
+  const load = () => read<Invoice>(page.request.get('/api/invoices/' + draft.id, { headers }));
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const save = async () => {
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  const files = twoTrucks
+    ? [
+        await scan('C', 'visite.pdf', { number: '0173', duration: '1 h' }),
+        await scan('A', 'bon.pdf', { number: '0173', duration: '9 h dont 3 h en double' }),
+        await scan('B', 'bon.pdf', { number: '0173', duration: '9 h dont 2 h en double' }),
+      ]
+    : [];
+  const ids: string[] = [];
+  for (const file of files) {
+    const attachments = await read<InvoiceAttachment[]>(
+      page.request.post('/api/invoices/' + draft.id + '/attachments', {
+        headers,
+        multipart: { file },
+      }),
+    );
+    ids.push(attachments.at(-1)!.id);
+  }
+  const linkTicket = async (index: number) => {
+    await page.getByLabel('Pièce jointe du bon').nth(index).selectOption(ids[index]!);
+    await page.locator('#work-number-' + index).fill('0173');
+  };
+  await openRateDraft(page, client);
+  await edit();
+  if (twoTrucks) {
+    await linkTicket(0);
+    await save();
+    await edit();
+  }
+  const before = await load();
+  await page.getByRole('button', { name: 'Ajouter des journées' }).click();
+  const days = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => days.getByRole('button', { name: 'Suivant' }).click();
+  const back = () => days.getByRole('button', { name: 'Retour' }).click();
+  const hours = async (end: string, lunch: string) => {
+    await days.getByLabel('Début', { exact: true }).fill('07:00');
+    await days.getByLabel('Fin', { exact: true }).fill(end);
+    await days.getByLabel('Lunch (minutes)').fill(lunch);
+  };
+  await days.getByLabel(/Quels camions/).fill(twoTrucks ? 'A\nB' : 'A');
+  await next();
+  await days.getByLabel(/lundi 14 décembre/).check();
+  await next();
+  if (twoTrucks) {
+    await days.getByLabel(/mardi 15 décembre/).check();
+    await next();
+  }
+  await hours('16:30', '30');
+  if (twoTrucks) {
+    await next();
+    await hours('17:00', '60');
+  }
+  const name = 'Ajouter un taux de voyage en double';
+  const configure = days.getByRole('button', { name });
+  const rate = page.getByRole('dialog', { name });
+  const input = rate.getByLabel('Majoration des voyages en double (%)');
+  const confirm = rate.getByRole('button', { name: 'Enregistrer le taux' });
+  const minutes = days.getByLabel('Durée en double (minutes)');
+  const add = days.getByRole('button', { name: 'Ajouter à la facture' });
+  return {
+    client,
+    draft: before,
+    files,
+    ids,
+    linkTicket,
+    path,
+    load,
+    edit,
+    days,
+    next,
+    back,
+    hours,
+    configure,
+    rate,
+    input,
+    confirm,
+    minutes,
+    add,
+    save,
+  };
+}
+
+for (const cancel of [true, false]) {
+  test(
+    cancel
+      ? 'annule les journées après la sauvegarde du taux initial'
+      : 'confirme les journées après la sauvegarde du taux initial et vérifie le PDF',
+    async ({ authenticatedSession: { page, headers } }) => {
+      const {
+        client,
+        draft,
+        files,
+        ids,
+        linkTicket,
+        path,
+        load,
+        edit,
+        days,
+        next,
+        back,
+        configure,
+        rate,
+        input,
+        confirm,
+        minutes,
+        add,
+        save,
+      } = await openDaysWithMissingRate(page, headers, true);
+      const writes: string[] = [];
+      await page.route('**/api/**', (route) => {
+        const request = route.request();
+        if (request.method() === 'PATCH') writes.push(new URL(request.url()).pathname);
+        return route.fallback();
+      });
+      const checkHours = async (truck: string, date: string, end: string, lunch: string) => {
+        await expect(days.getByText('Heures du camion ' + truck)).toBeVisible();
+        await expect(days.locator('#startTime' + date)).toHaveValue('07:00');
+        await expect(days.locator('#endTime' + date)).toHaveValue(end);
+        await expect(days.locator('#lunchMinutes' + date)).toHaveValue(lunch);
+      };
+      if (cancel) {
+        for (const escape of [true, false]) {
+          await configure.click();
+          await expect(page.getByRole('dialog')).toHaveCount(1);
+          await expect(input).toBeFocused();
+          await expect(input).toHaveValue('');
+          await input.fill('35');
+          if (escape) await page.keyboard.press('Escape');
+          else await rate.getByRole('button', { name: 'Annuler' }).click();
+          await expect(configure).toBeFocused();
+          await expect(page.getByRole('dialog')).toHaveCount(1);
+          await checkHours('B', '2026-12-15', '17:00', '60');
+          await back();
+          await checkHours('A', '2026-12-14', '16:30', '30');
+          await next();
+        }
+        expect(writes).toEqual([]);
+        expect((await load()).lines).toEqual(draft.lines);
+      }
+      await configure.click();
+      await expect(input).toHaveValue('');
+      await input.fill('20');
+      if (cancel) await page.route('**' + path, (route) => route.abort(), { times: 1 });
+      const written = page.waitForResponse('**' + path + '/initial-double-trip-rate');
+      const reread = page.waitForResponse('**' + path);
+      await confirm.click();
+      expect((await written).status()).toBe(204);
+      if (cancel) {
+        await expect(rate.getByRole('alert')).toContainText('Impossible de confirmer');
+        await page.keyboard.press('Escape');
+        await expect(minutes).toHaveCount(0);
+        await configure.click();
+        await rate.getByRole('button', { name: 'Relire le taux' }).click();
+      }
+      expect((await reread).status()).toBe(200);
+      await expect(minutes).toBeFocused();
+      await checkHours('B', '2026-12-15', '17:00', '60');
+      await minutes.fill('120');
+      await back();
+      await checkHours('A', '2026-12-14', '16:30', '30');
+      await minutes.fill('180');
+      await next();
+      await next();
+      await expect(days.getByRole('listitem')).toHaveText([
+        /lundi 14 décembre.*9 h 00.*3 h 00.*20 %.*79,64/,
+        /mardi 15 décembre.*9 h 00.*2 h 00.*20 %.*53,09/,
+      ]);
+      await expect(days.getByText(/18 h 00.*2\s521,87.*HT/)).toBeVisible();
+      expect(writes).toEqual([path + '/initial-double-trip-rate']);
+      if (cancel) {
+        await days.getByRole('button', { name: 'Annuler' }).click();
+        await expect(page.locator('[id^=line-desc-]')).toHaveCount(1);
+        expect(await load()).toMatchObject({
+          lines: draft.lines,
+          updatedAt: draft.updatedAt,
+          project: { doubleTripRateBps: 2000 },
+        });
+        expect(writes).toHaveLength(1);
+        return;
+      }
+      await add.click();
+      await expect(page.locator('[id^=line-desc-]')).toHaveCount(3);
+      expect((await load()).lines).toEqual(draft.lines);
+      await linkTicket(1);
+      await linkTicket(2);
+      await save();
+      expect(writes).toEqual([path + '/initial-double-trip-rate', '/api/invoices/' + draft.id]);
+      await openRateDraft(page, client);
+      const saved = await load();
+      expect(saved.lines[0]).toEqual(draft.lines[0]);
+      expect(saved.attachments).toEqual(draft.attachments);
+      for (const [index, file] of files.entries()) {
+        const ticket = saved.lines[index]!.workTicket!;
+        expect(ticket).toMatchObject({ number: '0173', attachmentId: ids[index] });
+        const response = await page.request.get(
+          '/api/invoices/' + draft.id + '/attachments/' + ticket.attachmentId + '/download',
+          { headers },
+        );
+        await expect(response).toBeOK();
+        expect((await response.body()).equals(file.buffer)).toBe(true);
+      }
+      expect(saved.subtotalCents).toBe(252187);
+      expect(saved.lines.slice(1)).toMatchObject([
+        {
+          quantity: 9,
+          unitPriceCents: 13273,
+          amountCents: 119457,
+          workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+          workTicket: { truck: 'A', workDate: '2026-12-14' },
+          doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+        },
+        {
+          quantity: 9,
+          unitPriceCents: 13273,
+          amountCents: 119457,
+          workPeriod: { startTime: '07:00', endTime: '17:00', lunchMinutes: 60 },
+          workTicket: { truck: 'B', workDate: '2026-12-15' },
+          doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5309 },
+        },
+      ]);
+      await page.getByRole('button', { name: 'Action', exact: true }).click();
+      const download = page.waitForEvent('download');
+      await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+      const rows = await pdfRows(await (await download).path());
+      expect(rows.filter(([label]) => /^(Intervention|Voyage en double)/.test(label!))).toEqual([
+        ['Intervention — A', '9 h 00', '132,73 $', '1 194,57 $'],
+        ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+        ['Intervention — B', '9 h 00', '132,73 $', '1 194,57 $'],
+        ['Voyage en double · B · 2026-12-15', '2 h 00', '20 %', '53,09 $'],
+      ]);
+      expect(rows).toContainEqual(['Sous-total', '2 521,87 $']);
+      await edit();
+      await expect(page.locator('#double-trip-1')).toHaveValue('180');
+      await expect(page.locator('#double-trip-2')).toHaveValue('120');
+    },
+  );
+}
+
+test('relit zéro, un conflit ou un chantier devenu indisponible dans les journées', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  for (const scenario of ['zéro', 'conflit', 'désactivé', 'archivé']) {
+    const { path, load, days, next, configure, rate, input, confirm, minutes, add, save } =
+      await openDaysWithMissingRate(page, headers);
+    await configure.click();
+    await input.fill(scenario === 'zéro' ? '0' : '20');
+    let concurrent: Project | undefined;
+    if (scenario === 'archivé') {
+      concurrent = await read<Project>(page.request.patch(path + '/archive', { headers }));
+    } else if (scenario !== 'zéro') {
+      const data =
+        scenario === 'désactivé' ? { doubleTripEnabled: false } : { doubleTripRateBps: 1234 };
+      concurrent = await read<Project>(page.request.patch(path, { headers, data }));
+    }
+    let attempts = 0;
+    const endpoint = '**' + path + '/initial-double-trip-rate';
+    await page.route(endpoint, (route) => {
+      attempts++;
+      return route.continue();
+    });
+    if (scenario === 'conflit')
+      await page.route('**' + path, (route) => route.abort(), { times: 1 });
+    const response = page.waitForResponse(endpoint);
+    await confirm.click();
+    expect((await response).status()).toBe(concurrent ? 409 : 204);
+    if (scenario === 'conflit') {
+      await rate.getByRole('button', { name: 'Relire le taux' }).click();
+      await expect(days.getByText(/taux du chantier a changé.*12,34 %/)).toBeVisible();
+    }
+    await expect(days).toBeVisible();
+    expect(attempts).toBe(1);
+    await expect(configure).toHaveCount(0);
+    if (concurrent)
+      expect(await read<Project>(page.request.get(path, { headers }))).toEqual(concurrent);
+    if (scenario === 'désactivé' || scenario === 'archivé') {
+      await expect(days.getByText(/ne sont plus disponibles/)).toBeVisible();
+      await expect(minutes).toHaveCount(0);
+      await next();
+      await expect(days.getByText(/Supplément de/)).toHaveCount(0);
+      await days.getByRole('button', { name: 'Annuler' }).click();
+      continue;
+    }
+    await minutes.fill('60');
+    await next();
+    await add.click();
+    await save();
+    expect((await load()).lines[1]!.doubleTrip).toEqual({
+      minutes: 60,
+      rateBps: concurrent ? 1234 : 0,
+      amountCents: concurrent ? 1638 : 0,
+    });
+  }
+});
+
+test('conserve les minutes en double de chaque lundi après la saisie du taux', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const { load, draft, days, next, back, hours, configure, input, confirm, minutes, add, save } =
+    await openDaysWithMissingRate(page, headers);
+  await configure.click();
+  await input.fill('20');
+  await confirm.click();
+  await minutes.fill('15');
+  const week = days.getByLabel('Une date de la semaine travaillée');
+  await back();
+  await back();
+  await week.fill('2026-12-21');
+  await next();
+  await days.getByLabel(/lundi 21 décembre/).check();
+  await next();
+  await expect(minutes).toHaveValue('');
+  await hours('16:30', '30');
+  await minutes.fill('30');
+  await next();
+  await expect(days.getByText(/Supplément de 13,27/)).toBeVisible();
+  await back();
+  await back();
+  await back();
+  await week.fill('2026-12-14');
+  await next();
+  await next();
+  await expect(minutes).toHaveValue('15');
+  await next();
+  await expect(days.getByRole('alert')).toContainText('autres semaines');
+  await expect(days.getByRole('listitem')).toHaveText([/lundi 14 décembre.*Supplément de 6,64/]);
+  await add.click();
+  await save();
+  const saved = await load();
+  expect(saved.lines).toHaveLength(2);
+  expect(saved.lines[0]).toEqual(draft.lines[0]);
+  expect(saved.lines[1]).toMatchObject({
+    workTicket: { truck: 'A', workDate: '2026-12-14' },
+    doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
+  });
+  expect(saved.subtotalCents).toBe(119457 + 664);
+});

@@ -27,6 +27,9 @@ export interface WorkDay {
 }
 
 interface Props {
+  open: boolean;
+  onConfigureRate?: () => void;
+  rateMessage?: string;
   weekDate: string;
   onWeekChange: (date: string) => void;
   dates: string[];
@@ -49,7 +52,17 @@ const label = (date: string) =>
     .map((part) => (part.type === 'year' ? date.slice(0, 4) : part.value))
     .join('');
 
-export function WorkDaysDialog({ weekDate, onWeekChange, dates, project, onCancel, onAdd }: Props) {
+export function WorkDaysDialog({
+  open,
+  onConfigureRate,
+  rateMessage,
+  weekDate,
+  onWeekChange,
+  dates,
+  project,
+  onCancel,
+  onAdd,
+}: Props) {
   const { hourlyRateCents: rate, doubleTripEnabled, doubleTripRateBps } = project;
   const canAddTrip = doubleTripEnabled && doubleTripRateBps != null && rate != null;
   const [plates, setPlates] = useState('');
@@ -159,16 +172,34 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, project, onCance
     }
   }
   return (
-    <Modal open onClose={onCancel} title="Ajouter des journées" size={canAddTrip ? '3xl' : 'xl'}>
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title="Ajouter des journées"
+      size={canAddTrip ? '3xl' : 'xl'}
+    >
       <div className="space-y-4">
-        {doubleTripEnabled && !canAddTrip && (
+        {rateMessage && (
           <p role="status" className="text-sm">
-            {doubleTripRateBps == null
-              ? 'Pourcentage de majoration inconnu.'
-              : 'Taux horaire inconnu.'}{' '}
-            Les journées seront ajoutées sans supplément. Pour un voyage en double, vérifiez les
-            taux dans le brouillon.
+            {rateMessage}
           </p>
+        )}
+        {!rateMessage && doubleTripEnabled && !canAddTrip && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="status" className="text-sm">
+              {doubleTripRateBps == null
+                ? 'Pourcentage de majoration inconnu.'
+                : 'Taux horaire inconnu.'}{' '}
+              Les journées seront ajoutées sans supplément.
+              {!onConfigureRate &&
+                ' Pour un voyage en double, vérifiez les taux dans le brouillon.'}
+            </p>
+            {enteringHours && onConfigureRate && (
+              <Button autoFocus variant="secondary" size="sm" onClick={onConfigureRate}>
+                Ajouter un taux de voyage en double
+              </Button>
+            )}
+          </div>
         )}
         {step === 0 ? (
           <>
@@ -302,6 +333,12 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, project, onCance
                         ]
                       }
                       type={field === 'lunchMinutes' ? 'number' : 'time'}
+                      autoFocus={
+                        !!rateMessage &&
+                        !canAddTrip &&
+                        id === currentRows[0]?.id &&
+                        field === 'startTime'
+                      }
                       value={draft[field]}
                       onChange={(e) => change({ [field]: e.target.value })}
                     />
@@ -310,6 +347,7 @@ export function WorkDaysDialog({ weekDate, onWeekChange, dates, project, onCance
                     <Input
                       id={'double-minutes-' + workDate}
                       label="Durée en double (minutes)"
+                      autoFocus={!!rateMessage && id === currentRows[0]?.id}
                       inputMode="numeric"
                       value={doubleMinutes}
                       error={tripError}

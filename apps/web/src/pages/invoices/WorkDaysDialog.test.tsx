@@ -12,11 +12,16 @@ const change = (field: HTMLElement, value: string) =>
   fireEvent.change(field, { target: { value } });
 const minutes = () => screen.getAllByLabelText('Durée en double (minutes)');
 
-function openDays(project: Parameters<typeof WorkDaysDialog>[0]['project']) {
+function openDays(
+  project: Parameters<typeof WorkDaysDialog>[0]['project'],
+  onConfigureRate?: () => void,
+) {
   const onAdd = vi.fn<(days: WorkDay[]) => void>();
   const onCancel = vi.fn();
   render(
     <WorkDaysDialog
+      open
+      onConfigureRate={onConfigureRate}
       project={project}
       dates={dates}
       weekDate={dates[0]!}
@@ -86,4 +91,14 @@ it.each([
   click('Annuler');
   expect(onCancel).toHaveBeenCalledOnce();
   expect(onAdd).not.toHaveBeenCalled();
+});
+
+it('permet de confirmer des journées ordinaires sans configurer le taux proposé', () => {
+  const configure = vi.fn();
+  const { onAdd } = openDays({ ...rate, doubleTripRateBps: null }, configure);
+  expect(screen.getByRole('button', { name: 'Ajouter un taux de voyage en double' })).toBeDefined();
+  click('Suivant');
+  click('Ajouter à la facture');
+  expect(configure).not.toHaveBeenCalled();
+  expect(onAdd.mock.calls[0]![0].map((day) => day.doubleTrip)).toEqual([undefined, undefined]);
 });

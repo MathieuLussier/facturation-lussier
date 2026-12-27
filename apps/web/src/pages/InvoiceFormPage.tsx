@@ -378,6 +378,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     !selectedProject.archivedAt &&
     selectedProject.doubleTripEnabled &&
     selectedProject.doubleTripRateBps == null;
+  const canConfigureDayRate = needsDoubleTripRate && hourlyRateCents !== null;
   const doubleTripRate = selectedProject?.doubleTripEnabled
     ? selectedProject.doubleTripRateBps
     : null;
@@ -992,7 +993,10 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => setWorkWeek(issueDate || todayYmd())}
+                  onClick={() => {
+                    setRateMessage('');
+                    setWorkWeek(issueDate || todayYmd());
+                  }}
                 >
                   Ajouter des journées
                 </Button>
@@ -1052,6 +1056,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       </form>
       {workWeek !== null && canAddDays && selectedProject && (
         <WorkDaysDialog
+          open={rateDialog === null}
+          onConfigureRate={canConfigureDayRate ? () => setRateDialog('doubleTrip') : undefined}
+          rateMessage={rateMessage}
           weekDate={workWeek}
           onWeekChange={setWorkWeek}
           dates={workWeek ? workWeekDates(workWeek) : []}
@@ -1075,10 +1082,12 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           }}
         />
       )}
-      {rateDialog && selectedProject && (
+      {/* Conserver le résultat du PATCH tant que la relecture du taux reste à faire. */}
+      {(rateDialog || canConfigureDayRate) && selectedProject && (
         <ProjectRateDialog
-          key={selectedProject.id}
-          kind={rateDialog}
+          key={selectedProject.id + (rateDialog ?? 'doubleTrip')}
+          open={rateDialog !== null}
+          kind={rateDialog ?? 'doubleTrip'}
           project={selectedProject}
           onCancel={() => setRateDialog(null)}
           onSaved={onRateSaved}

@@ -14,13 +14,20 @@ import {
 } from '../../lib/projects';
 
 interface ProjectRateDialogProps {
+  open: boolean;
   project: Project;
   kind: 'hourly' | 'doubleTrip';
   onCancel: () => void;
   onSaved: (project: Project, message?: string) => void;
 }
 
-export function ProjectRateDialog({ project, kind, onCancel, onSaved }: ProjectRateDialogProps) {
+export function ProjectRateDialog({
+  open,
+  project,
+  kind,
+  onCancel,
+  onSaved,
+}: ProjectRateDialogProps) {
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -35,7 +42,12 @@ export function ProjectRateDialog({ project, kind, onCancel, onSaved }: ProjectR
   }, []);
 
   const close = () => {
-    if (!saving) onCancel();
+    if (saving) return;
+    if (!writeResult) {
+      setValue('');
+      setError('');
+    }
+    onCancel();
   };
 
   const saveDoubleTrip = async (bps: number) => {
@@ -107,7 +119,7 @@ export function ProjectRateDialog({ project, kind, onCancel, onSaved }: ProjectR
 
   return (
     <Modal
-      open
+      open={open}
       onClose={close}
       title={double ? 'Ajouter un taux de voyage en double' : 'Ajouter un taux horaire'}
     >
@@ -133,7 +145,7 @@ export function ProjectRateDialog({ project, kind, onCancel, onSaved }: ProjectR
           <Button type="button" variant="secondary" onClick={close} disabled={saving}>
             {writeResult ? 'Fermer' : 'Annuler'}
           </Button>
-          <Button type="submit" disabled={saving}>
+          <Button type="submit" disabled={saving} autoFocus={writeResult !== null}>
             {writeResult ? 'Relire le taux' : saving ? 'Enregistrement…' : 'Enregistrer le taux'}
           </Button>
         </div>
