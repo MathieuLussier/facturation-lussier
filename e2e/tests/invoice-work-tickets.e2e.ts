@@ -738,6 +738,18 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
       await route.continue();
     });
     await page.goto('/invoices/' + invoice.id);
+    const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+    const openReminder = async () => {
+      await page.getByRole('button', { name: 'Action', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Envoyer un rappel' }).click();
+    };
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    const cancel = dialog.getByRole('button', { name: 'Annuler' });
+    await openReminder();
+    await expect(dialog.getByText('Camion B — 2026-12-11')).toBeVisible();
+    await expect(send).toBeDisabled();
+    await cancel.click();
+
     const row = page.getByRole('row').filter({ hasText: 'Transport B' });
     const select = row.getByRole('combobox', { name: 'Bon signé pour B le 2026-12-11' });
     await expect(page.getByRole('combobox')).toHaveCount(1);
@@ -754,6 +766,15 @@ test('associe un bon signé depuis la ligne envoyée et le retrouve après relec
     await page.reload();
     await expect(row.getByRole('button', { name: 'bon.pdf' })).toBeVisible();
     await expect(page.getByRole('combobox')).toHaveCount(0);
+    await openReminder();
+    await expect(send).toBeEnabled();
+    const checkbox = dialog.locator(`#send-attachment-${first}`);
+    await checkbox.uncheck();
+    await expect(dialog.getByText('Camion A — 2026-12-11')).toBeVisible();
+    await expect(send).toBeDisabled();
+    await checkbox.check();
+    await expect(send).toBeEnabled();
+    await cancel.click();
     expect(writes).toEqual([`${endpoint}/lines/${invoice.lines[1].id}/work-ticket`]);
     const saved = await read<Invoice>(page.request.get(endpoint, { headers }));
     expect(saved.lines.map((line) => line.workTicket?.attachmentId)).toEqual([first, second]);

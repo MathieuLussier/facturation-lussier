@@ -87,3 +87,4 @@ export type {
 } from './invoice';
 
 export type { Purchase, PurchaseInput, PurchaseReceipt } from './purchase';
+export { workTicketCoverage } from './invoice-work-ticket-coverage';

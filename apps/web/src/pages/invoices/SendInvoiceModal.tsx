@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
-import { formatCents, type Invoice } from '@facturation/core';
+import { formatCents, workTicketCoverage, type Invoice } from '@facturation/core';
 import {
   AttachmentPreviewDialog,
   supportsAttachmentPreview,
 } from '../../components/AttachmentPreviewDialog';
-import { workTicketCoverage } from '../../lib/invoice-work-ticket-coverage';
 import {
   invoiceSendError,
   isFirstSendPreviewStale,
@@ -170,9 +169,11 @@ export function SendInvoiceModal({
     selectedIds.includes(attachment.id),
   );
   const isDraftSend = mode === 'send' && invoice.status === 'BROUILLON';
-  const attachmentIds = isDraftSend ? selectedAttachments.map((a) => a.id) : selectedIds;
-  const coverage = isDraftSend ? workTicketCoverage(invoice.lines, attachmentIds) : null;
+  const checkTickets = isDraftSend || mode === 'remind';
+  const attachmentIds = checkTickets ? selectedAttachments.map((a) => a.id) : selectedIds;
+  const coverage = checkTickets ? workTicketCoverage(invoice.lines, attachmentIds) : null;
   const count = coverage?.missing.length ?? 0;
+  const reminderBlocked = mode === 'remind' && count > 0;
   const warning =
     count === 1 ? 'Il manque 1 bon de travail.' : `Il manque ${count} bons de travail.`;
   const missingDays =
@@ -229,14 +230,14 @@ export function SendInvoiceModal({
     setInvalidRecipient(false);
   };
   const submit = async (): Promise<void> => {
-    if (sendWarning || message.review === 'required') return;
+    if (reminderBlocked || sendWarning || message.review === 'required') return;
     const recipient = mode === 'send' ? recipientEmail(to) : to.trim();
     if (!recipient) {
       setInvalidRecipient(true);
       return;
     }
     if (
-      count &&
+      isDraftSend && count &&
       !window.confirm([warning, ...missingDays, 'Envoyer malgré les bons manquants ?'].join('\n'))
     )
       return;
@@ -508,6 +509,7 @@ export function SendInvoiceModal({
             {count > 0 && (
               <>
                 <p className="font-medium">{warning}</p>
+                {reminderBlocked && <p>Associez ou cochez les bons requis pour envoyer le rappel.</p>}
                 <ul>
                   {missingDays.map((day) => (
                     <li key={day}>{day}</li>
@@ -524,13 +526,13 @@ export function SendInvoiceModal({
         )}
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
-            {count ? 'Revenir au brouillon' : 'Annuler'}
+            {isDraftSend && count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
           {!sendWarning && (
             <Button
               variant="primary"
               onClick={() => void submit()}
-              disabled={submitting || message.review === 'required'}
+              disabled={reminderBlocked || submitting || message.review === 'required'}
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               {submitting ? 'Envoi…' : 'Envoyer'}

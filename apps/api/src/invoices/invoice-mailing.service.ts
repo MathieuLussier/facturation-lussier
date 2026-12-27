@@ -12,6 +12,7 @@ import {
   formatCents,
   isInvoiceOverdue,
   quebecCivilDay,
+  workTicketCoverage,
   type Invoice,
   type IssuerProfile,
   type SendInvoiceRequest,
@@ -309,7 +310,7 @@ export class InvoiceMailingService {
         civilDay = resend.civilDay;
       }
       const buffer = await pdf.generate(issuedInvoice, issuer, civilDay);
-      const extraAttachments = await this.loadEmailAttachments(id, dto.attachmentIds);
+      const { extraAttachments } = await this.loadEmailAttachments(id, dto.attachmentIds);
       // Dernier contrôle après les opérations asynchrones, avant toute remise.
       // Une fois remis, le PDF fait foi même si le relais répond le lendemain.
       if (prepared && dto.firstSendPreview) {
@@ -818,6 +819,12 @@ export class InvoiceMailingService {
         'Seules les factures envoyées peuvent faire l’objet d’un rappel.',
       );
     }
+    const { ids, extraAttachments } = await this.loadEmailAttachments(id, dto.attachmentIds);
+    const { missing } = workTicketCoverage(invoice.lines, ids);
+    if (missing.length) {
+      const days = missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`);
+      throw new BadRequestException(`Bons manquants pour le rappel : ${days.join(', ')}.`);
+    }
     const issuer = await issuerService.get();
     const buffer = await pdf.generate(invoice, issuer);
     await mail.sendInvoiceEmail({
@@ -826,7 +833,7 @@ export class InvoiceMailingService {
       body: dto.body && dto.body.trim() ? dto.body : defaultReminderBody(invoice),
       pdfBuffer: buffer,
       attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
-      extraAttachments: await this.loadEmailAttachments(invoice.id, dto.attachmentIds),
+      extraAttachments,
     });
     // Deux rappels acceptés peuvent être enregistrés dans l’ordre inverse.
     // Ne pas modifier updatedAt, qui sert au contrôle des éditions de la facture.
@@ -847,15 +854,18 @@ export class InvoiceMailingService {
   private async loadEmailAttachments(
     invoiceId: string,
     attachmentIds?: string[],
-  ): Promise<Array<{ filename: string; path: string; contentType: string }>> {
+  ) {
     const rows = await this.prisma.client.invoiceAttachment.findMany({
       where: { invoiceId, ...(attachmentIds ? { id: { in: attachmentIds } } : {}) },
       orderBy: { createdAt: 'asc' },
     });
-    return rows.map((a) => ({
-      filename: a.fileName,
-      path: attachmentAbsPath(a.storedName),
-      contentType: a.mimeType,
-    }));
+    return {
+      ids: rows.map((a) => a.id),
+      extraAttachments: rows.map((a) => ({
+        filename: a.fileName,
+        path: attachmentAbsPath(a.storedName),
+        contentType: a.mimeType,
+      })),
+    };
   }
 }

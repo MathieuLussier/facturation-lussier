@@ -1040,6 +1040,46 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(await readHistory()).toEqual(history);
   });
 
+  it('refuse un rappel sans le bon associé même si une autre pièce porte le même nom', async () => {
+    const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
+    sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+    const line = await db.invoiceLine.create({
+      data: {
+        invoiceId,
+        description: 'Transport',
+        quantity: 1,
+        unitPriceCents: 10000,
+        amountCents: 10000,
+        workTruck: 'B',
+        workDate: new Date('2026-12-11'),
+        workTicketNumber: '0142',
+      },
+    });
+    const attach = (storedName: string) =>
+      db.invoiceAttachment.create({
+        data: { invoiceId, storedName, fileName: '0142.pdf', sizeBytes: 10, mimeType: 'application/pdf' },
+      });
+    const admin = await attach('admin.pdf');
+    await controller.send(invoiceId, firstEmail, sender);
+    sendMail.mockClear();
+
+    const expectBlocked = async () => {
+      const before = await controller.findOne(invoiceId);
+      await expect(
+        controller.remind(invoiceId, { ...firstEmail, attachmentIds: [admin.id] }),
+      ).rejects.toThrow('Camion B — 2026-12-11');
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await controller.findOne(invoiceId)).toEqual(before);
+    };
+    await expectBlocked();
+    const ticket = await attach('bon.pdf');
+    await db.invoiceLine.update({ where: { id: line.id }, data: { workAttachmentId: ticket.id } });
+    await expectBlocked();
+    await controller.remind(invoiceId, { ...firstEmail, attachmentIds: [ticket.id] });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail.mock.calls[0][0].attachments[1].path).toBe(attachmentAbsPath('bon.pdf'));
+  });
+
   it('conserve le dernier rappel accepté indépendamment des envois de facture', async () => {
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     const read = () => controller.findOne(invoiceId);

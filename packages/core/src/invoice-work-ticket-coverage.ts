@@ -1,4 +1,4 @@
-import type { InvoiceLine, InvoiceWorkTicket } from '@facturation/core';
+import type { InvoiceLine, InvoiceWorkTicket } from './invoice';
 
 type TruckDay = Pick<InvoiceWorkTicket, 'truck' | 'workDate'>;
 
