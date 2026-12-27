@@ -19,4 +19,6 @@ export class UpsertIssuerDto {
   @IsOptional() @IsString() @MaxLength(120) country?: string;
   @IsOptional() @IsString() @MaxLength(50) gstNumber?: string;
   @IsOptional() @IsString() @MaxLength(50) qstNumber?: string;
+  @IsOptional() @IsString() @MaxLength(255) reminderSubject?: string | null;
+  @IsOptional() @IsString() @MaxLength(5000) reminderBody?: string | null;
 }

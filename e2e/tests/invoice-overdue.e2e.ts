@@ -74,6 +74,7 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
         },
       });
     }
+    if (url.pathname === '/api/issuer' && request.method() === 'GET') return route.fulfill({ status: 204 });
     if (url.pathname === '/api/invoices/notifications' && request.method() === 'GET') {
       return route.fulfill({ json: [] });
     }

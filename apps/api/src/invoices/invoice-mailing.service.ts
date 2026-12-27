@@ -10,6 +10,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
+  reminderError,
+  renderReminder,
   isInvoiceOverdue,
   quebecCivilDay,
   workTicketCoverage,
@@ -166,17 +168,6 @@ function assertReminderEligible(
     code: 'INVOICE_REMINDER_INELIGIBLE',
     message: `${reason} Aucun rappel envoyé.`,
   });
-}
-
-/** Corps par défaut d'un courriel de rappel (facture en attente de paiement). */
-function defaultReminderBody(invoice: Invoice): string {
-  const echeance = invoice.dueDate ? ` (échéance : ${invoice.dueDate.slice(0, 10)})` : '';
-  return (
-    `Bonjour,\n\n` +
-    `Nous vous rappelons que la facture ${invoiceRefLabel(invoice)} ` +
-    `d'un montant de ${formatCents(invoice.totalCents)} est toujours en attente de règlement${echeance}.\n\n` +
-    `Merci de régulariser cette situation.\n\nCordialement`
-  );
 }
 
 /** Envoi de factures et de rappels avec le PDF en pièce jointe. */
@@ -845,6 +836,10 @@ export class InvoiceMailingService {
       throw new BadRequestException(`Bons manquants pour le rappel : ${days.join(', ')}.`);
     }
     const issuer = await issuerService.get();
+    // Un texte relu est définitif. Ne jamais réinterpréter les variables après validation.
+    const body = dto.body ?? renderReminder(invoice, issuer).body;
+    const error = reminderError({ subject: dto.subject, body }, 'final');
+    if (error) throw new BadRequestException(error);
     const buffer = await pdf.generate(invoice, issuer);
 
     // La lecture et la remise externe ne sont pas atomiques. Un paiement
@@ -858,7 +853,7 @@ export class InvoiceMailingService {
     await mail.sendInvoiceEmail({
       to,
       subject: dto.subject,
-      body: dto.body && dto.body.trim() ? dto.body : defaultReminderBody(invoice),
+      body,
       pdfBuffer: buffer,
       attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
       extraAttachments,

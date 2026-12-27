@@ -6,12 +6,14 @@ import {
   Param,
   Post,
   Put,
+  Res,
   StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { memoryStorage } from 'multer';
 import type { IssuerProfile } from '@facturation/core';
 import { Public } from '../auth/decorators/public.decorator';
@@ -27,8 +29,11 @@ export class IssuerController {
 
   // Lecture : tout utilisateur authentifié (en-tête de facture, écran de paramètres).
   @Get()
-  get(): Promise<IssuerProfile | null> {
-    return this.issuer.get();
+  async get(@Res({ passthrough: true }) response: Response): Promise<IssuerProfile | null> {
+    const profile = await this.issuer.get();
+    // Nest renvoie sinon une réponse 200 vide, impossible à lire comme JSON.
+    if (!profile) response.status(204);
+    return profile;
   }
 
   // Écriture : ADMIN uniquement.

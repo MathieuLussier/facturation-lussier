@@ -72,12 +72,14 @@ async function open(id: string) {
 function renderList(...responses: Promise<Response>[]) {
   const reads: string[] = [];
   const sends: unknown[] = [];
+  const templates: Promise<Response>[] = [];
   // Les promesses sont livrées même après la fermeture du dialogue.
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (init.method === 'POST') {
       sends.push({ url, ...JSON.parse(String(init.body)) });
       return Response.json({ sent: true });
     }
+    if (url === '/api/issuer') return templates.shift() ?? new Response(null, { status: 204 });
     reads.push(url);
     if (url === '/api/invoices?pageSize=500') return Response.json({ items: [a, b] });
     return responses.shift() ?? new Response(null, { status: 500 });
@@ -91,7 +93,7 @@ function renderList(...responses: Promise<Response>[]) {
       </ToastProvider>
     </MemoryRouter>,
   );
-  return { reads, sends };
+  return { reads, sends, templates };
 }
 
 it.each([true, false])(
@@ -172,3 +174,62 @@ it.each([{ status: 'PAYEE' }, { status: 'ANNULEE' }, { status: 'BROUILLON' }, { 
     expect(sends).toEqual([]);
   },
 );
+
+it('isole le modèle et la saisie après A → B → A malgré une ancienne réponse du profil', async () => {
+  const { templates, sends } = renderList(
+    Promise.resolve(detail(a, 'A')),
+    Promise.resolve(detail(b, 'B')),
+    Promise.resolve(detail(a, 'A2')),
+  );
+  let release!: (response: Response) => void;
+  templates.push(
+    new Promise<Response>((resolve) => {
+      release = resolve;
+    }),
+    Promise.resolve(Response.json({ reminderSubject: 'Pour {{numero_facture}}' })),
+    Promise.resolve(Response.json({ reminderSubject: 'Nouveau {{numero_facture}}' })),
+  );
+  await open('A');
+  await screen.findByText('Chargement du modèle de rappel…');
+  fireEvent.click(button('Annuler'));
+  await open('B');
+  const subject = await screen.findByLabelText<HTMLInputElement>('Objet');
+  expect(subject.value).toBe('Pour FAC-B');
+  fireEvent.change(subject, { target: { value: 'Seulement B' } });
+  fireEvent.click(button('Annuler'));
+  await open('A');
+  const next = await screen.findByLabelText<HTMLInputElement>('Objet');
+  expect(next.value).toBe('Nouveau FAC-A');
+  fireEvent.change(next, { target: { value: 'Relu {{inconnue}}' } });
+  await act(async () => release(Response.json({ reminderSubject: 'Périmé' })));
+  expect(next.value).toBe('Relu {{inconnue}}');
+  expect(screen.getByRole('alert').textContent).toContain('Variable inconnue');
+  fireEvent.click(button('Envoyer'));
+  expect(sends).toEqual([]);
+  fireEvent.change(next, { target: { value: 'Relu' } });
+  fireEvent.click(button('Envoyer'));
+  await screen.findByText('Rappel envoyé');
+  expect(sends).toEqual([expect.objectContaining({ subject: 'Relu', attachmentIds: ['A2'] })]);
+});
+
+it('bloque une lecture en erreur, puis permet de corriger une valeur absente sans toucher au modèle', async () => {
+  const { templates, sends } = renderList(
+    Promise.resolve(detail({ ...a, client: { ...a.client, companyName: '' } }, 'A')),
+  );
+  templates.push(
+    Promise.resolve(new Response(null, { status: 503 })),
+    Promise.resolve(Response.json({ reminderBody: 'Bonjour {{nom_client}}' })),
+  );
+  await open('A');
+  expect((await screen.findByRole('alert')).textContent).toContain('charger le modèle');
+  expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  fireEvent.click(button('Réessayer'));
+  const body = await screen.findByDisplayValue('Bonjour {{nom_client}}');
+  expect(screen.getByRole('alert').textContent).toContain('valeur manquante');
+  expect(button('Envoyer').hasAttribute('disabled')).toBe(true);
+  expect(sends).toEqual([]);
+  fireEvent.change(body, { target: { value: 'Bonjour,' } });
+  fireEvent.click(button('Envoyer'));
+  await screen.findByText('Rappel envoyé');
+  expect(sends).toEqual([expect.objectContaining({ body: 'Bonjour,' })]);
+});

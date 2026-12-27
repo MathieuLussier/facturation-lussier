@@ -38,6 +38,8 @@ const baseProfile: IssuerProfile = {
   gstNumber: null,
   qstNumber: null,
   logoPath: null,
+  reminderSubject: null,
+  reminderBody: null,
   createdAt: date,
   updatedAt: date,
 };

@@ -959,3 +959,142 @@ test('associe les voyages en double au camion et à la journée dans le PDF du b
   expect(rows).toContainEqual(['TVQ (9,975 %)', money(saved.qstCents)]);
   expect(rows).toContainEqual(['Total', money(saved.totalCents)]);
 });
+
+test('relit le modèle global depuis la fiche et En retard sans partager les modifications', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const db = new PrismaClient();
+  const initial = await db.issuerProfile.findFirst();
+  const client = await db.client.create({
+    data: { companyName: 'Client fictif ' + randomUUID(), email: 'client@example.invalid' },
+  });
+  const paths: string[] = [];
+  const create = async (code: string, due: string, totalCents: number) => {
+    const invoice = await db.invoice.create({
+      data: {
+        client: { connect: { id: client.id } },
+        project: { create: { companyId: client.id, name: 'Chantier ' + code } },
+        reference: code + '-' + randomUUID().slice(0, 8),
+        status: 'ENVOYEE',
+        issueDate: new Date('2020-01-01'),
+        dueDate: new Date(due),
+        subtotalCents: totalCents,
+        totalCents,
+      },
+    });
+    const endpoint = '/api/invoices/' + invoice.id + '/attachments';
+    const [ticket] = await read<InvoiceAttachment[]>(
+      page.request.post(endpoint, {
+        headers,
+        multipart: { file: await scan(code) },
+      }),
+    );
+    paths.push(endpoint + '/' + ticket.id);
+    await db.invoiceLine.create({
+      data: {
+        invoiceId: invoice.id,
+        description: 'Transport ' + code,
+        quantity: 1,
+        unitPriceCents: totalCents,
+        amountCents: totalCents,
+        workTruck: code,
+        workDate: invoice.issueDate,
+        workAttachmentId: ticket.id,
+      },
+    });
+    return { ...invoice, ticket };
+  };
+  const attempts: unknown[] = [];
+  await page.route('**/api/invoices/*/remind', async (route) => {
+    attempts.push({
+      path: new URL(route.request().url()).pathname,
+      ...route.request().postDataJSON(),
+    });
+    await route.fulfill({ status: 201, json: { sent: true } });
+  });
+  try {
+    const a = await create('A', '2020-01-12', 12345);
+    const b = await create('B', '2020-02-20', 67890);
+    const nav = page.getByRole('navigation').first();
+    await nav.getByRole('link', { name: 'Entreprise' }).click();
+    const subject = page.getByLabel('Objet du rappel');
+    const body = page.getByLabel('Message du rappel');
+    const save = page.getByRole('button', { name: 'Enregistrer', exact: true });
+    if (!initial) {
+      await expect(subject).toHaveValue('Rappel — Facture {{numero_facture}}');
+      await expect(body).toHaveValue(/Nous vous rappelons/);
+      await page.locator('#issuer-legalName').fill('Émetteur fictif');
+    }
+    const template = 'Bonjour {{nom_client}}, échéance {{date_echeance}}, solde {{solde_restant}}.';
+    await subject.fill('Objet {{inconnue}}');
+    await expect(page.getByRole('alert')).toContainText('Variable inconnue');
+    await expect(save).toBeDisabled();
+    await subject.fill('À régler {{numero_facture}}');
+    await body.fill(template);
+    await save.click();
+    await expect(page.getByText('Profil enregistré')).toBeVisible();
+    await page.reload();
+    await expect(body).toHaveValue(template);
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    const row = (invoice: typeof a) =>
+      page.getByRole('row').filter({ hasText: invoice.reference! });
+    await row(a).click();
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Envoyer un rappel' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+    const object = dialog.getByLabel('Objet');
+    const message = dialog.locator('#send-body');
+    const close = dialog.getByRole('button', { name: 'Annuler' });
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    const check = async (invoice: typeof a) => {
+      await expect(object).toHaveValue('À régler ' + invoice.reference);
+      await expect(dialog.getByRole('checkbox')).toHaveCount(1);
+      await expect(dialog.locator('#send-attachment-' + invoice.ticket.id)).toBeChecked();
+      await expect(
+        dialog.getByRole('button', { name: 'Voir le PDF : facture-' + invoice.reference + '.pdf' }),
+      ).toBeVisible();
+      await expect(message).toHaveValue(
+        `Bonjour ${client.companyName}, échéance ${invoice.dueDate!.toISOString().slice(0, 10)}, solde ${formatCents(invoice.totalCents)}.`,
+      );
+    };
+    await check(a);
+    await message.fill('Modification ponctuelle A');
+    await close.click();
+    await nav.getByRole('link', { name: 'Factures', exact: true }).click();
+    await page.getByRole('button', { name: 'En retard', exact: true }).click();
+    for (const invoice of [b, a]) {
+      await row(invoice).getByRole('button', { name: 'Rappel', exact: true }).click();
+      await check(invoice);
+      if (invoice === b) await close.click();
+    }
+    const ticket = dialog.locator('#send-attachment-' + a.ticket.id);
+    await ticket.uncheck();
+    await expect(send).toBeDisabled();
+    await ticket.check();
+    await message.fill('Encore {{nom_client}}');
+    await expect(send).toBeDisabled();
+    await expect(dialog.getByRole('alert')).toContainText('valeur manquante');
+    expect(attempts).toEqual([]);
+    await object.fill('Objet relu');
+    await message.fill('Message relu');
+    await send.click();
+    await expect(dialog).toBeHidden();
+    expect(attempts).toEqual([
+      {
+        path: '/api/invoices/' + a.id + '/remind',
+        subject: 'Objet relu',
+        body: 'Message relu',
+        to: client.email,
+        attachmentIds: [a.ticket.id],
+      },
+    ]);
+    expect((await db.issuerProfile.findFirst())?.reminderBody).toBe(template);
+  } finally {
+    for (const path of paths) await page.request.delete(path, { headers });
+    await db.invoice.deleteMany({ where: { clientId: client.id } });
+    await db.client.delete({ where: { id: client.id } });
+    if (initial) await db.issuerProfile.update({ where: { id: initial.id }, data: initial });
+    else await db.issuerProfile.deleteMany({ where: { legalName: 'Émetteur fictif' } });
+    await db.$disconnect();
+  }
+});
