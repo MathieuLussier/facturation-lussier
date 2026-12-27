@@ -88,6 +88,31 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
   const configure = (data: object) =>
     api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
 
+  it('refuse le premier envoi direct sans révision ou avec la révision précédente', async () => {
+    const draft = (await create([hourly]).expect(201)).body as Invoice;
+    const saved = (await update(draft, [{ ...hourly, description: 'Autre ligne' }]).expect(200))
+      .body as Invoice;
+    for (const revision of [undefined, draft.updatedAt]) {
+      const response = await api()
+        .post(`/invoices/${draft.id}/send`)
+        .set({ authorization })
+        .send({
+          to: 'destinataire@example.test',
+          subject: 'Facture fictive',
+          expectedFirstSendUpdatedAt: revision,
+        })
+        .expect(409);
+      expect(response.body.code).toBe('INVOICE_FIRST_SEND_DRAFT_STALE');
+    }
+    expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    expect(await db.invoiceEmailReservation.count({ where: { invoiceId: draft.id } })).toBe(0);
+    expect(await db.invoice.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({
+      status: 'BROUILLON',
+      updatedAt: new Date(saved.updatedAt),
+      reference: null,
+    });
+  });
+
   it('accepte +100 %, refuse +100,01 % et arrondit le supplément au cent à la sauvegarde', async () => {
     await configure({ doubleTripEnabled: true, doubleTripRateBps: 10000 }).expect(200);
     try {
@@ -685,13 +710,18 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
             attachmentId: scans[i],
           },
         }));
-        await edit(draft, { projectId, lines, dueDate: '2027-01-10' }).expect(200);
+        const saved = await edit(draft, { projectId, lines, dueDate: '2027-01-10' }).expect(200);
         const to = 'client-fictif@example.test';
         sendInvoiceEmail.mockResolvedValueOnce([to]);
         await api()
           .post(path + '/send')
           .set({ authorization })
-          .send({ to, subject: 'Semaine fictive', attachmentIds: scans })
+          .send({
+            to,
+            subject: 'Semaine fictive',
+            attachmentIds: scans,
+            expectedFirstSendUpdatedAt: saved.body.updatedAt,
+          })
           .expect(201);
         const message = sendInvoiceEmail.mock.calls[0][0];
         expect(message.extraAttachments).toHaveLength(9);

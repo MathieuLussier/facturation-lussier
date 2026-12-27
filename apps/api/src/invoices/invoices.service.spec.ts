@@ -607,7 +607,7 @@ describe('InvoicesService', () => {
   it('sendInvoice garde le succès SMTP si le rang de la trace ne peut pas être attribué', async () => {
     const { prisma, invoice, executeRaw, queryRaw } = makePrisma();
     invoice.findUnique.mockResolvedValue(makeInvoiceRow({ status: 'ENVOYEE' }));
-    queryRaw.mockRejectedValueOnce(new Error('rang indisponible'));
+    queryRaw.mockResolvedValueOnce([{ id: 'inv1' }]).mockRejectedValueOnce(new Error('rang indisponible'));
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
 
     await expect(
@@ -645,8 +645,9 @@ describe('InvoicesService', () => {
     expect(invoice.update).not.toHaveBeenCalled();
   });
 
-  it('sendInvoice écarte une réservation occupée avant de lire le brouillon', async () => {
+  it('sendInvoice écarte une réservation occupée sans la libérer', async () => {
     const { prisma, invoice, reserveEmail, executeRaw, queryRaw } = makePrisma();
+    invoice.findUnique.mockResolvedValue(makeInvoiceRow());
     reserveEmail.mockResolvedValueOnce({ count: 0 });
     const mail = fakeMail();
     const service = new InvoiceMailingService(prisma, new InvoiceNumberingService(prisma));
@@ -654,7 +655,7 @@ describe('InvoicesService', () => {
     await expect(
       service.sendInvoice(
         'inv1',
-        { to: 'a@example.test', subject: 'Facture' },
+        { to: 'a@example.test', subject: 'Facture', expectedFirstSendUpdatedAt: invoiceVersion },
         fakePdf(),
         fakeIssuer(),
         mail,
@@ -662,9 +663,8 @@ describe('InvoicesService', () => {
       ),
     ).rejects.toMatchObject({ status: 503, message: 'Envoi déjà en cours' });
 
-    expect(invoice.findUnique).not.toHaveBeenCalled();
     expect(invoice.update).not.toHaveBeenCalled();
-    expect(queryRaw).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(executeRaw).not.toHaveBeenCalled();
     expect(prisma.client.invoiceEmailReservation.deleteMany).not.toHaveBeenCalled();
     expect(mail.sendInvoiceEmail).not.toHaveBeenCalled();

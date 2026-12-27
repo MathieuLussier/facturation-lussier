@@ -63,7 +63,14 @@ function firstSendDocument(
   return { draft, civilDay, version };
 }
 
-function staleFirstSendPreview() {
+function staleFirstSend(dto: SendInvoiceRequest) {
+  if (!dto.firstSendPreview) {
+    return new ConflictException({
+      statusCode: 409,
+      code: 'INVOICE_FIRST_SEND_DRAFT_STALE',
+      message: 'Le brouillon a changé. Vérifiez la facture actualisée avant de l’envoyer.',
+    });
+  }
   return new ConflictException({
     statusCode: 409,
     code: 'INVOICE_FIRST_SEND_PREVIEW_STALE',
@@ -180,8 +187,11 @@ export class InvoiceMailingService {
     private readonly numbering: InvoiceNumberingService,
   ) {}
 
-  private async findInvoice(id: string): Promise<MailingInvoice> {
-    const row = await this.prisma.client.invoice.findUnique({
+  private async findInvoice(
+    id: string,
+    db: Prisma.TransactionClient = this.prisma.client,
+  ): Promise<MailingInvoice> {
+    const row = await db.invoice.findUnique({
       where: { id },
       include: INCLUDE_FULL,
     });
@@ -265,7 +275,6 @@ export class InvoiceMailingService {
       return SENT;
     }
 
-    // Seul ce contrôle précède à la fois la réservation et tout appel au transport.
     let to: string;
     try {
       to = mail.resolveRecipient(dto.to);
@@ -277,13 +286,32 @@ export class InvoiceMailingService {
         message: 'Envoi indisponible. Aucun courriel n’a été envoyé lors de cette tentative.',
       });
     }
-    const token = await this.reserveSend(id);
+    const issuer = await issuerService.get();
+    const { token, invoice, first } = await this.prisma.client.$transaction(async (tx) => {
+      // Même verrou que lockForMutation. Une sauvegarde en cours finit avant cette
+      // lecture. Les suivantes verront la réservation dès la libération du verrou.
+      await tx.$queryRaw`SELECT "id" FROM "invoices" WHERE "id" = ${id} FOR UPDATE`;
+      const invoice = await this.findInvoice(id, tx);
+      const first = invoice.status === 'BROUILLON' ? firstSendDocument(invoice, issuer) : null;
+      if (first) {
+        const matches = dto.firstSendPreview
+          ? dto.firstSendPreview === first.version
+          : dto.expectedFirstSendUpdatedAt === invoice.updatedAt;
+        if (
+          !matches ||
+          (dto.expectedFirstSendDueDate !== undefined &&
+            dto.expectedFirstSendDueDate !== first.draft.dueDate)
+        ) {
+          throw staleFirstSend(dto);
+        }
+      }
+      return { token: await this.reserveSend(tx, id), invoice, first };
+    });
     let prepared: { reference: PreparedReference; allocated?: InvoiceNumber } | undefined;
     let result: TransportResult | undefined;
     let attempt: EmailAttempt | undefined;
     let keepReservation = false;
     try {
-      const invoice = await this.findInvoice(id);
       if (invoice.status !== 'BROUILLON' && invoice.status !== 'ENVOYEE') {
         throw new ConflictException(
           'Seules les factures en brouillon ou envoyées peuvent être expédiées.',
@@ -294,20 +322,11 @@ export class InvoiceMailingService {
         throw new ConflictException('La facture a déjà été émise. Rechargez-la avant tout renvoi.');
       }
 
-      if (invoice.status === 'BROUILLON') prepared = await this.prepareFirstSend(invoice, token);
-      const issuer = await issuerService.get();
       let issuedInvoice: Invoice;
       let dueDate: Date | undefined;
       let civilDay: Date;
-      if (prepared) {
-        const first = firstSendDocument(invoice, issuer);
-        if (
-          (dto.firstSendPreview && dto.firstSendPreview !== first.version) ||
-          (dto.expectedFirstSendDueDate !== undefined &&
-            dto.expectedFirstSendDueDate !== first.draft.dueDate)
-        ) {
-          throw staleFirstSendPreview();
-        }
+      if (first) {
+        prepared = await this.prepareFirstSend(invoice, token);
         civilDay = first.civilDay;
         issuedInvoice = { ...first.draft, ...prepared.reference, status: 'ENVOYEE' };
       } else {
@@ -327,15 +346,15 @@ export class InvoiceMailingService {
       const { extraAttachments } = await this.loadEmailAttachments(id, dto.attachmentIds);
       // Dernier contrôle après les opérations asynchrones, avant toute remise.
       // Une fois remis, le PDF fait foi même si le relais répond le lendemain.
-      if (prepared && dto.firstSendPreview) {
+      if (first) {
         // La réservation verrouille le brouillon, mais pas le client ni l’émetteur.
         const [current, profile] = await Promise.all([this.findInvoice(id), issuerService.get()]);
-        if (firstSendDocument(current, profile).version !== dto.firstSendPreview) {
-          throw staleFirstSendPreview();
+        if (firstSendDocument(current, profile).version !== first.version) {
+          throw staleFirstSend(dto);
         }
       }
       if (prepared && civilDay.getTime() !== quebecCivilDay(new Date()).getTime()) {
-        throw staleFirstSendPreview();
+        throw staleFirstSend(dto);
       }
       result = await this.send(() =>
         mail.sendInvoiceEmail({
@@ -686,11 +705,11 @@ export class InvoiceMailingService {
     }
   }
 
-  private async reserveSend(id: string): Promise<string> {
+  private async reserveSend(tx: Prisma.TransactionClient, id: string): Promise<string> {
     const token = randomUUID();
     let reservation: Prisma.BatchPayload;
     try {
-      reservation = await this.prisma.client.invoiceEmailReservation.createMany({
+      reservation = await tx.invoiceEmailReservation.createMany({
         data: { invoiceId: id, token },
         skipDuplicates: true,
       });

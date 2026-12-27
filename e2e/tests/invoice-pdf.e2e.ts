@@ -56,6 +56,7 @@ async function openInvoice(
     sent = false,
     workTickets = false,
     changeTotal = false,
+    staleDraft = false,
     changeDue = false,
   } = {},
 ) {
@@ -183,6 +184,11 @@ async function openInvoice(
       if (changeDue && sends.length === 1) {
         detail.firstSendDueDate = '2027-01-08T00:00:00.000Z';
         return route.fulfill({ status: 409, json: { code: 'INVOICE_FIRST_SEND_PREVIEW_STALE' } });
+      }
+      if (staleDraft && sends.length === 1) {
+        detail.updatedAt = '2026-12-08T18:00:00.000Z';
+        detail.totalCents = 22995;
+        return route.fulfill({ status: 409, json: { code: 'INVOICE_FIRST_SEND_DRAFT_STALE' } });
       }
       if (changeTotal && sends.length === 1) {
         detail.totalCents = 22995;
@@ -430,6 +436,43 @@ test('récapitule la sélection avant le premier envoi et revient au brouillon',
 });
 
 for (const custom of [false, true]) {
+  test(`brouillon périmé sans aperçu — message ${custom ? 'personnalisé' : 'proposé'}`, async ({
+    page,
+  }) => {
+    const { calls, endpoint, sends } = await openInvoice(page, { staleDraft: true });
+    await page.getByRole('button', { name: 'Envoyer par courriel' }).click();
+    const composer = page.getByRole('dialog', { name: 'Composer le courriel' });
+    const body = composer.locator('textarea');
+    const send = composer.getByRole('button', { name: 'Envoyer', exact: true });
+    await composer.getByLabel('À', { exact: true }).fill('test@example.invalid');
+    await composer.getByLabel('Objet').fill('Objet choisi');
+    const original = 'Texte libre 114,97 $';
+    if (custom) await body.fill(original);
+    await send.click();
+    await expect(composer.getByRole('alert')).toContainText('Le brouillon a changé');
+    await expect(composer.getByRole('region', { name: /Récapitulatif/ })).toContainText('229,95');
+    await expect(body).toHaveValue(custom ? original : /229,95/);
+    await expect(send).toBeDisabled();
+    const check = composer.getByRole('checkbox', { name: /J’ai vérifié le récapitulatif/ });
+    await check.check();
+    if (custom) {
+      await body.fill('Texte libre révisé');
+      await expect(send).toBeDisabled();
+      await check.check();
+    }
+    const reviewed = await body.inputValue();
+    expect(sends).toEqual([expect.objectContaining({ expectedFirstSendUpdatedAt: invoice.updatedAt })]);
+    await send.click();
+    await expect(composer).toBeHidden();
+    expect(calls).toEqual([`POST ${endpoint}/send`, `POST ${endpoint}/send`]);
+    expect(sends[1]).toMatchObject({
+      expectedFirstSendUpdatedAt: '2026-12-08T18:00:00.000Z',
+      to: 'test@example.invalid',
+      subject: 'Objet choisi',
+      body: reviewed,
+    });
+  });
+
   test(`premier envoi sans aperçu après refus — message ${custom ? 'personnalisé' : 'proposé'}`, async ({
     page,
   }) => {
@@ -783,6 +826,7 @@ test('permet l’envoi explicite simulé sans ouvrir d’aperçu', async ({ page
       body: 'Message corrigé',
       attachmentIds: [],
       resend: false,
+      expectedFirstSendUpdatedAt: invoice.updatedAt,
       expectedFirstSendDueDate: '2027-01-07T00:00:00.000Z',
     },
   ]);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { getIssuer } from '../../lib/issuer';
@@ -10,6 +10,7 @@ import {
 } from '../../components/AttachmentPreviewDialog';
 import {
   invoiceSendError,
+  isFirstSendDraftStale,
   isFirstSendPreviewStale,
   isResendPreviewStale,
   resendWarning,
@@ -56,6 +57,7 @@ function defaultSendBody(invoice: Invoice, totalCents = invoice.totalCents): str
 }
 
 interface Message {
+  edited: boolean;
   text: string;
   totalCents: number;
   review: 'none' | 'required' | 'confirmed';
@@ -67,8 +69,8 @@ function updateMessageTotal(
   totalCents = invoice.totalCents,
 ): Message {
   if (message.totalCents === totalCents) return message;
-  if (message.text === defaultSendBody(invoice, message.totalCents)) {
-    return { text: defaultSendBody(invoice, totalCents), totalCents, review: 'none' };
+  if (!message.edited) {
+    return { ...message, text: defaultSendBody(invoice, totalCents), totalCents, review: 'none' };
   }
   return { ...message, totalCents, review: 'required' };
 }
@@ -115,6 +117,7 @@ function Composer({
   const resend = useRef(invoice.status === 'ENVOYEE');
   const resendPreview = useRef<string | undefined>(undefined);
   const [firstPreview, setFirstPreview] = useState<{ version: string; dueDate: string | null }>();
+  const [rejectedDraft, setRejectedDraft] = useState<Invoice>();
   const previewRequest = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [invalidRecipient, setInvalidRecipient] = useState(false);
@@ -146,20 +149,26 @@ function Composer({
   const [to, setTo] = useState(suggestedRecipient ?? '');
   const [subject, setSubject] = useState(reminder?.subject ?? `Facture ${refLabel(invoice)}`);
   const [message, setMessage] = useState<Message>(() => ({
+    edited: false,
     text: reminder?.body ?? defaultSendBody(invoice),
     totalCents: invoice.totalCents,
     review: 'none',
   }));
   const [selectedIds, setSelectedIds] = useState(() => attachments.map((a) => a.id));
 
-  useEffect(() => {
+  // Publier ensemble la révision, le montant et la demande de vérification.
+  // Un effet différé pourrait annuler une confirmation faite dès le premier rendu.
+  useLayoutEffect(() => {
     if (!open || mode !== 'send') return;
     // Sans aperçu, le brouillon relu après un refus fournit le montant du prochain PDF.
-    // Après un conflit, attendre le rendu de la nouvelle version.
+    // Un aperçu périmé reste soumis à la relecture du PDF (#147).
     const followDraft =
       invoice.status === 'BROUILLON' && !firstPreview && !isFirstSendPreviewStale(error);
     if (followDraft || (resend.current && isResendPreviewStale(error))) {
-      setMessage((current) => updateMessageTotal(current, invoice));
+      setMessage((current) => {
+        const next = updateMessageTotal(current, invoice);
+        return isFirstSendDraftStale(error) ? { ...next, review: 'required' } : next;
+      });
     }
   }, [open, mode, invoice, error, firstPreview]);
 
@@ -182,11 +191,13 @@ function Composer({
     coverage?.missing.map(({ truck, workDate }) => `Camion ${truck} — ${workDate}`) ?? [];
 
   const firstDueDate = firstPreview ? firstPreview.dueDate : invoice.firstSendDueDate;
+  const waitingForDraft = isFirstSendDraftStale(error) && rejectedDraft === invoice;
   const reread = isFirstSendPreviewStale(error);
   const sendWarning =
     mode === 'send'
       ? (resendWarning(error, invoice.resendFinalizationPending) ??
         invoiceSendWarning(invoice) ??
+        (waitingForDraft ? 'Le brouillon a changé. Aucun courriel envoyé. Actualisation requise.' : null) ??
         (reread
           ? 'Le PDF a changé. Aucun courriel envoyé. Relisez le nouvel aperçu du PDF joint avant d’envoyer.'
           : null))
@@ -207,7 +218,10 @@ function Composer({
           const { version, dueDate, totalCents } = pending;
           pending = undefined;
           setFirstPreview({ version, dueDate });
-          setMessage((current) => updateMessageTotal(current, invoice, totalCents));
+          setMessage((current) => {
+            const next = updateMessageTotal(current, invoice, totalCents);
+            return isFirstSendDraftStale(error) ? { ...next, review: 'required' } : next;
+          });
           if (reread) setError(null);
         },
       });
@@ -254,7 +268,9 @@ function Composer({
           resendPreview: resendPreview.current,
           ...(isDraftSend && {
             expectedFirstSendDueDate: firstDueDate,
-            firstSendPreview: firstPreview?.version,
+            ...(firstPreview
+              ? { firstSendPreview: firstPreview.version }
+              : { expectedFirstSendUpdatedAt: invoice.updatedAt }),
           }),
         });
       } else {
@@ -263,6 +279,10 @@ function Composer({
       onSent();
       onClose();
     } catch (err) {
+      if (isFirstSendDraftStale(err)) {
+        setRejectedDraft(invoice);
+        setMessage((current) => ({ ...current, review: 'required' }));
+      }
       if (isFirstSendPreviewStale(err)) setFirstPreview(undefined);
       setError(err);
       if (mode === 'send') onSendFailed?.();
@@ -300,6 +320,10 @@ function Composer({
           >
             {alertMessage}
           </p>
+        )}
+
+        {waitingForDraft && (
+          <Button variant="secondary" onClick={onSendFailed}>Actualiser le brouillon</Button>
         )}
 
         {coverage && (
@@ -408,6 +432,7 @@ function Composer({
           onChange={(e) =>
             setMessage({
               ...message,
+              edited: isDraftSend || e.target.value !== defaultSendBody(invoice, message.totalCents),
               text: e.target.value,
               review: message.review === 'confirmed' ? 'required' : message.review,
             })
@@ -426,7 +451,9 @@ function Composer({
                 setMessage({ ...message, review: e.target.checked ? 'confirmed' : 'required' })
               }
             />
-            J’ai vérifié le message personnalisé avec le nouveau total de{' '}
+            {isFirstSendDraftStale(error)
+              ? 'J’ai vérifié le récapitulatif et le message pour le total de '
+              : 'J’ai vérifié le message personnalisé avec le nouveau total de '}
             {formatCents(message.totalCents)}.
           </label>
         )}
@@ -441,7 +468,7 @@ function Composer({
             <button
               type="button"
               onClick={openInvoicePdf}
-              disabled={submitting}
+              disabled={submitting || waitingForDraft}
               aria-label={`Voir le PDF : ${invoicePdfName}`}
               className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-sm text-fg hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
             >

@@ -22,6 +22,10 @@ export class SendInvoiceDto {
 
   @IsOptional()
   @IsISO8601()
+  expectedFirstSendUpdatedAt?: string;
+
+  @IsOptional()
+  @IsISO8601()
   expectedFirstSendDueDate?: string | null;
 
   @IsOptional()
