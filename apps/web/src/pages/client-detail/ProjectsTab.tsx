@@ -8,7 +8,9 @@ import type {
 } from '@facturation/core';
 import { ApiError } from '../../lib/api';
 import {
+  DOUBLE_TRIP_RATE_ERROR,
   HOURLY_RATE_ERROR,
+  parseDoubleTripRate,
   archiveProject,
   createProject,
   deleteProject,
@@ -109,13 +111,9 @@ export function ProjectsTab({
       return;
     }
     const rate = fields.doubleTripEnabled ? fields.doubleTripRate.trim() : '';
-    const [whole, fraction = ''] = rate.split(/[.,]/);
-    const doubleTripRateBps = rate ? Number(whole) * 100 + Number(fraction.padEnd(2, '0')) : null;
-    if (
-      doubleTripRateBps !== null &&
-      (!/^\d+(?:[.,]\d{1,2})?$/.test(rate) || doubleTripRateBps > 10_000)
-    ) {
-      setFormError('Saisissez un pourcentage entre 0 et 100 avec au plus deux décimales.');
+    const doubleTripRateBps = parseDoubleTripRate(rate);
+    if (rate && doubleTripRateBps === null) {
+      setFormError(DOUBLE_TRIP_RATE_ERROR);
       return;
     }
     setSubmitting(true);

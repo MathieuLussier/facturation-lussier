@@ -183,6 +183,23 @@ export class ProjectsService {
     return toProject(row);
   }
 
+  async initializeDoubleTripRate(id: string, doubleTripRateBps: number): Promise<void> {
+    // Vérifier et écrire dans le même UPDATE, même si deux brouillons confirment ensemble.
+    const { count } = await this.prisma.client.project.updateMany({
+      where: {
+        id,
+        status: 'ACTIF',
+        archivedAt: null,
+        doubleTripEnabled: true,
+        doubleTripRateBps: null,
+      },
+      data: { doubleTripRateBps },
+    });
+    if (!count) {
+      throw new ConflictException('Le chantier ou son taux a changé. Vérifiez le réglage actuel.');
+    }
+  }
+
   async remove(id: string): Promise<void> {
     const invoiceCount = await this.prisma.client.invoice.count({ where: { projectId: id } });
     if (invoiceCount > 0) {

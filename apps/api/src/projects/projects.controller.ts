@@ -14,6 +14,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Project } from '@facturation/core';
 import { ProjectsService } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { InitialDoubleTripRateDto } from './dto/initial-double-trip-rate.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 
 // Routes protégées par le JwtAuthGuard global : tout utilisateur authentifié.
@@ -61,6 +62,15 @@ export class ProjectsController {
       doubleTripRateBps: dto.doubleTripRateBps,
       billingContactIds: dto.billingContactIds ?? undefined,
     });
+  }
+
+  @Patch(':id/initial-double-trip-rate')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  initializeDoubleTripRate(
+    @Param('id') id: string,
+    @Body() dto: InitialDoubleTripRateDto,
+  ): Promise<void> {
+    return this.projects.initializeDoubleTripRate(id, dto.doubleTripRateBps);
   }
 
   @Patch(':id/archive')

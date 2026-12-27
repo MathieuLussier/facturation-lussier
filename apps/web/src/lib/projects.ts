@@ -14,6 +14,17 @@ export function parseHourlyRate(input: string): number | null {
 
 export const HOURLY_RATE_ERROR = 'Saisissez un taux horaire valide avec au plus deux décimales.';
 
+export const DOUBLE_TRIP_RATE_ERROR =
+  'Saisissez un pourcentage entre 0 et 100 avec au plus deux décimales.';
+
+export function parseDoubleTripRate(input: string): number | null {
+  const rate = input.trim();
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(rate)) return null;
+  const [whole, fraction = ''] = rate.split(/[.,]/);
+  const bps = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return bps <= 10_000 ? bps : null;
+}
+
 export interface ListProjectsParams {
   companyId?: string;
   /** Inclure les projets archivés (masqués par défaut). */
@@ -29,7 +40,14 @@ export function listProjects(params: ListProjectsParams = {}): Promise<Project[]
 }
 
 export function getProject(id: string): Promise<Project> {
-  return apiFetch<Project>(`/projects/${id}`);
+  return apiFetch<Project>(`/projects/${id}`, { cache: 'no-store' });
+}
+
+export function initializeDoubleTripRate(id: string, doubleTripRateBps: number): Promise<void> {
+  return apiFetch<void>(`/projects/${id}/initial-double-trip-rate`, {
+    method: 'PATCH',
+    body: JSON.stringify({ doubleTripRateBps }),
+  });
 }
 
 export function createProject(data: CreateProjectRequest): Promise<Project> {
