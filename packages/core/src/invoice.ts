@@ -197,6 +197,7 @@ export interface CreateInvoiceRequest {
   paymentTermDays?: number | null;
   notes?: string | null;
   lines: (CreateInvoiceLineInput & {
+    doubleTrip?: DoubleTripInput | null;
     workTicket?: Pick<InvoiceWorkTicket, 'truck' | 'workDate'> | null;
   })[];
 }

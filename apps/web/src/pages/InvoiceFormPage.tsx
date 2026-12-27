@@ -939,39 +939,39 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   </p>
                 )}
                 {canEditTickets && (
-                  <>
-                    <WorkTicketFields
-                      index={i}
-                      projectId={projectId}
-                      lineId={l.id}
-                      ticket={l.workTicket}
-                      attachments={attachments}
-                      usedIds={usedAttachmentIds}
-                      onChange={(workTicket) => {
-                        const previous = l.workTicket;
-                        const number = previous?.number?.trim();
-                        // Le premier scan complète le bon sur lequel le total a été validé.
-                        if (
-                          previous?.workDate !== workTicket?.workDate ||
-                          previous?.truck !== workTicket?.truck ||
-                          (number && number !== workTicket?.number?.trim()) ||
-                          (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
-                        ) {
-                          setWorkPeriod(i, { validatedMinutes: undefined });
-                        }
-                        setLine(i, { workTicket });
-                      }}
-                    />
-                    <DoubleTripFields
-                      index={i}
-                      rateBps={l.workPeriod && l.workTicket ? doubleTripRate : null}
-                      input={l.doubleTrip}
-                      preview={trips[i]}
-                      billableMinutes={workPeriods[i]?.billableMinutes}
-                      showErrors={showWorkPeriodErrors}
-                      onChange={(doubleTrip) => setLine(i, { doubleTrip })}
-                    />
-                  </>
+                  <WorkTicketFields
+                    index={i}
+                    projectId={projectId}
+                    lineId={l.id}
+                    ticket={l.workTicket}
+                    attachments={attachments}
+                    usedIds={usedAttachmentIds}
+                    onChange={(workTicket) => {
+                      const previous = l.workTicket;
+                      const number = previous?.number?.trim();
+                      // Le premier scan complète le bon sur lequel le total a été validé.
+                      if (
+                        previous?.workDate !== workTicket?.workDate ||
+                        previous?.truck !== workTicket?.truck ||
+                        (number && number !== workTicket?.number?.trim()) ||
+                        (previous?.attachmentId && previous.attachmentId !== workTicket?.attachmentId)
+                      ) {
+                        setWorkPeriod(i, { validatedMinutes: undefined });
+                      }
+                      setLine(i, { workTicket });
+                    }}
+                  />
+                )}
+                {(canEditTickets || (!isEdit && l.workTicket)) && (
+                  <DoubleTripFields
+                    index={i}
+                    rateBps={l.workPeriod && l.workTicket ? doubleTripRate : null}
+                    input={l.doubleTrip}
+                    preview={trips[i]}
+                    billableMinutes={workPeriods[i]?.billableMinutes}
+                    showErrors={showWorkPeriodErrors}
+                    onChange={(doubleTrip) => setLine(i, { doubleTrip })}
+                  />
                 )}
               </div>
             ))}
@@ -1050,20 +1050,21 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
-      {workWeek !== null && canAddDays && (
+      {workWeek !== null && canAddDays && selectedProject && (
         <WorkDaysDialog
           weekDate={workWeek}
           onWeekChange={setWorkWeek}
           dates={workWeek ? workWeekDates(workWeek) : []}
-          rate={hourlyRateCents}
+          project={selectedProject}
           onCancel={() => setWorkWeek(null)}
           onAdd={(days) => {
-            const added = days.map(({ truck, workDate, period }): LineDraft => ({
+            const added = days.map(({ truck, workDate, period, doubleTrip }): LineDraft => ({
               ...EMPTY_LINE,
               description: 'Intervention — ' + truck,
               isHourly: true,
               workPeriod: periodDraft(period),
               workTicket: { truck, workDate },
+              doubleTrip,
               unitPrice:
                 hourlyUnitPrice === null ? null : { value: hourlyUnitPrice, source: 'project' },
             }));

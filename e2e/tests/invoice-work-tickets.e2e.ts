@@ -22,10 +22,14 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
   return response.json();
 }
 
-async function scan(truck: string, name = `bon-${truck}.pdf`) {
+async function scan(
+  truck: string,
+  name = `bon-${truck}.pdf`,
+  { number, duration } = { number: '0142', duration: '7 h 30' },
+) {
   const doc = new PDFDocument();
-  doc.text(`Chantier fictif — camion ${truck} — bon 0142`);
-  doc.text('Durée inscrite : 7 h 30');
+  doc.text(`Chantier fictif — camion ${truck} — bon ${number}`);
+  doc.text(`Durée inscrite : ${duration}`);
   doc.end();
   const chunks: Buffer[] = [];
   for await (const chunk of doc) chunks.push(chunk);
@@ -1456,4 +1460,193 @@ test('ignore la relecture tardive de A quand le formulaire passe à B', async ({
   expect(
     (await read<Project>(page.request.get('/api/projects/' + b.id, { headers }))).doubleTripRateBps,
   ).toBeNull();
+});
+
+test('ajoute les journées en double sans multiplier les interventions ni les bons', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', {
+    companyName: 'Journées fictives ' + randomUUID(),
+  });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Deux camions fictifs',
+    hourlyRateCents: 13273,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+  });
+  await page
+    .getByRole('navigation')
+    .first()
+    .getByRole('link', { name: 'Factures', exact: true })
+    .click();
+  await page.getByRole('link', { name: 'Nouvelle facture' }).click();
+  await page.locator('#inv-client').selectOption(client.id);
+  await page.locator('#inv-project').selectOption(project.id);
+  const open = () => page.getByRole('button', { name: 'Ajouter des journées' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  const back = () => dialog.getByRole('button', { name: 'Retour' }).click();
+  const add = dialog.getByRole('button', { name: 'Ajouter à la facture' });
+  const minutes = dialog.getByLabel('Durée en double (minutes)');
+  const hours = async (index = 0) => {
+    await dialog.getByLabel('Début', { exact: true }).nth(index).fill('07:00');
+    await dialog.getByLabel('Fin', { exact: true }).nth(index).fill('16:30');
+    await dialog.getByLabel('Lunch (minutes)').nth(index).fill('30');
+  };
+  await open();
+  await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-12-14');
+  await dialog.getByLabel(/Quels camions/).fill('A\nB\nC');
+  await next();
+  for (const truck of ['A', 'B', 'C']) {
+    await expect(dialog.getByText('Journées du camion ' + truck)).toBeVisible();
+    await dialog.getByLabel(/lundi/).check();
+    await next();
+  }
+  await hours();
+  for (const value of ['0', '16', '-15', '1e2', '555']) {
+    await minutes.fill(value);
+    await next();
+    await expect(dialog.getByRole('group', { name: /lundi/ }).getByRole('alert')).toBeVisible();
+  }
+  await minutes.fill('180');
+  await dialog.getByLabel('Fin', { exact: true }).fill('10:00');
+  await next();
+  await expect(dialog.getByRole('alert')).toContainText('durée facturable');
+  await dialog.getByLabel('Lunch (minutes)').fill('0');
+  await next();
+  await back();
+  await expect(minutes).toHaveValue('180');
+  await hours();
+  await next();
+  await hours();
+  await minutes.fill('120');
+  await next();
+  await hours();
+  await minutes.fill('60');
+  for (let i = 0; i < 6; i++) await back();
+  await dialog.getByLabel(/Quels camions/).fill('A\nB');
+  for (let i = 0; i < 5; i++) await next();
+  await expect(dialog.getByRole('listitem')).toHaveText([
+    /9 h 00.*3 h 00.*20 %.*79,64/,
+    /9 h 00.*2 h 00.*20 %.*53,09/,
+  ]);
+  await expect(dialog.getByText(/18 h 00.*2\s521,87/)).toBeVisible();
+  await add.evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await expect(page.locator('[id^=line-desc-]')).toHaveCount(2);
+  await expect(page.getByText('2 521,87 $', { exact: true })).toBeVisible();
+  const pending = page.waitForResponse(
+    (r) => r.url().endsWith('/api/invoices') && r.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Créer la facture' }).click();
+  const response = await pending;
+  expect(response.status()).toBe(201);
+  const draft: Invoice = await response.json();
+  expect(draft).toMatchObject({
+    subtotalCents: 252187,
+    lines: [
+      { quantity: 9, doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 } },
+      { quantity: 9, doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5309 } },
+    ],
+  });
+  const path = '/api/invoices/' + draft.id;
+  const number = '0171';
+  const files = [
+    await scan('A', 'bon.pdf', { number, duration: '9 h dont 3 h en double' }),
+    await scan('B', 'bon.pdf', { number, duration: '9 h dont 2 h en double' }),
+  ];
+  const ids: string[] = [];
+  for (const file of files) {
+    const attachments = await read<InvoiceAttachment[]>(
+      page.request.post(path + '/attachments', { headers, multipart: { file } }),
+    );
+    ids.push(attachments.at(-1)!.id);
+  }
+  await openRateDraft(page, client);
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await edit();
+  const ticket = (i: number) => page.getByLabel('Pièce jointe du bon').nth(i);
+  for (const [i, id] of ids.entries()) {
+    await ticket(i).selectOption(id);
+    await page.locator('#work-number-' + i).fill(number);
+  }
+  await page.locator('#line-price-1').fill('125');
+  await expect(page.getByText('2 449,21 $', { exact: true })).toBeVisible();
+  const save = async () => {
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  await save();
+  await openRateDraft(page, client);
+  const load = () => read<Invoice>(page.request.get(path, { headers }));
+  const saved = await load();
+  expect(saved).toMatchObject({
+    status: 'BROUILLON',
+    subtotalCents: 244921,
+    project: { hourlyRateCents: 13273, doubleTripRateBps: 2000 },
+    lines: [
+      {
+        id: draft.lines[0]!.id,
+        quantity: 9,
+        unitPriceCents: 13273,
+        doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+      },
+      {
+        id: draft.lines[1]!.id,
+        quantity: 9,
+        unitPriceCents: 12500,
+        doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5000 },
+      },
+    ],
+  });
+  for (const [i, truck] of ['A', 'B'].entries()) {
+    const work = saved.lines[i]!.workTicket!;
+    expect(work).toEqual({ truck, workDate: '2026-12-14', number, attachmentId: ids[i] });
+    const file = await page.request.get(path + '/attachments/' + work.attachmentId + '/download', {
+      headers,
+    });
+    expect((await file.body()).equals(files[i]!.buffer)).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+  const rows = await pdfRows(await (await download).path());
+  expect(rows.filter(([label]) => /^(Intervention|Voyage en double)/.test(label!))).toEqual([
+    ['Intervention — A', '9 h 00', '132,73 $', '1 194,57 $'],
+    ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+    ['Intervention — B', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · B · 2026-12-14', '2 h 00', '20 %', '50,00 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '2 449,21 $']);
+  await edit();
+  for (const [i, value] of ['180', '120'].entries()) {
+    await expect(page.locator('#double-trip-' + i)).toHaveValue(value);
+    await expect(ticket(i)).toHaveValue(ids[i]!);
+  }
+  // Une journée ordinaire et une majorée s’ajoutent aux deux bons existants.
+  await open();
+  await dialog.getByLabel(/Quels camions/).fill('A');
+  await next();
+  await dialog.getByLabel(/mardi/).check();
+  await dialog.getByLabel(/mercredi/).check();
+  await next();
+  await hours(0);
+  await hours(1);
+  await minutes.nth(1).fill('15');
+  await next();
+  await add.click();
+  await save();
+  const extended = await load();
+  expect(extended.lines.slice(0, 2)).toEqual(saved.lines);
+  expect(extended.lines).toHaveLength(4);
+  expect(extended.lines[2]).not.toHaveProperty('doubleTrip');
+  expect(extended.lines[3]).toMatchObject({
+    workTicket: { truck: 'A', workDate: '2026-12-16' },
+    doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
+  });
 });
