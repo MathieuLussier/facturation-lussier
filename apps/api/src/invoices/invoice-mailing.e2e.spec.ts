@@ -9,6 +9,7 @@ import * as nodemailer from 'nodemailer';
 import PDFDocument from 'pdfkit';
 import type { IssuerService } from '../issuer/issuer.service';
 import { INVOICE_EMAIL_ERROR, MailService } from '../mail/mail.service';
+import { ProjectsService } from '../projects/projects.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 import { InvoiceMailingService } from './invoice-mailing.service';
@@ -294,6 +295,72 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         await expectPersisted(saved);
       },
     );
+
+    it('conserve le PDF et la ligne émise à 20 % après changement daté à 25 %', async () => {
+      const projects = new ProjectsService(prisma);
+      const project = await projects.create({
+        companyId: clientId,
+        name: 'Taux daté fictif',
+        billingContactIds: [],
+        hourlyRateCents: 12500,
+        doubleTripEnabled: true,
+        doubleTripRateBps: 2000,
+      });
+      await db.invoice.update({ where: { id: invoiceId }, data: { projectId: project.id } });
+      const draft = await read();
+      const updated = await invoices.update(invoiceId, {
+        expectedUpdatedAt: draft.updatedAt,
+        projectId: project.id,
+        dueDate: dueDate.toISOString(),
+        lines: [
+          {
+            id: draft.lines[0]!.id,
+            description: 'Transport B',
+            quantity: 9,
+            unitPriceCents: 12500,
+            workPeriod: { startTime: '07:00', endTime: '16:00', lunchMinutes: 0 },
+            workTicket: {
+              truck: 'B',
+              workDate: '2026-12-17',
+              attachmentId: draft.attachments![0]!.id,
+            },
+            doubleTrip: { minutes: 150, expectedRateBps: 2000 },
+          },
+        ],
+      });
+      firstEmail.expectedFirstSendUpdatedAt = updated.updatedAt;
+      const renderer = new InvoicePdfService();
+      const generate = jest.spyOn(renderer, 'generate');
+      await mailing.sendInvoice(invoiceId, firstEmail, renderer, issuer, mail, sender);
+      const sent = await read();
+      const transmitted = sendMail.mock.calls[0]![0].attachments[0].content as Buffer;
+      const original = Buffer.from(transmitted);
+      expect(firstPageTextRows(original)).toContainEqual([
+        'Voyage en double · B · 2026-12-17',
+        '2 h 30',
+        '20 %',
+        '62,50 $',
+      ]);
+      expect(sent).toMatchObject({ status: 'ENVOYEE', subtotalCents: 118750 });
+      const changed = await projects.update(project.id, {
+        doubleTripRateBps: 2500,
+        doubleTripEffectiveFrom: '2026-12-17',
+        expectedUpdatedAt: project.updatedAt,
+      });
+      expect(changed.doubleTripRateChanges).toEqual([
+        { effectiveFrom: '2026-12-17', rateBps: 2500 },
+      ]);
+      await expectPersisted({
+        ...sent,
+        project: {
+          ...sent.project!,
+          updatedAt: changed.updatedAt,
+          doubleTripRateChanges: changed.doubleTripRateChanges,
+        },
+      });
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(transmitted.equals(original)).toBe(true);
+    });
 
     it('corrige les autres lignes sans réévaluer le voyage émis ni remplacer le PDF transmis', async () => {
       const project = await db.project.create({

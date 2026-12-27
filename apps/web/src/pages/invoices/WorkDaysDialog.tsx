@@ -7,6 +7,8 @@ import {
   formatCents,
   formatDoubleTripRate,
   priceDoubleTrip,
+  doubleTripRateOn,
+  type DoubleTripSchedule,
   type DoubleTripInput,
   type Project,
   type InvoiceWorkPeriod,
@@ -33,7 +35,7 @@ interface Props {
   weekDate: string;
   onWeekChange: (date: string) => void;
   dates: string[];
-  project: Pick<Project, 'hourlyRateCents' | 'doubleTripEnabled' | 'doubleTripRateBps'>;
+  project: Pick<Project, 'hourlyRateCents'> & DoubleTripSchedule;
   onCancel: () => void;
   onAdd: (days: WorkDay[]) => void;
 }
@@ -97,16 +99,17 @@ export function WorkDaysDialog({
         const billable = 'billableMinutes' in result ? result.billableMinutes : null;
         const amount =
           billable !== null && rate !== null ? computeHourlyLineAmountCents(billable, rate) : null;
+        const dayRate = doubleTripRateOn(project, workDate);
         const doubleTrip =
-          canAddTrip && doubleMinutes !== ''
+          canAddTrip && dayRate != null && doubleMinutes !== ''
             ? {
                 minutes: /^\d+$/.test(doubleMinutes) ? Number(doubleMinutes) : NaN,
-                expectedRateBps: doubleTripRateBps,
+                expectedRateBps: dayRate,
               }
             : undefined;
         const preview =
           doubleTrip && rate !== null && billable !== null
-            ? priceDoubleTrip(doubleTrip, project, billable, rate)
+            ? priceDoubleTrip(doubleTrip, project, workDate, billable, rate)
             : null;
         const tripError = preview && 'error' in preview ? preview.error : undefined;
         const trip = preview && 'amountCents' in preview ? preview : null;
@@ -117,6 +120,7 @@ export function WorkDaysDialog({
         const changeTrip = (value: string) => save(draft, value);
         return {
           day: { truck: plate, workDate, period, doubleTrip },
+          dayRate,
           draft,
           id,
           result,
@@ -302,15 +306,15 @@ export function WorkDaysDialog({
             <h3>Heures du camion {truck}</h3>
             {canAddTrip && (
               <p className="text-sm text-muted">
-                Voyage en double à {formatDoubleTripRate(doubleTripRateBps)}. Indiquez la durée déjà
-                comprise dans les heures facturables, par tranches de 15 minutes. Laissez le champ
-                vide si aucun supplément ne s’applique.
+                Voyage en double. Indiquez la durée déjà comprise dans les heures facturables, par
+                tranches de 15 minutes. Laissez le champ vide si aucun supplément ne s’applique.
               </p>
             )}
             {currentRows.map(
               ({
                 id,
                 day: { workDate },
+                dayRate,
                 draft,
                 result,
                 change,
@@ -322,7 +326,12 @@ export function WorkDaysDialog({
                   key={id}
                   className={canAddTrip ? 'grid gap-2 sm:grid-cols-4' : 'grid gap-2 sm:grid-cols-3'}
                 >
-                  <legend>{label(workDate)}</legend>
+                  <legend>
+                    {label(workDate)}
+                    {canAddTrip &&
+                      dayRate != null &&
+                      ' · Voyage en double à ' + formatDoubleTripRate(dayRate)}
+                  </legend>
                   {(['startTime', 'endTime', 'lunchMinutes'] as const).map((field) => (
                     <Input
                       key={field}

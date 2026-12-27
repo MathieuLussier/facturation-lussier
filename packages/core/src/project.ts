@@ -15,8 +15,10 @@ export interface Project {
   /** Taux horaire contractuel en cents. Null si aucun taux n'est configuré. */
   hourlyRateCents: number | null;
   doubleTripEnabled: boolean;
-  /** Points de base (100 = 1 %). Null si le pourcentage est inconnu. */
+  /** Taux de départ sans date connue (100 = 1 %). Null si inconnu. */
   doubleTripRateBps: number | null;
+  /** Changements par date civile croissante, indépendants des dates de facturation. */
+  doubleTripRateChanges?: { effectiveFrom: string; rateBps: number }[];
   /** Date d'archivage (ISO) ; null si actif. */
   archivedAt: string | null;
   /** Calculé serveur : suppression définitive possible (aucune facture rattachée). */
@@ -39,4 +41,23 @@ export interface CreateProjectRequest {
   billingContactIds: string[];
 }
 
-export type UpdateProjectRequest = Partial<Omit<CreateProjectRequest, 'companyId'>>;
+export type UpdateProjectRequest = Partial<Omit<CreateProjectRequest, 'companyId'>> & {
+  doubleTripEffectiveFrom?: string;
+  expectedUpdatedAt?: string;
+};
+
+export type DoubleTripSchedule = Pick<
+  Project,
+  'doubleTripEnabled' | 'doubleTripRateBps' | 'doubleTripRateChanges'
+>;
+
+/** Les dates YYYY-MM-DD se comparent directement, sans conversion de fuseau. */
+export function doubleTripRateOn(project: DoubleTripSchedule | null | undefined, workDate: string) {
+  if (!project?.doubleTripEnabled || !workDate) return null;
+  let rate = project.doubleTripRateBps;
+  for (const change of project.doubleTripRateChanges ?? []) {
+    if (change.effectiveFrom > workDate) break;
+    rate = change.rateBps;
+  }
+  return rate;
+}

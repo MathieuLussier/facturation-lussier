@@ -39,7 +39,8 @@ export async function resolveWorkTickets(
   const seenLines = new Set<string>();
   const attachmentIds = new Set<string>();
 
-  const values = lines.map(({ id, workTicket, doubleTrip, workPeriod, unitPriceCents }) => {
+  const values = lines.map((line) => {
+    const { id, workTicket, doubleTrip, workPeriod, unitPriceCents } = line;
     const saved = id ? existing.get(id) : undefined;
     if (id && (!saved || seenLines.has(id))) {
       throw new BadRequestException('Ligne de facture inconnue ou répétée.');
@@ -98,7 +99,12 @@ export async function resolveWorkTickets(
         'Le voyage en double nécessite un camion et une date de travaux.',
       );
     }
-    if (trip && savedTrip && trip.expectedRateBps !== savedTrip.expectedRateBps) {
+    if (
+      trip &&
+      savedTrip &&
+      trip.expectedRateBps !== savedTrip.expectedRateBps &&
+      line.confirmedPreviousRateBps !== savedTrip.expectedRateBps
+    ) {
       throw new ConflictException('Le pourcentage du voyage en double a changé.');
     }
     return {

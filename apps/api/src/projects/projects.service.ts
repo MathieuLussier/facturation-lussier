@@ -1,13 +1,28 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { rateChanges, toRateChanges, type RateChangeRow } from './double-trip-rates';
+import type { Prisma, Contact as DbContact, Project as DbProject } from '@prisma/client';
 import type {
-  Contact as DbContact,
-  Project as DbProject,
-} from '@prisma/client';
-import type { Contact, Project, CreateProjectRequest, UpdateProjectRequest } from '@facturation/core';
+  Contact,
+  Project,
+  CreateProjectRequest,
+  UpdateProjectRequest,
+} from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
+
+const projectDetails = {
+  billingContacts: true,
+  doubleTripRateChanges: rateChanges,
+  _count: { select: { invoices: true } },
+} as const;
 
 type DbProjectWithContacts = DbProject & {
   billingContacts: DbContact[];
+  doubleTripRateChanges: RateChangeRow[];
   _count?: { invoices: number };
 };
 
@@ -39,12 +54,54 @@ function toProject(row: DbProjectWithContacts): Project {
     hourlyRateCents: row.hourlyRateCents,
     doubleTripEnabled: row.doubleTripEnabled,
     doubleTripRateBps: row.doubleTripRateBps,
+    doubleTripRateChanges: toRateChanges(row.doubleTripRateChanges),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     billingContacts: row.billingContacts.map(toContact),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...(row._count !== undefined ? { deletable: row._count.invoices === 0 } : {}),
   };
+}
+
+function rateUpdate(
+  existing: DbProject & { doubleTripRateChanges: RateChangeRow[] },
+  data: UpdateProjectRequest,
+) {
+  const { doubleTripEffectiveFrom: date, doubleTripRateBps: rate, expectedUpdatedAt } = data;
+  const last = existing.doubleTripRateChanges[0];
+  const known = last?.rateBps ?? existing.doubleTripRateBps;
+  const changesRate = rate !== undefined && rate !== known;
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== existing.updatedAt.toISOString()) {
+    throw new ConflictException('Le chantier a changé. Rouvrez-le pour vérifier les taux.');
+  }
+  if (existing.archivedAt && (changesRate || data.doubleTripEnabled !== undefined)) {
+    throw new ConflictException('Ce chantier est archivé.');
+  }
+  if (changesRate && known !== null) {
+    if (rate === null || !date) {
+      throw new BadRequestException('Indiquez le nouveau pourcentage et sa date d’effet.');
+    }
+    if (
+      !expectedUpdatedAt ||
+      !existing.doubleTripEnabled ||
+      data.doubleTripEnabled === false ||
+      existing.status !== 'ACTIF' ||
+      data.status === 'TERMINE'
+    ) {
+      throw new ConflictException('Vérifiez la version et l’admissibilité du chantier.');
+    }
+    if (last && date <= last.effectiveFrom.toISOString().slice(0, 10)) {
+      throw new ConflictException('La date doit suivre le dernier changement de taux.');
+    }
+  } else if (date) {
+    throw new BadRequestException('La date d’effet exige un changement de pourcentage connu.');
+  }
+
+  // La valeur de départ reste applicable avant le premier changement daté.
+  if (date && rate != null) {
+    return { doubleTripRateChanges: { create: { effectiveFrom: new Date(date), rateBps: rate } } };
+  }
+  return known === null ? { doubleTripRateBps: rate } : {};
 }
 
 @Injectable()
@@ -56,10 +113,7 @@ export class ProjectsService {
     const where = includeArchived ? baseWhere : { ...baseWhere, archivedAt: null };
     const rows = await this.prisma.client.project.findMany({
       where,
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      include: projectDetails,
       orderBy: { name: 'asc' },
     });
     return rows.map(toProject);
@@ -68,10 +122,7 @@ export class ProjectsService {
   async findById(id: string): Promise<Project> {
     const row = await this.prisma.client.project.findUnique({
       where: { id },
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      include: projectDetails,
     });
     if (!row) {
       throw new NotFoundException('Projet introuvable');
@@ -87,10 +138,7 @@ export class ProjectsService {
     const row = await this.prisma.client.project.update({
       where: { id },
       data: { archivedAt: new Date() },
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      include: projectDetails,
     });
     return toProject(row);
   }
@@ -103,10 +151,7 @@ export class ProjectsService {
     const row = await this.prisma.client.project.update({
       where: { id },
       data: { archivedAt: null },
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      include: projectDetails,
     });
     return toProject(row);
   }
@@ -116,7 +161,7 @@ export class ProjectsService {
       where: { id: data.companyId },
     });
     if (!company) {
-      throw new NotFoundException("Entreprise introuvable");
+      throw new NotFoundException('Entreprise introuvable');
     }
 
     const contactIds = data.billingContactIds ?? [];
@@ -133,54 +178,57 @@ export class ProjectsService {
         ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
         doubleTripEnabled: data.doubleTripEnabled ?? undefined,
         doubleTripRateBps: data.doubleTripRateBps,
-        billingContacts: contactIds.length > 0
-          ? { connect: contactIds.map((id) => ({ id })) }
-          : undefined,
+        billingContacts:
+          contactIds.length > 0 ? { connect: contactIds.map((id) => ({ id })) } : undefined,
       },
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      include: projectDetails,
     });
     return toProject(row);
   }
 
   async update(id: string, data: UpdateProjectRequest): Promise<Project> {
-    const existing = await this.prisma.client.project.findUnique({
-      where: { id },
-      include: { billingContacts: { select: { id: true } } },
-    });
-    if (!existing) {
-      throw new NotFoundException('Projet introuvable');
-    }
+    return this.prisma.client.$transaction(async (tx) => {
+      // Même verrou que la lecture de tarification et les UPDATE d’initialisation/archivage.
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${id} FOR UPDATE`;
+      const existing = await tx.project.findUnique({
+        where: { id },
+        include: {
+          billingContacts: { select: { id: true } },
+          doubleTripRateChanges: { ...rateChanges, orderBy: { effectiveFrom: 'desc' }, take: 1 },
+        },
+      });
+      if (!existing) {
+        throw new NotFoundException('Projet introuvable');
+      }
 
-    if (data.billingContactIds !== undefined) {
-      await this.validateBillingContacts(
-        data.billingContactIds,
-        existing.companyId,
-        new Set(existing.billingContacts.map((contact) => contact.id)),
-      );
-    }
+      const rates = rateUpdate(existing, data);
+      if (data.billingContactIds !== undefined) {
+        await this.validateBillingContacts(
+          data.billingContactIds,
+          existing.companyId,
+          new Set(existing.billingContacts.map((contact) => contact.id)),
+          tx,
+        );
+      }
 
-    const row = await this.prisma.client.project.update({
-      where: { id },
-      data: {
-        ...(data.name !== undefined ? { name: data.name } : {}),
-        ...(data.status !== undefined ? { status: data.status } : {}),
-        ...(data.notes !== undefined ? { notes: data.notes } : {}),
-        ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
-        doubleTripEnabled: data.doubleTripEnabled ?? undefined,
-        doubleTripRateBps: data.doubleTripRateBps,
-        ...(data.billingContactIds !== undefined
-          ? { billingContacts: { set: data.billingContactIds.map((cid) => ({ id: cid })) } }
-          : {}),
-      },
-      include: {
-        billingContacts: true,
-        _count: { select: { invoices: true } },
-      },
+      const row = await tx.project.update({
+        where: { id },
+        data: {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.status !== undefined ? { status: data.status } : {}),
+          ...(data.notes !== undefined ? { notes: data.notes } : {}),
+          ...(data.hourlyRateCents !== undefined ? { hourlyRateCents: data.hourlyRateCents } : {}),
+          doubleTripEnabled: data.doubleTripEnabled ?? undefined,
+          ...rates,
+          updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
+          ...(data.billingContactIds !== undefined
+            ? { billingContacts: { set: data.billingContactIds.map((cid) => ({ id: cid })) } }
+            : {}),
+        },
+        include: projectDetails,
+      });
+      return toProject(row);
     });
-    return toProject(row);
   }
 
   async initializeDoubleTripRate(id: string, doubleTripRateBps: number): Promise<void> {
@@ -222,10 +270,11 @@ export class ProjectsService {
     contactIds: string[],
     companyId: string,
     previouslyLinked = new Set<string>(),
+    db: Pick<Prisma.TransactionClient, 'contact'> = this.prisma.client,
   ): Promise<void> {
     if (contactIds.length === 0) return;
 
-    const contacts = await this.prisma.client.contact.findMany({
+    const contacts = await db.contact.findMany({
       where: { id: { in: contactIds } },
     });
 
@@ -237,14 +286,10 @@ export class ProjectsService {
         throw new BadRequestException(`Contact introuvable : ${cid}`);
       }
       if (contact.companyId !== companyId) {
-        throw new BadRequestException(
-          `Le contact ${cid} n'appartient pas à cette entreprise`,
-        );
+        throw new BadRequestException(`Le contact ${cid} n'appartient pas à cette entreprise`);
       }
       if (!previouslyLinked.has(cid) && (!contact.isBillingContact || contact.archivedAt)) {
-        throw new BadRequestException(
-          `Le contact ${cid} n'est pas un contact de facturation`,
-        );
+        throw new BadRequestException(`Le contact ${cid} n'est pas un contact de facturation`);
       }
     }
   }

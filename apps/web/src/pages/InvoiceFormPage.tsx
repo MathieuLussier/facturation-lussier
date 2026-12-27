@@ -6,6 +6,7 @@ import {
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
   priceDoubleTrip,
+  doubleTripRateOn,
   type DoubleTripInput,
   type DoubleTrip,
   doubleTripDescription,
@@ -25,7 +26,8 @@ import {
 import { invoiceLoadError, invoiceSaveError, invoiceSaveRequiresReread } from '../lib/invoice-errors';
 import { listClients } from '../lib/clients';
 import { listContacts } from '../lib/contacts';
-import { listProjects, parseHourlyRate } from '../lib/projects';
+import { ApiError } from '../lib/api';
+import { getProject, listProjects, parseHourlyRate } from '../lib/projects';
 import { listActiveProducts } from '../lib/products';
 import { centsToInput, createInvoice, dollarsToCents, getInvoice, updateInvoice } from '../lib/invoices';
 import {
@@ -379,9 +381,6 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     selectedProject.doubleTripEnabled &&
     selectedProject.doubleTripRateBps == null;
   const canConfigureDayRate = needsDoubleTripRate && hourlyRateCents !== null;
-  const doubleTripRate = selectedProject?.doubleTripEnabled
-    ? selectedProject.doubleTripRateBps
-    : null;
   const trips = displayedLines.map((line, i) => {
     if (line.issuedTrip) return line.issuedTrip;
     if (!line.doubleTrip) return null;
@@ -393,6 +392,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     return priceDoubleTrip(
       line.doubleTrip,
       selectedProject,
+      line.workTicket.workDate,
       workPeriods[i]?.billableMinutes ?? null,
       price,
     );
@@ -532,7 +532,15 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           setError(`Ligne ${index + 1} — ${trip.error}`);
           return;
         }
+        const previousRate = line.id
+          ? invoice?.lines.find((saved) => saved.id === line.id)?.doubleTrip?.rateBps
+          : undefined;
         invoiceLines.push({
+          ...(line.doubleTrip &&
+            previousRate != null &&
+            previousRate !== line.doubleTrip.expectedRateBps && {
+              confirmedPreviousRateBps: previousRate,
+            }),
           ...(line.doubleTrip !== undefined && { doubleTrip: line.doubleTrip }),
           ...(hasWorkTickets && line.id && { id: line.id }),
           ...((!isEdit || invoice?.status === 'BROUILLON') && (ticket || savedWorkTickets) && {
@@ -591,6 +599,25 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         : await createInvoice(payload);
       finishSave(inv);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'DOUBLE_TRIP_RATE_CHANGED' && selectedProject) {
+        // Relire uniquement le chantier. Les lignes, les bons et la version restent ceux du formulaire.
+        try {
+          const current = await getProject(selectedProject.id);
+          if (
+            current.id !== selectedProject.id ||
+            current.companyId !== selectedProject.companyId
+          ) {
+            throw new Error();
+          }
+          onRateSaved(current);
+          setError(err.message);
+        } catch {
+          setError(
+            'Le taux a changé. Impossible de relire le chantier. Réessayez l’enregistrement.',
+          );
+        }
+        return;
+      }
       if (embedded && invoiceSaveRequiresReread(err)) embedded.onRereadRequired();
       setError(invoiceSaveError(err, isEdit));
     } finally {
@@ -966,12 +993,20 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 {(canEditTickets || (!isEdit && l.workTicket)) && (
                   <DoubleTripFields
                     index={i}
-                    rateBps={l.workPeriod && l.workTicket ? doubleTripRate : null}
+                    rateBps={
+                      l.workPeriod && l.workTicket
+                        ? doubleTripRateOn(selectedProject, l.workTicket.workDate)
+                        : null
+                    }
                     input={l.doubleTrip}
                     preview={trips[i]}
                     billableMinutes={workPeriods[i]?.billableMinutes}
                     showErrors={showWorkPeriodErrors}
-                    onChange={(doubleTrip) => setLine(i, { doubleTrip })}
+                    onChange={(doubleTrip) => {
+                      if (doubleTrip?.expectedRateBps !== l.doubleTrip?.expectedRateBps)
+                        setError('');
+                      setLine(i, { doubleTrip });
+                    }}
                   />
                 )}
               </div>

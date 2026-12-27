@@ -65,10 +65,40 @@ describe('Voyage en double', () => {
         priceDoubleTrip(
           { minutes, expectedRateBps: rateBps },
           { doubleTripEnabled: true, doubleTripRateBps: rateBps },
+          '2026-12-16',
           540,
           price,
         ),
       ).toEqual({ minutes, rateBps, amountCents });
     },
   );
+});
+
+describe('Majoration par date locale de travaux', () => {
+  const project = {
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+    doubleTripRateChanges: [
+      { effectiveFrom: '2026-12-17', rateBps: 2500 },
+      { effectiveFrom: '2026-12-22', rateBps: 0 },
+    ],
+  };
+  it.each([
+    ['2026-12-16', 2000, 6250],
+    ['2026-12-17', 2500, 7813],
+    ['2026-12-21', 2500, 7813],
+    ['2026-12-22', 0, 0],
+  ] as const)('retient le taux applicable le %s', (date, expectedRateBps, amountCents) => {
+    expect(priceDoubleTrip({ minutes: 150, expectedRateBps }, project, date, 540, 12500)).toEqual({
+      minutes: 150,
+      rateBps: expectedRateBps,
+      amountCents,
+    });
+  });
+
+  it('signale le taux périmé sans produire de montant', () => {
+    expect(
+      priceDoubleTrip({ minutes: 150, expectedRateBps: 2000 }, project, '2026-12-17', 540, 12500),
+    ).toMatchObject({ code: 'DOUBLE_TRIP_RATE_CHANGED' });
+  });
 });

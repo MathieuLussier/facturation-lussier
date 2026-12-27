@@ -38,7 +38,11 @@ export type {
   BillingContactOptionsPage,
 } from './contact';
 
-export { MAX_PROJECT_HOURLY_RATE_CENTS } from './project';
+export {
+  MAX_PROJECT_HOURLY_RATE_CENTS,
+  doubleTripRateOn,
+  type DoubleTripSchedule,
+} from './project';
 export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
 
 export {

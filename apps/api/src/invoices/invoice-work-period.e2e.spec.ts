@@ -85,6 +85,17 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     return result.body as Invoice;
   };
 
+  // Réinitialisation des seules fixtures : l’API ne permet pas d’effacer un taux connu.
+  const resetRates = () =>
+    db.project.update({
+      where: { id: projectId },
+      data: {
+        doubleTripEnabled: false,
+        doubleTripRateBps: null,
+        doubleTripRateChanges: { deleteMany: {} },
+      },
+    });
+
   const configure = (data: object) =>
     api().patch(`/projects/${projectId}`).set({ authorization }).send(data);
 
@@ -157,6 +168,109 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     }
   });
 
+  it('sérialise les changements datés et refuse la revalorisation implicite du brouillon', async () => {
+    const initial = await configure({ doubleTripEnabled: true, doubleTripRateBps: 2000 }).expect(
+      200,
+    );
+    const expectedUpdatedAt = initial.body.updatedAt;
+    const wed = '2026-12-16';
+    const thu = '2026-12-17';
+    const change = { doubleTripRateBps: 2500, doubleTripEffectiveFrom: thu, expectedUpdatedAt };
+    const day = (truck: string, workDate: string, expectedRateBps: number) => ({
+      ...hourly,
+      unitPriceCents: 12500,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      workTicket: { truck, workDate },
+      doubleTrip: { minutes: 150, expectedRateBps },
+    });
+    const a = day('A', wed, 2000);
+    const b = day('B', thu, 2500);
+    const old = day('B', thu, 2000);
+    try {
+      const draft = (await create([a, old]).expect(201)).body as Invoice;
+      const ids = draft.lines.map(({ id }) => id);
+      for (const doubleTripEffectiveFrom of [undefined, null, '2026-02-30', thu + 'T00:00:00Z']) {
+        await configure({ ...change, doubleTripEffectiveFrom }).expect(400);
+      }
+      await configure({ ...change, doubleTripRateBps: 10001 }).expect(400);
+      await configure({ ...change, expectedUpdatedAt: undefined }).expect(409);
+      const pair = await Promise.all([configure(change), configure(change)]);
+      expect(pair.map((response) => response.status).sort()).toEqual([200, 409]);
+      const saved = pair.find((response) => response.status === 200)!.body;
+      expect(saved.doubleTripRateChanges).toEqual([{ effectiveFrom: thu, rateBps: 2500 }]);
+      await configure({
+        ...change,
+        doubleTripEffectiveFrom: '2026-12-18',
+        doubleTripRateBps: 0,
+      }).expect(409);
+      for (const doubleTripEffectiveFrom of [wed, thu]) {
+        await configure({
+          doubleTripEffectiveFrom,
+          doubleTripRateBps: 0,
+          expectedUpdatedAt: saved.updatedAt,
+        }).expect(409);
+      }
+      await create([a, old]).expect(400);
+      await create([day('A', wed, 2500), b]).expect(400);
+      const first = { ...a, id: ids[0] };
+      const second = { ...b, id: ids[1] };
+      await update(draft, [first, { ...old, id: ids[1] }]).expect(400);
+      await update(draft, [first, second]).expect(409);
+      await update(draft, [first, { ...second, confirmedPreviousRateBps: 0 }]).expect(409);
+      expect(await read(draft.id)).toMatchObject({
+        lines: draft.lines,
+        updatedAt: draft.updatedAt,
+      });
+      const confirmed = { ...second, confirmedPreviousRateBps: 2000 };
+      const invoice = (await update(draft, [first, confirmed]).expect(200)).body as Invoice;
+      expect(invoice).toMatchObject({
+        subtotalCents: 239063,
+        lines: [
+          draft.lines[0],
+          {
+            id: ids[1],
+            amountCents: 112500,
+            workTicket: b.workTicket,
+            doubleTrip: { minutes: 150, rateBps: 2500, amountCents: 7813 },
+          },
+        ],
+      });
+      const moved = { ...second, workTicket: { truck: 'B', workDate: wed } };
+      await update(invoice, [first, moved]).expect(400);
+      const corrected = await update(invoice, [
+        first,
+        { ...moved, doubleTrip: a.doubleTrip, confirmedPreviousRateBps: 2500 },
+      ]).expect(200);
+      expect(corrected.body.subtotalCents).toBe(237500);
+      const next = await configure({
+        ...change,
+        doubleTripRateBps: 0,
+        doubleTripEffectiveFrom: '2026-12-21',
+        expectedUpdatedAt: saved.updatedAt,
+      }).expect(200);
+      await configure({
+        ...change,
+        doubleTripRateBps: 10000,
+        doubleTripEffectiveFrom: '2026-12-22',
+        expectedUpdatedAt: next.body.updatedAt,
+      }).expect(200);
+      const days = await create([
+        a,
+        b,
+        day('A', thu, 2500),
+        day('A', '2026-12-21', 0),
+        day('A', '2026-12-22', 10000),
+      ]).expect(201);
+      expect((days.body as Invoice).lines.map((line) => line.doubleTrip?.amountCents)).toEqual([
+        6250, 7813, 7813, 0, 31250,
+      ]);
+      await configure({ doubleTripEnabled: false }).expect(200);
+      await create([a]).expect(400);
+    } finally {
+      await resetRates();
+    }
+  });
+
   it('accepte +100 %, refuse +100,01 % et arrondit le supplément au cent à la sauvegarde', async () => {
     await configure({ doubleTripEnabled: true, doubleTripRateBps: 10000 }).expect(200);
     try {
@@ -188,7 +302,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
         ],
       });
     } finally {
-      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+      await resetRates();
     }
   });
 
@@ -229,7 +343,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
         ],
       });
     } finally {
-      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+      await resetRates();
     }
   });
 
@@ -247,6 +361,8 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     await update(draft, interventions).expect(400);
     await configure({ doubleTripRateBps: 2000 }).expect(200);
     await update(draft, interventions).expect(400);
+    await configure({ doubleTripRateBps: null }).expect(400);
+    await resetRates();
     const unknown = await configure({ doubleTripEnabled: true, doubleTripRateBps: null }).expect(
       200,
     );
@@ -322,10 +438,16 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     expect(removed.lines[0]).not.toHaveProperty('doubleTrip');
     expect(removed.subtotalCents).toBe(244921 - 7964);
 
-    await configure({ doubleTripRateBps: 2500 }).expect(200);
+    const before = await db.project.findUniqueOrThrow({ where: { id: projectId } });
+    await configure({
+      doubleTripRateBps: 2500,
+      doubleTripEffectiveFrom: '2026-12-14',
+      expectedUpdatedAt: before.updatedAt.toISOString(),
+    }).expect(200);
     await update(removed, interventions).expect(400);
     expect((await read(draft.id)).lines).toEqual(removed.lines);
-    await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+    await configure({ doubleTripEnabled: false }).expect(200);
+    await resetRates();
     await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
     const sent = await read(draft.id);
     expect(sent.editable).toBe(true);
@@ -531,7 +653,7 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       expect((await read(sent.id)).lines).toEqual(sent.lines);
       expect(sendInvoiceEmail).not.toHaveBeenCalled();
     } finally {
-      await configure({ doubleTripEnabled: false, doubleTripRateBps: null }).expect(200);
+      await resetRates();
     }
   });
 
