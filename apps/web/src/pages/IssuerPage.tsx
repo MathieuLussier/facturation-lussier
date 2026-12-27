@@ -1,6 +1,12 @@
 import { type ChangeEvent, type FormEvent, useEffect, useState } from 'react';
 import { Button, Card, Input } from '@facturation/ui';
-import type { UpsertIssuerRequest } from '@facturation/core';
+import {
+  DEFAULT_REMINDER,
+  REMINDER_VARIABLES,
+  reminderError,
+  reminderTemplate,
+  type UpsertIssuerRequest,
+} from '@facturation/core';
 import { ApiError } from '../lib/api';
 import { getIssuer, issuerLogoUrl, uploadIssuerLogo, upsertIssuer } from '../lib/issuer';
 import { useApiResource } from '../lib/useApiResource';
@@ -26,6 +32,8 @@ interface IssuerFields {
   postalCode: string;
   gstNumber: string;
   qstNumber: string;
+  reminderSubject: string;
+  reminderBody: string;
 }
 
 const EMPTY: IssuerFields = {
@@ -38,6 +46,8 @@ const EMPTY: IssuerFields = {
   postalCode: '',
   gstNumber: '',
   qstNumber: '',
+  reminderSubject: DEFAULT_REMINDER.subject,
+  reminderBody: DEFAULT_REMINDER.body,
 };
 
 const TEXT_FIELDS: { key: keyof IssuerFields; label: string; type?: string }[] = [
@@ -63,6 +73,8 @@ function toPayload(f: IssuerFields): UpsertIssuerRequest {
     postalCode: t(f.postalCode),
     gstNumber: t(f.gstNumber),
     qstNumber: t(f.qstNumber),
+    reminderSubject: f.reminderSubject === DEFAULT_REMINDER.subject ? null : f.reminderSubject,
+    reminderBody: f.reminderBody === DEFAULT_REMINDER.body ? null : f.reminderBody,
   };
 }
 
@@ -77,6 +89,7 @@ export function IssuerPage() {
   const { data: issuer, loading, error: fetchError } = useApiResource(() => getIssuer(), []);
   // Bannière d'erreur : erreur de chargement OU erreur de validation du formulaire.
   const error = fetchError ?? formError;
+  const templateError = reminderError(reminderTemplate(fields), 'template');
 
   // Peuple le formulaire (avec formatage) quand le profil est chargé.
   useEffect(() => {
@@ -91,6 +104,8 @@ export function IssuerPage() {
       postalCode: formatPostalCode(issuer.postalCode ?? ''),
       gstNumber: issuer.gstNumber ?? '',
       qstNumber: issuer.qstNumber ?? '',
+      reminderSubject: issuer.reminderSubject ?? DEFAULT_REMINDER.subject,
+      reminderBody: issuer.reminderBody ?? DEFAULT_REMINDER.body,
     });
     if (issuer.logoPath) setLogoUrl(issuerLogoUrl(issuer.logoPath));
   }, [issuer]);
@@ -117,6 +132,7 @@ export function IssuerPage() {
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     setFormError('');
+    if (templateError || fetchError) return;
     if (!fields.legalName.trim()) {
       setFormError('La raison sociale est requise.');
       return;
@@ -214,7 +230,33 @@ export function IssuerPage() {
                 );
               })}
             </div>
-            <Button type="submit" variant="primary" disabled={submitting}>
+            <fieldset className="space-y-3 border-t border-border pt-3" disabled={submitting}>
+              <legend className="pr-2 text-sm font-semibold">Modèle global de rappel</legend>
+              <p className="text-sm text-muted">
+                Ce modèle préremplit les rappels de toutes les factures. Vous pourrez modifier
+                chaque message avant l’envoi manuel.
+              </p>
+              <p className="text-sm text-muted">
+                Variables disponibles : {REMINDER_VARIABLES.join(' · ')}
+              </p>
+              <Input
+                id="issuer-reminderSubject"
+                label="Objet du rappel"
+                value={fields.reminderSubject}
+                onChange={(e) => change('reminderSubject', e.target.value)}
+              />
+              <label className="block space-y-1.5 text-sm font-medium">
+                Message du rappel
+                <textarea
+                  rows={8}
+                  className={SELECT_CLASS}
+                  value={fields.reminderBody}
+                  onChange={(e) => change('reminderBody', e.target.value)}
+                />
+              </label>
+              {templateError && <p role="alert" className="text-sm text-danger">{templateError}</p>}
+            </fieldset>
+            <Button type="submit" variant="primary" disabled={submitting || !!templateError || !!fetchError}>
               {submitting ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </form>

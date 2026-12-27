@@ -1,8 +1,8 @@
 import type { IssuerProfile, UpsertIssuerRequest } from '@facturation/core';
 import { apiFetch, API_BASE } from './api';
 
-export function getIssuer(): Promise<IssuerProfile | null> {
-  return apiFetch<IssuerProfile | null>('/issuer');
+export async function getIssuer(signal?: AbortSignal): Promise<IssuerProfile | null> {
+  return (await apiFetch<IssuerProfile | undefined>('/issuer', { signal, cache: 'no-store' })) ?? null;
 }
 
 export function upsertIssuer(data: UpsertIssuerRequest): Promise<IssuerProfile> {

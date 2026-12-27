@@ -56,6 +56,7 @@ async function mockInvoiceApi(
     if (path === '/api/auth/refresh') {
       return route.fulfill({ json: { accessToken: 'jeton-fictif', expiresInSec: 3600, resumeProof: MOCK_RESUME_PROOF } });
     }
+    if (path === '/api/issuer') return route.fulfill({ status: 204 });
     if (path === '/api/auth/me') {
       return route.fulfill({
         json: { email: 'web@example.test', name: 'Web fictif', role: 'MEMBER' },

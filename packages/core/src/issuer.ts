@@ -18,6 +18,8 @@ export interface IssuerProfile {
   qstNumber: string | null;
   /** Chemin relatif du logo téléversé (ex. « uploads/logo-….png ») ; null si absent. */
   logoPath: string | null;
+  reminderSubject: string | null;
+  reminderBody: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -33,4 +35,6 @@ export interface UpsertIssuerRequest {
   country?: string | null;
   gstNumber?: string | null;
   qstNumber?: string | null;
+  reminderSubject?: string | null;
+  reminderBody?: string | null;
 }

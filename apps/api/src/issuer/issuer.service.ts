@@ -1,9 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { IssuerProfile as DbIssuer } from '@prisma/client';
-import type { IssuerProfile, UpsertIssuerRequest } from '@facturation/core';
+import { reminderError, reminderTemplate, type IssuerProfile, type UpsertIssuerRequest } from '@facturation/core';
 import { PrismaService } from '../prisma/prisma.service';
 import { discardUpload, writeUpload } from '../uploads/upload-storage';
 import { MAX_LOGO_BYTES, logoMimeType, matchesFileSignature } from '../uploads/upload-validation';
@@ -25,6 +25,8 @@ function toIssuer(row: DbIssuer): IssuerProfile {
     gstNumber: row.gstNumber,
     qstNumber: row.qstNumber,
     logoPath: row.logoPath,
+    reminderSubject: row.reminderSubject,
+    reminderBody: row.reminderBody,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -41,6 +43,8 @@ export class IssuerService {
   }
 
   async upsert(data: UpsertIssuerRequest): Promise<IssuerProfile> {
+    const error = reminderError(reminderTemplate(data), 'template');
+    if (error) throw new BadRequestException(error);
     // Upsert ATOMIQUE sur le verrou de singleton (slot=1) : deux requêtes
     // concurrentes ne peuvent plus créer deux en-têtes distincts.
     const row = await this.prisma.client.issuerProfile.upsert({

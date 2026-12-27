@@ -67,6 +67,8 @@ const issuer: IssuerProfile = {
   gstNumber: '123456789RT0001',
   qstNumber: '1234567890TQ0001',
   logoPath: null,
+  reminderSubject: null,
+  reminderBody: null,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
-import { formatCents, workTicketCoverage, type Invoice } from '@facturation/core';
+import { getIssuer } from '../../lib/issuer';
+import { useApiResource } from '../../lib/useApiResource';
+import { formatCents, reminderError, renderReminder, workTicketCoverage, type Invoice } from '@facturation/core';
 import {
   AttachmentPreviewDialog,
   supportsAttachmentPreview,
@@ -53,16 +55,6 @@ function defaultSendBody(invoice: Invoice, totalCents = invoice.totalCents): str
   );
 }
 
-function defaultRemindBody(invoice: Invoice): string {
-  const echeance = invoice.dueDate ? ` (échéance : ${invoice.dueDate.slice(0, 10)})` : '';
-  return (
-    `Bonjour,\n\n` +
-    `Nous vous rappelons que la facture ${refLabel(invoice)} ` +
-    `d'un montant de ${formatCents(invoice.totalCents)} est toujours en attente de règlement${echeance}.\n\n` +
-    `Merci de régulariser cette situation.\n\nCordialement`
-  );
-}
-
 interface Message {
   text: string;
   totalCents: number;
@@ -82,23 +74,48 @@ function updateMessageTotal(
 }
 
 /** Composeur de courriel pour l'envoi (ou le rappel) d'une facture. */
-export function SendInvoiceModal({
+export function SendInvoiceModal(props: SendInvoiceModalProps) {
+  if (!props.open) return null;
+  return props.mode === 'remind'
+    ? <ReminderComposer key={props.invoice.id} {...props} />
+    : <Composer key={props.invoice.id} {...props} />;
+}
+
+// Un chargement par ouverture. Fermer ou changer de facture invalide la requête,
+// même si la même facture est rouverte avant la réponse.
+function ReminderComposer(props: SendInvoiceModalProps) {
+  const { data, loading, error, reload } = useApiResource(getIssuer, []);
+  if (loading || error) {
+    return (
+      <Modal open onClose={props.onClose} title="Composer le rappel">
+        {loading ? (
+          <p role="status">Chargement du modèle de rappel…</p>
+        ) : (
+          <p role="alert">Impossible de charger le modèle de rappel.</p>
+        )}
+        <div className="mt-3 flex justify-end gap-2">
+          <Button variant="secondary" onClick={props.onClose}>Annuler</Button>
+          {error && <Button onClick={reload}>Réessayer</Button>}
+        </div>
+      </Modal>
+    );
+  }
+  return <Composer {...props} reminder={renderReminder(props.invoice, data)} />;
+}
+
+function Composer({
   open,
   onClose,
   invoice,
   mode,
   onSent,
   onSendFailed,
-}: SendInvoiceModalProps) {
-  const initializedFor = useRef<string | null>(null);
-  const resend = useRef(false);
+  reminder,
+}: SendInvoiceModalProps & { reminder?: ReturnType<typeof renderReminder> }) {
+  const resend = useRef(invoice.status === 'ENVOYEE');
   const resendPreview = useRef<string | undefined>(undefined);
   const [firstPreview, setFirstPreview] = useState<{ version: string; dueDate: string | null }>();
   const previewRequest = useRef(0);
-  const [to, setTo] = useState('');
-  const [subject, setSubject] = useState('');
-  const [message, setMessage] = useState<Message>({ text: '', totalCents: 0, review: 'none' });
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [invalidRecipient, setInvalidRecipient] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -125,31 +142,15 @@ export function SendInvoiceModal({
   const attachments = invoice.attachments ?? [];
   const invoicePdfName = `facture-${invoice.reference ?? invoice.number}.pdf`;
 
-  useEffect(() => {
-    if (!open) {
-      initializedFor.current = null;
-      previewRequest.current++;
-      setPreview(null);
-      return;
-    }
-    // Le rechargement du détail après un échec conserve la saisie du composeur.
-    const draftKey = `${invoice.id}:${mode}`;
-    if (initializedFor.current === draftKey) return;
-    initializedFor.current = draftKey;
-    previewRequest.current++;
-    resendPreview.current = undefined;
-    setFirstPreview(undefined);
-    resend.current = invoice.status === 'ENVOYEE';
-    const ref = refLabel(invoice);
-    setTo(suggestedRecipient ?? '');
-    setInvalidRecipient(false);
-    setSubject(mode === 'send' ? `Facture ${ref}` : `Rappel — Facture ${ref}`);
-    const suggested = mode === 'send' ? defaultSendBody(invoice) : defaultRemindBody(invoice);
-    setMessage({ text: suggested, totalCents: invoice.totalCents, review: 'none' });
-    setSelectedIds((invoice.attachments ?? []).map((a) => a.id));
-    setError(null);
-    setPreview(null);
-  }, [open, invoice, mode, suggestedRecipient]);
+  // Initialiser une seule fois par ouverture. Un rechargement après échec conserve la saisie.
+  const [to, setTo] = useState(suggestedRecipient ?? '');
+  const [subject, setSubject] = useState(reminder?.subject ?? `Facture ${refLabel(invoice)}`);
+  const [message, setMessage] = useState<Message>(() => ({
+    text: reminder?.body ?? defaultSendBody(invoice),
+    totalCents: invoice.totalCents,
+    review: 'none',
+  }));
+  const [selectedIds, setSelectedIds] = useState(() => attachments.map((a) => a.id));
 
   useEffect(() => {
     if (!open || mode !== 'send') return;
@@ -173,7 +174,8 @@ export function SendInvoiceModal({
   const attachmentIds = checkTickets ? selectedAttachments.map((a) => a.id) : selectedIds;
   const coverage = checkTickets ? workTicketCoverage(invoice.lines, attachmentIds) : null;
   const count = coverage?.missing.length ?? 0;
-  const reminderBlocked = mode === 'remind' && count > 0;
+  const textError = mode === 'remind' ? reminderError({ subject, body: message.text }, 'final') : null;
+  const reminderBlocked = mode === 'remind' && (count > 0 || !!textError);
   const warning =
     count === 1 ? 'Il manque 1 bon de travail.' : `Il manque ${count} bons de travail.`;
   const missingDays =
@@ -274,7 +276,7 @@ export function SendInvoiceModal({
       ? 'Saisissez une adresse courriel valide pour le destinataire.'
       : 'Saisissez une adresse courriel de destinataire.';
   const alertMessage =
-    sendWarning ?? (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
+    textError ?? sendWarning ?? (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
 
   return (
     <Modal
@@ -509,7 +511,7 @@ export function SendInvoiceModal({
             {count > 0 && (
               <>
                 <p className="font-medium">{warning}</p>
-                {reminderBlocked && <p>Associez ou cochez les bons requis pour envoyer le rappel.</p>}
+                {mode === 'remind' && <p>Associez ou cochez les bons requis pour envoyer le rappel.</p>}
                 <ul>
                   {missingDays.map((day) => (
                     <li key={day}>{day}</li>

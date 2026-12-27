@@ -120,6 +120,7 @@ function mockInvoiceApi(initial: Invoice, projects: Project[] = []) {
   let settleSave: ((result: Response | Error) => void) | undefined;
   let nextRead: Promise<Response> | undefined;
   const responses = new Map<string, unknown>([
+    ['/api/issuer', null],
     ['/api/clients', { items: [client] }],
     ['/api/contacts', [contact, newContact]],
     ['/api/projects', projects],
@@ -445,6 +446,7 @@ it('conserve le courriel du client pour un rappel sans contact explicite', async
   fireEvent.click(send.getByRole('button', { name: 'Annuler' }));
   fireEvent.click(screen.getByRole('button', { name: 'Action' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
+  await screen.findByLabelText('Objet');
   const reminder = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
   expect(reminder.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(client.email);
   expect(reminder.queryByRole('radio')).toBeNull();
@@ -456,6 +458,7 @@ it('explique le refus du rappel quand la facture est déjà payée', async () =>
   renderInvoice();
   fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
+  await screen.findByLabelText('Objet');
   const dialog = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
   const message = 'Cette facture est déjà payée. Aucun rappel envoyé.';
   fakeFetch.mockResolvedValueOnce(
@@ -587,20 +590,21 @@ it('garde les composeurs fermés jusqu’au retour en lecture avec le contact en
   };
   expect(edits).toEqual([expectedEdit, expectedEdit]);
 
-  const expectSavedRecipient = (button: HTMLButtonElement, title: string) => {
+  const expectSavedRecipient = async (button: HTMLButtonElement, title: string) => {
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
+    await screen.findByLabelText('Objet');
     const dialog = within(screen.getByRole('dialog', { name: title }));
     expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(
       newContact.email,
     );
     fireEvent.click(dialog.getByRole('button', { name: 'Annuler' }));
   };
-  expectSavedRecipient(toolbarSend, 'Composer le courriel');
+  await expectSavedRecipient(toolbarSend, 'Composer le courriel');
   fireEvent.click(actions);
-  expectSavedRecipient(menuItem('Envoyer par courriel'), 'Composer le courriel');
+  await expectSavedRecipient(menuItem('Envoyer par courriel'), 'Composer le courriel');
   fireEvent.click(actions);
-  expectSavedRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
+  await expectSavedRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
@@ -940,20 +944,21 @@ it.each([
         expect(menu.queryByRole('menuitem', { name })).toBeNull();
       }
     } else {
-      const checkRecipient = (button: HTMLButtonElement, title: string) => {
+      const checkRecipient = async (button: HTMLButtonElement, title: string) => {
         expect(button.disabled).toBe(false);
         fireEvent.click(button);
+        await screen.findByLabelText('Objet');
         const dialog = within(screen.getByRole('dialog', { name: title }));
         expect(dialog.getByLabelText<HTMLInputElement>('À', { exact: true }).value).toBe(
           newContact.email,
         );
         fireEvent.click(dialog.getByRole('button', { name: 'Annuler' }));
       };
-      checkRecipient(toolbarSend, 'Composer le courriel');
+      await checkRecipient(toolbarSend, 'Composer le courriel');
       fireEvent.click(actions);
-      checkRecipient(menuItem('Envoyer par courriel'), 'Composer le courriel');
+      await checkRecipient(menuItem('Envoyer par courriel'), 'Composer le courriel');
       fireEvent.click(actions);
-      checkRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
+      await checkRecipient(menuItem('Envoyer un rappel'), 'Composer le rappel');
     }
 
     expect(edits).toHaveLength(1);
