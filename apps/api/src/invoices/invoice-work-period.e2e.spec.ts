@@ -113,6 +113,50 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
     });
   });
 
+  it('réserve le taux initial au premier enregistrement sur un chantier admissible', async () => {
+    const path = `/projects/${projectId}/initial-double-trip-rate`;
+    const initialize = (doubleTripRateBps: unknown) =>
+      api().patch(path).set({ authorization }).send({ doubleTripRateBps });
+    await api().patch(path).send({ doubleTripRateBps: 0 }).expect(401);
+    await initialize(0).expect(409);
+    await configure({ doubleTripEnabled: true, status: 'TERMINE' }).expect(200);
+    try {
+      await initialize(0).expect(409);
+      await configure({ status: 'ACTIF' }).expect(200);
+      await api().patch(`/projects/${projectId}/archive`).set({ authorization }).expect(200);
+      await initialize(0).expect(409);
+      await api().patch(`/projects/${projectId}/unarchive`).set({ authorization }).expect(200);
+      for (const rate of [null, undefined, -1, 0.5, '20', 10001])
+        await initialize(rate).expect(400);
+      await api()
+        .patch(path)
+        .set({ authorization })
+        .send({ doubleTripRateBps: 0, doubleTripEnabled: true })
+        .expect(400);
+
+      const rates = [0, 10000];
+      const results = await Promise.all(rates.map(initialize));
+      expect(results.map((result) => result.status).sort()).toEqual([204, 409]);
+      await initialize(2000).expect(409);
+      const saved = await api().get(`/projects/${projectId}`).set({ authorization }).expect(200);
+      expect(saved.body).toMatchObject({
+        doubleTripEnabled: true,
+        doubleTripRateBps: rates[results.findIndex((result) => result.status === 204)],
+        hourlyRateCents: 13275,
+      });
+    } finally {
+      await db.project.update({
+        where: { id: projectId },
+        data: {
+          status: 'ACTIF',
+          archivedAt: null,
+          doubleTripEnabled: false,
+          doubleTripRateBps: null,
+        },
+      });
+    }
+  });
+
   it('accepte +100 %, refuse +100,01 % et arrondit le supplément au cent à la sauvegarde', async () => {
     await configure({ doubleTripEnabled: true, doubleTripRateBps: 10000 }).expect(200);
     try {

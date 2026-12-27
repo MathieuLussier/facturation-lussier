@@ -39,7 +39,7 @@ import {
 import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { DoubleTripFields } from './invoices/DoubleTripFields';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
-import { ProjectHourlyRateDialog } from './invoices/ProjectHourlyRateDialog';
+import { ProjectRateDialog } from './invoices/ProjectRateDialog';
 
 type LinePrice = { value: string; source: 'project' | 'catalog' | 'manual' | 'saved' };
 
@@ -187,7 +187,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
   const [workWeek, setWorkWeek] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [hourlyRateProject, setHourlyRateProject] = useState<Project | null>(null);
+  const [rateDialog, setRateDialog] = useState<'hourly' | 'doubleTrip' | null>(null);
+  const [rateMessage, setRateMessage] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -371,6 +372,12 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       ? null
       : computeHourlyLineAmountCents(period.billableMinutes, price);
   });
+  const needsDoubleTripRate =
+    (!isEdit || invoice?.status === 'BROUILLON') &&
+    selectedProject?.status === 'ACTIF' &&
+    !selectedProject.archivedAt &&
+    selectedProject.doubleTripEnabled &&
+    selectedProject.doubleTripRateBps == null;
   const doubleTripRate = selectedProject?.doubleTripEnabled
     ? selectedProject.doubleTripRateBps
     : null;
@@ -399,6 +406,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       : undefined);
 
   const onProjectChange = (id: string): void => {
+    setRateDialog(null);
+    setRateMessage('');
     const nextProject = projectOptions.find((project) => project.id === id);
     const nextRate = nextProject?.hourlyRateCents ?? null;
     const value = nextRate === null ? null : centsToInput(nextRate);
@@ -464,16 +473,17 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     );
   };
 
-  const onHourlyRateSaved = (updated: Project): void => {
+  const onRateSaved = (updated: Project, message?: string): void => {
     setProjects((prev) =>
       prev?.map((project) => (project.id === updated.id ? updated : project)) ?? null,
     );
     setInvoice((prev) => (prev?.project?.id === updated.id ? { ...prev, project: updated } : prev));
-    if (updated.id === selectedProject?.id && updated.hourlyRateCents !== null) {
+    if (rateDialog === 'hourly' && updated.id === selectedProject?.id && updated.hourlyRateCents !== null) {
       const value = centsToInput(updated.hourlyRateCents);
       setLines((prev) => prev.map((line) => applyProjectHourlyPrice(line, value)));
     }
-    setHourlyRateProject(null);
+    setRateMessage(message ?? '');
+    setRateDialog(null);
   };
 
   const finishSave = (saved: Invoice): void => {
@@ -588,7 +598,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={hourlyRateProject !== null || workWeek !== null}>
+    <div className="space-y-6" inert={rateDialog !== null || workWeek !== null}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -745,22 +755,29 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               )}
             </div>
           </div>
-          {canEditLines && selectedProject && hourlyRateCents === null && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2">
-              <p role="status" className="text-sm text-fg">
-                Aucun taux horaire n’est configuré pour ce chantier.
-              </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={submitting}
-                onClick={() => setHourlyRateProject(selectedProject)}
-              >
-                Ajouter un taux horaire
-              </Button>
-            </div>
-          )}
+          {canEditLines && (['hourly', 'doubleTrip'] as const).map((kind) => {
+            const hourly = kind === 'hourly';
+            if (hourly ? hourlyRateCents !== null : !needsDoubleTripRate) return null;
+            return (
+              <div key={kind} className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2">
+                <p role="status" className="text-sm text-fg">
+                  {hourly
+                    ? 'Aucun taux horaire n’est configuré pour ce chantier.'
+                    : 'Aucun taux de voyage en double n’est configuré pour ce chantier.'}
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() => setRateDialog(kind)}
+                >
+                  {hourly ? 'Ajouter un taux horaire' : 'Ajouter un taux de voyage en double'}
+                </Button>
+              </div>
+            );
+          })}
+          {rateMessage && <p role="status" className="mt-4 text-sm">{rateMessage}</p>}
         </Card>
 
         {/* Lignes */}
@@ -1057,11 +1074,13 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           }}
         />
       )}
-      {hourlyRateProject && (
-        <ProjectHourlyRateDialog
-          project={hourlyRateProject}
-          onCancel={() => setHourlyRateProject(null)}
-          onSaved={onHourlyRateSaved}
+      {rateDialog && selectedProject && (
+        <ProjectRateDialog
+          key={selectedProject.id}
+          kind={rateDialog}
+          project={selectedProject}
+          onCancel={() => setRateDialog(null)}
+          onSaved={onRateSaved}
         />
       )}
     </div>

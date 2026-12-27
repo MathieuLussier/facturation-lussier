@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { expect, type APIResponse } from '@playwright/test';
+import { expect, type APIResponse, type Page } from '@playwright/test';
 import { PrismaClient, type InvoiceStatus } from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import {
@@ -1097,4 +1097,348 @@ test('relit le modèle global depuis la fiche et En retard sans partager les mod
     else await db.issuerProfile.deleteMany({ where: { legalName: 'Émetteur fictif' } });
     await db.$disconnect();
   }
+});
+
+async function openRateDraft(page: Page, client: Client) {
+  await page
+    .getByRole('navigation')
+    .first()
+    .getByRole('link', { name: 'Factures', exact: true })
+    .click();
+  await page.getByRole('cell', { name: client.companyName, exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+}
+
+test('renseigne le taux initial sans perdre le bon enregistré ni celui en cours', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Taux initial ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Deux camions fictifs',
+    doubleTripEnabled: true,
+    hourlyRateCents: 12500,
+    notes: 'À conserver',
+  });
+  const other = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Autre chantier',
+    doubleTripEnabled: true,
+  });
+  const getProject = (id: string) =>
+    read<Project>(page.request.get('/api/projects/' + id, { headers }));
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: [
+      {
+        description: 'Transport A',
+        quantity: 9,
+        unitPriceCents: 12500,
+        workPeriod: { startTime: '07:00', endTime: '16:00', lunchMinutes: 0 },
+        workTicket: { truck: 'A', workDate: '2026-12-14' },
+      },
+    ],
+  });
+  const path = '/api/invoices/' + draft.id;
+  const load = () => read<Invoice>(page.request.get(path, { headers }));
+  const files = [await scan('A', 'bon.pdf'), await scan('B', 'bon.pdf')];
+  const ids: string[] = [];
+  for (const file of files) {
+    const attachments = await read<InvoiceAttachment[]>(
+      page.request.post(path + '/attachments', { headers, multipart: { file } }),
+    );
+    ids.push(attachments.at(-1)!.id);
+  }
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const save = async () => {
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  const ticket = (i: number) => page.getByLabel('Pièce jointe du bon').nth(i);
+  await openRateDraft(page, client);
+  await edit();
+  await ticket(0).selectOption(ids[0]!);
+  await page.locator('#work-number-0').fill('0142');
+  await save();
+  const before = await load();
+  await edit();
+  await page.locator('#line-price-0').fill('132,73');
+  await page.getByLabel('Notes', { exact: true }).fill('Note en cours');
+  await page.getByRole('button', { name: '+ Ajouter une ligne horaire' }).click();
+  const b = page.getByRole('group', { name: 'Ligne 2', exact: true });
+  await b.locator('#line-desc-1').fill('Transport B');
+  await b.getByLabel('Début', { exact: true }).fill('07:00');
+  await b.getByLabel('Fin', { exact: true }).fill('09:00');
+  await b.getByLabel('Lunch (minutes)').fill('0');
+  await b.getByRole('button', { name: 'Ajouter un bon de travail' }).click();
+  await b.getByLabel('Camion ou plaque').fill('B');
+  await b.getByLabel('Date des travaux').fill('2026-12-14');
+  await b.getByLabel('Numéro du bon').fill('0142');
+  await ticket(1).selectOption(ids[1]!);
+
+  const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
+  const configure = page.getByRole('button', { name: 'Ajouter un taux de voyage en double' });
+  const dialog = page.getByRole('dialog', { name: 'Ajouter un taux de voyage en double' });
+  const input = dialog.getByLabel('Majoration des voyages en double (%)');
+  const confirm = dialog.getByRole('button', { name: 'Enregistrer le taux' });
+  await expect(add).toHaveCount(0);
+  await expect(page.getByText(/Aucun taux de voyage en double/)).toBeVisible();
+  await configure.click();
+  await expect(dialog).toContainText(project.name);
+  await input.fill('20');
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await configure.click();
+  await expect(input).toHaveValue('');
+  for (const value of ['', '20,001', '100,01']) {
+    await input.fill(value);
+    await confirm.click();
+    await expect(dialog.getByRole('alert')).toContainText('entre 0 et 100');
+  }
+  expect((await getProject(project.id)).doubleTripRateBps).toBeNull();
+
+  const endpoint = '**/api/projects/' + project.id + '/initial-double-trip-rate';
+  await input.fill('20,00');
+  // Refus réel par la validation de l’API, puis coupure avant la requête.
+  await page.route(
+    endpoint,
+    (route) => route.continue({ postData: JSON.stringify({ doubleTripRateBps: 10001 }) }),
+    { times: 1 },
+  );
+  const rejected = page.waitForResponse(endpoint);
+  await confirm.click();
+  expect((await rejected).status()).toBe(400);
+  await expect(dialog.getByRole('alert')).toContainText('Impossible de confirmer');
+  await page.route(endpoint, (route) => route.abort(), { times: 1 });
+  await confirm.click();
+  await expect(confirm).toBeEnabled();
+  await expect(dialog.getByRole('alert')).toContainText('Impossible de confirmer');
+  await expect(input).toHaveValue('20,00');
+  expect((await getProject(project.id)).doubleTripRateBps).toBeNull();
+  const getPath = '**/api/projects/' + project.id;
+  await page.route(getPath, (route) => route.abort(), { times: 1 });
+  const written = page.waitForResponse(endpoint);
+  await confirm.click();
+  expect((await written).status()).toBe(204);
+  await expect(dialog.getByRole('alert')).toContainText('Impossible de confirmer');
+  await expect(page.locator('#double-trip-0')).toHaveCount(0);
+  const reread = page.waitForResponse(getPath);
+  await dialog.getByRole('button', { name: 'Relire le taux' }).click();
+  expect((await reread).status()).toBe(200);
+  await expect(dialog).toBeHidden();
+  await expect(configure).toHaveCount(0);
+  await expect(add).toHaveCount(2);
+  await expect(ticket(0)).toHaveValue(ids[0]!);
+  await expect(ticket(1)).toHaveValue(ids[1]!);
+  const unchanged = await load();
+  expect(unchanged.lines).toEqual(before.lines);
+  expect(unchanged.attachments).toEqual(before.attachments);
+  expect(unchanged.updatedAt).toBe(before.updatedAt);
+  expect(await getProject(project.id)).toMatchObject({
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+    notes: project.notes,
+    hourlyRateCents: 12500,
+  });
+  expect(await getProject(other.id)).toMatchObject(other);
+
+  await add.first().click();
+  await page.locator('#double-trip-0').fill('180');
+  await add.click();
+  await page.locator('#double-trip-1').fill('120');
+  await expect(page.getByText('1 809,95 $', { exact: true })).toBeVisible();
+  await save();
+  await openRateDraft(page, client);
+  const saved = await load();
+  expect(saved).toMatchObject({
+    status: 'BROUILLON',
+    notes: 'Note en cours',
+    subtotalCents: 157421,
+    gstCents: 7871,
+    qstCents: 15703,
+    totalCents: 180995,
+    lines: [
+      {
+        id: before.lines[0]!.id,
+        quantity: 9,
+        unitPriceCents: 13273,
+        amountCents: 119457,
+        doubleTrip: { minutes: 180, rateBps: 2000, amountCents: 7964 },
+      },
+      {
+        quantity: 2,
+        unitPriceCents: 12500,
+        amountCents: 25000,
+        doubleTrip: { minutes: 120, rateBps: 2000, amountCents: 5000 },
+      },
+    ],
+  });
+  expect(saved.attachments).toEqual(before.attachments);
+  for (const [i, truck] of ['A', 'B'].entries()) {
+    expect(saved.lines[i]!.workTicket).toMatchObject({
+      truck,
+      workDate: '2026-12-14',
+      number: '0142',
+      attachmentId: ids[i],
+    });
+    const download = await page.request.get(path + '/attachments/' + ids[i] + '/download', {
+      headers,
+    });
+    expect((await download.body()).equals(files[i]!.buffer)).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+  const rows = await pdfRows(await (await download).path());
+  expect(rows.filter(([label]) => /^(Transport [AB]|Voyage en double)/.test(label!))).toEqual([
+    ['Transport A', '9 h 00', '132,73 $', '1 194,57 $'],
+    ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+    ['Transport B', '2 h 00', '125,00 $', '250,00 $'],
+    ['Voyage en double · B · 2026-12-14', '2 h 00', '20 %', '50,00 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '1 574,21 $']);
+  expect(rows).toContainEqual(['Total', '1 809,95 $']);
+  await edit();
+  await expect(configure).toHaveCount(0);
+  for (const [i, minutes] of ['180', '120'].entries()) {
+    await expect(page.locator('#double-trip-' + i)).toHaveValue(minutes);
+    await expect(ticket(i)).toHaveValue(ids[i]!);
+  }
+});
+
+test('distingue zéro, plafond, conflit et désactivation du chantier pendant la saisie', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  for (const scenario of ['0', '100,00', 'conflit', 'désactivation']) {
+    const client = await post<Client>('clients', { companyName: 'Bornes ' + randomUUID() });
+    const project = await post<Project>('projects', {
+      companyId: client.id,
+      name: 'Chantier ' + scenario,
+      doubleTripEnabled: true,
+      hourlyRateCents: 12500,
+    });
+    const path = '/api/projects/' + project.id;
+    const draft = await post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: project.id,
+      lines: [
+        {
+          description: 'Transport',
+          quantity: 1,
+          unitPriceCents: 12500,
+          workPeriod: { startTime: '07:00', endTime: '08:00', lunchMinutes: 0 },
+          workTicket: { truck: 'A', workDate: '2026-12-14' },
+        },
+      ],
+    });
+    await openRateDraft(page, client);
+    await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+    const configure = page.getByRole('button', { name: 'Ajouter un taux de voyage en double' });
+    const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
+    await configure.click();
+    const conflict = scenario === 'conflit';
+    const disabled = scenario === 'désactivation';
+    await page
+      .getByLabel('Majoration des voyages en double (%)')
+      .fill(conflict || disabled ? '20' : scenario);
+    if (conflict || disabled) {
+      await read(
+        page.request.patch(path, {
+          headers,
+          data: disabled ? { doubleTripEnabled: false } : { doubleTripRateBps: 1234 },
+        }),
+      );
+    }
+    const response = page.waitForResponse('**' + path + '/initial-double-trip-rate');
+    await page.getByRole('button', { name: 'Enregistrer le taux' }).click();
+    expect((await response).status()).toBe(conflict || disabled ? 409 : 204);
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(configure).toHaveCount(0);
+    const saved = await read<Project>(page.request.get(path, { headers }));
+    if (disabled) {
+      expect(saved).toMatchObject({ doubleTripEnabled: false, doubleTripRateBps: null });
+      await expect(page.getByText(/ne sont plus disponibles/)).toBeVisible();
+      await expect(add).toHaveCount(0);
+      continue;
+    }
+    if (conflict) await expect(page.getByText(/taux du chantier a changé.*12,34 %/)).toBeVisible();
+    const bps = conflict ? 1234 : scenario === '0' ? 0 : 10000;
+    expect(saved.doubleTripRateBps).toBe(bps);
+    await add.click();
+    await page.locator('#double-trip-0').fill('15');
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+    const invoice = await read<Invoice>(page.request.get('/api/invoices/' + draft.id, { headers }));
+    expect(invoice.lines[0]!.doubleTrip).toEqual({
+      minutes: 15,
+      rateBps: bps,
+      amountCents: Math.round((3125 * bps) / 10000),
+    });
+  }
+});
+
+test('ignore la relecture tardive de A quand le formulaire passe à B', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Changement ' + randomUUID() });
+  const project = (name: string) =>
+    post<Project>('projects', {
+      companyId: client.id,
+      name,
+      doubleTripEnabled: true,
+      hourlyRateCents: 12500,
+    });
+  const a = await project('A');
+  const b = await project('B');
+  await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: a.id,
+    lines: [{ description: 'Transport', quantity: 1, unitPriceCents: 12500 }],
+  });
+  await openRateDraft(page, client);
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const open = page.getByRole('button', { name: 'Ajouter un taux de voyage en double' });
+  await open.click();
+  const path = '**/api/projects/' + a.id;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    path,
+    async (route) => {
+      const response = await route.fetch();
+      await hold;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const pending = page.waitForRequest(path);
+  await page.getByLabel('Majoration des voyages en double (%)').fill('20');
+  await page.getByRole('button', { name: 'Enregistrer le taux' }).click();
+  await pending;
+  const received = page.waitForResponse(path);
+  try {
+    // Le dialogue rend le formulaire inerte. Simuler une sélection externe pendant le GET.
+    await page.locator('#inv-project').selectOption(b.id, { force: true });
+    await open.click();
+    await page.getByLabel('Majoration des voyages en double (%)').fill('45');
+  } finally {
+    release();
+  }
+  await (await received).finished();
+  await expect(page.getByRole('dialog')).toContainText('B');
+  await expect(page.getByLabel('Majoration des voyages en double (%)')).toHaveValue('45');
+  await page.getByRole('button', { name: 'Annuler', exact: true }).click();
+  await expect(page.locator('#inv-project')).toHaveValue(b.id);
+  await expect(open).toBeVisible();
+  expect(
+    (await read<Project>(page.request.get('/api/projects/' + b.id, { headers }))).doubleTripRateBps,
+  ).toBeNull();
 });
