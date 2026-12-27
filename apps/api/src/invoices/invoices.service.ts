@@ -11,7 +11,7 @@ import {
   computeLineAmountCents,
   priceDoubleTrip,
   type DoubleTripInput,
-  type Project,
+  type DoubleTripSchedule,
   validateInvoiceWorkPeriod,
   type CreateInvoiceLineInput,
   type CreateInvoiceRequest,
@@ -30,6 +30,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
+import { rateChanges, toRateChanges } from '../projects/double-trip-rates';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
@@ -58,12 +59,28 @@ function pricedTotals(lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInpu
   );
 }
 
+async function lockPricingProject(db: Prisma.TransactionClient, id: string) {
+  // Les changements de taux verrouillent d’abord ce même chantier en écriture.
+  const [project] = await db.$queryRaw<
+    (DoubleTripSchedule & { companyId: string; archivedAt: Date | null })[]
+  >`
+    SELECT "companyId", "archivedAt", "doubleTripEnabled", "doubleTripRateBps"
+    FROM "projects" WHERE "id" = ${id} FOR SHARE
+  `;
+  if (!project) throw new NotFoundException('Projet introuvable');
+  const changes = await db.doubleTripRateChange.findMany({
+    where: { projectId: id },
+    ...rateChanges,
+  });
+  return { ...project, doubleTripRateChanges: toRateChanges(changes) };
+}
+
 function priceInvoiceLine(
   line: CreateInvoiceLineInput,
   position: number,
   workDate?: Date | null,
   trip?: DoubleTripInput | null,
-  project?: Pick<Project, 'doubleTripEnabled' | 'doubleTripRateBps'> | null,
+  project?: DoubleTripSchedule | null,
 ): Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput {
   const { description, quantity, unitPriceCents, workPeriod } = line;
   if (workPeriod === undefined) {
@@ -76,13 +93,18 @@ function priceInvoiceLine(
       position,
     };
   }
-  const period = validateInvoiceWorkPeriod(workPeriod, workDate?.toISOString().slice(0, 10));
+  const day = workDate?.toISOString().slice(0, 10);
+  const period = validateInvoiceWorkPeriod(workPeriod, day);
   if ('error' in period) {
     throw new BadRequestException(`Ligne ${position + 1} — ${period.error}`);
   }
-  const supplement = trip && priceDoubleTrip(trip, project, period.billableMinutes, unitPriceCents);
+  const supplement =
+    trip && priceDoubleTrip(trip, project, day ?? '', period.billableMinutes, unitPriceCents);
   if (supplement && 'error' in supplement) {
-    throw new BadRequestException(`Ligne ${position + 1} — ${supplement.error}`);
+    throw new BadRequestException({
+      message: `Ligne ${position + 1} — ${supplement.error}`,
+      code: supplement.code,
+    });
   }
   return {
     description,
@@ -387,21 +409,8 @@ export class InvoicesService {
     createdById: string,
   ): Promise<Invoice> {
     let clientId = data.clientId;
-    type DraftProject = Pick<Project, 'companyId' | 'doubleTripEnabled' | 'doubleTripRateBps'> & {
-      archivedAt: Date | null;
-    };
-    let project: DraftProject | undefined;
-
-    // Si un projet est fourni, l'entreprise est dérivée du projet.
-    if (data.projectId) {
-      // Sérialiser la création avec un archivage concurrent jusqu’à l’insertion.
-      [project] = await db.$queryRaw<DraftProject[]>`
-        SELECT "companyId", "archivedAt", "doubleTripEnabled", "doubleTripRateBps"
-        FROM "projects" WHERE "id" = ${data.projectId} FOR SHARE
-      `;
-      if (!project) {
-        throw new NotFoundException('Projet introuvable');
-      }
+    const project = data.projectId ? await lockPricingProject(db, data.projectId) : null;
+    if (project) {
       if (project.archivedAt) throw new ConflictException(ARCHIVED_PROJECT_INVOICE_ERROR);
       clientId = project.companyId;
     }
@@ -641,11 +650,8 @@ export class InvoicesService {
 
       let clientId = data.clientId || current.clientId;
       // Un projet fourni détermine l'entreprise.
-      const project = data.projectId
-        ? await tx.project.findUnique({ where: { id: data.projectId } })
-        : null;
-      if (data.projectId) {
-        if (!project) throw new NotFoundException('Projet introuvable');
+      const project = data.projectId ? await lockPricingProject(tx, data.projectId) : null;
+      if (project) {
         clientId = project.companyId;
       }
       if (!(await tx.client.findUnique({ where: { id: clientId } }))) {

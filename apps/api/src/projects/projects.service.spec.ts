@@ -25,6 +25,9 @@ function makeProjectRow(overrides: Record<string, unknown> = {}) {
     id: 'p1',
     companyId: 'company1',
     name: 'Projet Alpha',
+    doubleTripEnabled: false,
+    doubleTripRateBps: null,
+    doubleTripRateChanges: [],
     status: 'ACTIF',
     notes: null,
     archivedAt: null,
@@ -54,6 +57,8 @@ function makePrisma() {
     count: jest.fn().mockResolvedValue(0),
   };
   const prismaClient = {
+    $queryRaw: jest.fn(),
+    $transaction: (run: (tx: unknown) => unknown): unknown => run(prismaClient),
     project: projectModel,
     client: clientModel,
     contact: contactModel,
@@ -170,6 +175,10 @@ describe('ProjectsService', () => {
         where: { id: 'p1' },
         include: {
           billingContacts: true,
+          doubleTripRateChanges: {
+            orderBy: { effectiveFrom: 'asc' },
+            select: { effectiveFrom: true, rateBps: true },
+          },
           _count: { select: { invoices: true } },
         },
       });
@@ -279,6 +288,26 @@ describe('ProjectsService', () => {
   });
 
   describe('update', () => {
+    it.each([{ archivedAt: new Date() }, { status: 'TERMINE' }, { doubleTripEnabled: false }])(
+      'ne change pas le taux connu d’un chantier inadmissible (%j)',
+      async (fields) => {
+        const project = makeProjectRow({
+          doubleTripEnabled: true,
+          doubleTripRateBps: 0,
+          ...fields,
+        });
+        projectModel.findUnique.mockResolvedValue(project);
+        await expect(
+          service.update('p1', {
+            doubleTripRateBps: 2000,
+            expectedUpdatedAt: project.updatedAt.toISOString(),
+            doubleTripEffectiveFrom: '2026-12-17',
+          }),
+        ).rejects.toBeInstanceOf(ConflictException);
+        expect(projectModel.update).not.toHaveBeenCalled();
+      },
+    );
+
     it('lance NotFoundException si le projet est absent', async () => {
       projectModel.findUnique.mockResolvedValue(null);
 

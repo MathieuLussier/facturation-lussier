@@ -24,9 +24,13 @@ import type {
   ProjectStatus,
 } from '@facturation/core';
 import { quebecCivilDay } from '@facturation/core';
+import { rateChanges, toRateChanges, type RateChangeRow } from '../projects/double-trip-rates';
 import { firstSendDueDate } from './first-send-due-date';
 
-type DbProjectWithContacts = DbProject & { billingContacts?: DbContact[] };
+type DbProjectWithContacts = DbProject & {
+  billingContacts?: DbContact[];
+  doubleTripRateChanges?: RateChangeRow[];
+};
 
 /** Ligne de facture Prisma enrichie de ses relations (client/lignes/pièces/projet/contact). */
 export type InvoiceRow = DbInvoice & {
@@ -52,7 +56,7 @@ export const INCLUDE_FULL = {
   client: true,
   lines: { orderBy: { position: 'asc' as const } },
   attachments: { orderBy: { createdAt: 'asc' as const } },
-  project: { include: { billingContacts: true } },
+  project: { include: { billingContacts: true, doubleTripRateChanges: rateChanges } },
   billingContact: true,
   emailTrace: true,
 };
@@ -192,6 +196,7 @@ function toProject(p: DbProjectWithContacts): Project {
     hourlyRateCents: p.hourlyRateCents,
     doubleTripEnabled: p.doubleTripEnabled,
     doubleTripRateBps: p.doubleTripRateBps,
+    doubleTripRateChanges: toRateChanges(p.doubleTripRateChanges ?? []),
     billingContacts: (p.billingContacts ?? []).map(toContact),
     archivedAt: p.archivedAt ? p.archivedAt.toISOString() : null,
     createdAt: p.createdAt.toISOString(),

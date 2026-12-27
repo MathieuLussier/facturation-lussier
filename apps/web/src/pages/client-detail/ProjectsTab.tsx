@@ -6,6 +6,7 @@ import type {
   Project,
   ProjectStatus,
 } from '@facturation/core';
+import { doubleTripRateOn, formatDoubleTripRate, quebecCivilDay } from '@facturation/core';
 import { ApiError } from '../../lib/api';
 import {
   DOUBLE_TRIP_RATE_ERROR,
@@ -30,6 +31,7 @@ interface ProjectFields {
   hourlyRate: string;
   doubleTripEnabled: boolean;
   doubleTripRate: string;
+  effectiveFrom: string;
   billingContacts: BillingContactOption[];
 }
 
@@ -40,8 +42,32 @@ const EMPTY_PROJECT: ProjectFields = {
   hourlyRate: '',
   doubleTripEnabled: false,
   doubleTripRate: '',
+  effectiveFrom: '',
   billingContacts: [],
 };
+
+function latestRate(project: Project) {
+  return project.doubleTripRateChanges?.at(-1)?.rateBps ?? project.doubleTripRateBps;
+}
+
+function RateHistory({ project }: { project: Project }) {
+  if (project.doubleTripRateBps == null) return null;
+  const today = quebecCivilDay(new Date()).toISOString().slice(0, 10);
+  const current = doubleTripRateOn(project, today);
+  return (
+    <div className="space-y-1 text-sm">
+      {current != null && (
+        <p>Majoration de {formatDoubleTripRate(current)} aujourd’hui au Québec</p>
+      )}
+      <p>Taux de départ de {formatDoubleTripRate(project.doubleTripRateBps)} sans date connue</p>
+      {project.doubleTripRateChanges?.map(({ effectiveFrom, rateBps }) => (
+        <p key={effectiveFrom}>
+          {formatDoubleTripRate(rateBps)} dès le {effectiveFrom}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 const STATUS_LABEL: Record<ProjectStatus, string> = { ACTIF: 'Actif', TERMINE: 'Terminé' };
 const statusTone = (s: ProjectStatus): BadgeTone => (s === 'ACTIF' ? 'brand' : 'neutral');
@@ -69,6 +95,14 @@ export function ProjectsTab({
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const refreshed = projects.find((p) => p.id === editingProject?.id);
+  const stale = refreshed && refreshed.updatedAt !== editingProject?.updatedAt;
+  const knownRate = editingProject ? latestRate(editingProject) : null;
+  const changingRate =
+    fields.doubleTripEnabled &&
+    knownRate != null &&
+    parseDoubleTripRate(fields.doubleTripRate) !== knownRate;
+
   const openCreate = () => {
     setEditingProject(null);
     setFields(EMPTY_PROJECT);
@@ -78,13 +112,15 @@ export function ProjectsTab({
 
   const openEdit = (p: Project) => {
     setEditingProject(p);
+    const rate = latestRate(p);
     setFields({
       name: p.name,
       status: p.status,
       notes: p.notes ?? '',
       hourlyRate: p.hourlyRateCents === null ? '' : centsToInput(p.hourlyRateCents),
       doubleTripEnabled: p.doubleTripEnabled,
-      doubleTripRate: p.doubleTripRateBps == null ? '' : String(p.doubleTripRateBps / 100).replace('.', ','),
+      doubleTripRate: rate == null ? '' : String(rate / 100).replace('.', ','),
+      effectiveFrom: '',
       billingContacts: p.billingContacts,
     });
     setFormError('');
@@ -101,6 +137,7 @@ export function ProjectsTab({
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
+    if (stale) return;
     if (!fields.name.trim()) {
       setFormError('Le nom du projet est requis.');
       return;
@@ -116,6 +153,10 @@ export function ProjectsTab({
       setFormError(DOUBLE_TRIP_RATE_ERROR);
       return;
     }
+    if (changingRate && (doubleTripRateBps === null || !fields.effectiveFrom)) {
+      setFormError('Indiquez le nouveau pourcentage et sa date d’effet.');
+      return;
+    }
     setSubmitting(true);
     setFormError('');
     try {
@@ -129,9 +170,10 @@ export function ProjectsTab({
         ...(fields.doubleTripEnabled !== editingProject?.doubleTripEnabled && {
           doubleTripEnabled: fields.doubleTripEnabled,
         }),
-        ...(fields.doubleTripEnabled && doubleTripRateBps !== editingProject?.doubleTripRateBps && {
-          doubleTripRateBps,
-        }),
+        ...(fields.doubleTripEnabled &&
+          doubleTripRateBps !== knownRate && {
+            doubleTripRateBps,
+          }),
         billingContactIds: fields.billingContacts.map(({ id }) => id),
       };
       if (editingProject) {
@@ -142,6 +184,11 @@ export function ProjectsTab({
           originalIds.some((id) => !billingContactIds.includes(id));
         await updateProject(editingProject.id, {
           ...updatePayload,
+          ...(changingRate && { doubleTripEffectiveFrom: fields.effectiveFrom }),
+          ...((updatePayload.doubleTripEnabled !== undefined ||
+            updatePayload.doubleTripRateBps !== undefined) && {
+            expectedUpdatedAt: editingProject.updatedAt,
+          }),
           ...(contactsChanged ? { billingContactIds } : {}),
         });
       } else {
@@ -151,6 +198,7 @@ export function ProjectsTab({
       onRefresh();
       notify(editingProject ? 'Projet mis à jour' : 'Projet créé', 'success');
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) onRefresh();
       setFormError(err instanceof ApiError ? err.message : "Erreur lors de l'enregistrement.");
     } finally {
       setSubmitting(false);
@@ -298,6 +346,14 @@ export function ProjectsTab({
             />
             Le chantier paie les voyages en double
           </label>
+          {stale && (
+            <p role="status">
+              Le chantier a changé. Annulez puis rouvrez le projet pour modifier le réglage relu.
+            </p>
+          )}
+          {fields.doubleTripEnabled && editingProject && (
+            <RateHistory project={refreshed ?? editingProject} />
+          )}
           {fields.doubleTripEnabled && (
             <Input
               id="project-double-trip-rate"
@@ -306,6 +362,17 @@ export function ProjectsTab({
               placeholder="Taux inconnu"
               value={fields.doubleTripRate}
               onChange={(e) => setFields({ ...fields, doubleTripRate: e.target.value })}
+              disabled={submitting}
+            />
+          )}
+          {changingRate && (
+            <Input
+              id="project-double-trip-effective-from"
+              label="Date d’effet du nouveau taux (travaux dès ce jour) *"
+              type="date"
+              required
+              value={fields.effectiveFrom}
+              onChange={(e) => setFields({ ...fields, effectiveFrom: e.target.value })}
               disabled={submitting}
             />
           )}
@@ -354,7 +421,7 @@ export function ProjectsTab({
             >
               Annuler
             </Button>
-            <Button type="submit" disabled={submitting}>
+            <Button type="submit" disabled={submitting || stale}>
               {submitting ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </div>

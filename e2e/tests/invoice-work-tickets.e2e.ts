@@ -641,9 +641,35 @@ test('ajoute les voyages en double aux deux camions du chantier admissible', asy
   await expect(percentage).toHaveValue('100');
   await percentage.fill('20');
   await saveProject.click();
+  await expect(dialog.getByRole('alert')).toContainText('date d’effet');
+  await dialog.getByLabel(/Date d’effet du nouveau taux/).fill('2026-12-14');
+  await saveProject.click();
   await expect(dialog).toBeHidden();
   await modify.click();
   await expect(percentage).toHaveValue('20');
+  await expect(dialog).toContainText('20 % dès le 2026-12-14');
+  const projectPath = '/api/projects/' + project.id;
+  const latest = await read<Project>(page.request.get(projectPath, { headers }));
+  await percentage.fill('30');
+  await dialog.getByLabel(/Date d’effet du nouveau taux/).fill('2026-12-17');
+  await read<Project>(
+    page.request.patch(projectPath, {
+      headers,
+      data: {
+        doubleTripRateBps: 2500,
+        doubleTripEffectiveFrom: '2026-12-17',
+        expectedUpdatedAt: latest.updatedAt,
+      },
+    }),
+  );
+  const rejected = page.waitForResponse(
+    (r) => r.url().endsWith(projectPath) && r.request().method() === 'PATCH',
+  );
+  await saveProject.click();
+  expect((await rejected).status()).toBe(409);
+  await expect(dialog).toContainText('25 % dès le 2026-12-17');
+  await expect(percentage).toHaveValue('30');
+  await expect(saveProject).toBeDisabled();
   await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(
@@ -2021,4 +2047,151 @@ test('conserve les minutes en double de chaque lundi après la saisie du taux', 
     doubleTrip: { minutes: 15, rateBps: 2000, amountCents: 664 },
   });
   expect(saved.subtotalCents).toBe(119457 + 664);
+});
+
+test('confirme seulement le taux du jeudi sans perdre les deux bons ni revaloriser le mercredi', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Taux datés ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    name: 'Chantier fictif 176',
+    companyId: client.id,
+    hourlyRateCents: 12500,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+  });
+  const days = [
+    { truck: 'A', workDate: '2026-12-16' },
+    { truck: 'B', workDate: '2026-12-17' },
+  ];
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: days.map((workTicket) => ({
+      description: 'Intervention ' + workTicket.truck,
+      workTicket,
+      workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+      quantity: 9,
+      unitPriceCents: 12500,
+      doubleTrip: { minutes: 150, expectedRateBps: 2000 },
+    })),
+  });
+  const path = '/api/invoices/' + draft.id;
+  const load = () => read<Invoice>(page.request.get(path, { headers }));
+  const scans = [];
+  for (const { truck } of days) {
+    const number = '0176-' + truck;
+    const file = await scan(truck, 'bon.pdf', { number, duration: '9 h dont 2 h 30 en double' });
+    const files = await read<InvoiceAttachment[]>(
+      page.request.post(path + '/attachments', { headers, multipart: { file } }),
+    );
+    scans.push({ number, file, attachmentId: files.at(-1)!.id });
+  }
+  const before = await load();
+  await openRateDraft(page, client);
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await edit();
+  const tickets = page.getByLabel('Pièce jointe du bon');
+  for (const [i, scan] of scans.entries()) {
+    await tickets.nth(i).selectOption(scan.attachmentId);
+    await page.locator('#work-number-' + i).fill(scan.number);
+  }
+  await read<Project>(
+    page.request.patch('/api/projects/' + project.id, {
+      headers,
+      data: {
+        expectedUpdatedAt: project.updatedAt,
+        doubleTripRateBps: 2500,
+        doubleTripEffectiveFrom: '2026-12-17',
+      },
+    }),
+  );
+  const save = page.getByRole('button', { name: 'Enregistrer', exact: true });
+  const refused = page.waitForResponse(
+    (r) => r.url().endsWith(path) && r.request().method() === 'PATCH',
+  );
+  await save.click();
+  expect((await refused).status()).toBe(400);
+  const accept = page.getByRole('button', { name: /Accepter le taux/ });
+  await expect(accept).toHaveCount(1);
+  await expect(accept).toContainText('25 %');
+  await expect(page.getByRole('group', { name: 'Ligne 2', exact: true })).toContainText(
+    '2026-12-17',
+  );
+  expect(await load()).toMatchObject({
+    lines: before.lines,
+    attachments: before.attachments,
+    updatedAt: before.updatedAt,
+  });
+  for (const [i, scan] of scans.entries()) {
+    await expect(tickets.nth(i)).toHaveValue(scan.attachmentId);
+    await expect(page.locator('#work-number-' + i)).toHaveValue(scan.number);
+    await expect(page.locator('#double-trip-' + i)).toHaveValue('150');
+  }
+  await accept.click();
+  await expect(page.getByText('2 390,63 $', { exact: true })).toBeVisible();
+  await save.click();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  await openRateDraft(page, client);
+  const saved = await load();
+  expect(saved.subtotalCents).toBe(239063);
+  expect(saved.lines).toHaveLength(2);
+  for (const [i, { number, attachmentId, file }] of scans.entries()) {
+    expect(saved.lines[i]).toMatchObject({
+      id: before.lines[i]!.id,
+      quantity: 9,
+      unitPriceCents: 12500,
+      amountCents: 112500,
+      workTicket: { ...days[i], number, attachmentId },
+      doubleTrip: { minutes: 150, rateBps: i ? 2500 : 2000, amountCents: i ? 7813 : 6250 },
+    });
+    const download = await page.request.get(path + '/attachments/' + attachmentId + '/download', {
+      headers,
+    });
+    expect((await download.body()).equals(file.buffer)).toBe(true);
+  }
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+  const rows = await pdfRows(await (await download).path());
+  expect(rows.filter(([label]) => /^(Intervention|Voyage en double)/.test(label!))).toEqual([
+    ['Intervention A', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · A · 2026-12-16', '2 h 30', '20 %', '62,50 $'],
+    ['Intervention B', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · B · 2026-12-17', '2 h 30', '25 %', '78,13 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '2 390,63 $']);
+  await edit();
+  await expect(accept).toHaveCount(0);
+  await page.locator('#work-date-1').fill('2026-12-16');
+  await expect(accept).toContainText('20 %');
+  await page.locator('#work-date-1').fill('2026-12-17');
+  await expect(accept).toHaveCount(0);
+
+  // Vérifier aussi la saisie de part et d’autre de la date d’effet pour le même camion.
+  await page.getByRole('button', { name: 'Ajouter des journées' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ajouter des journées' });
+  const next = () => dialog.getByRole('button', { name: 'Suivant' }).click();
+  await dialog.getByLabel('Une date de la semaine travaillée').fill('2026-12-16');
+  await dialog.getByLabel(/Quels camions/).fill('C');
+  await next();
+  await dialog.getByLabel(/mercredi/).check();
+  await dialog.getByLabel(/jeudi/).check();
+  await next();
+  for (const i of [0, 1]) {
+    await dialog.getByLabel('Début', { exact: true }).nth(i).fill('07:00');
+    await dialog.getByLabel('Fin', { exact: true }).nth(i).fill('16:00');
+    await dialog.getByLabel('Lunch (minutes)').nth(i).fill('0');
+    await dialog.getByLabel('Durée en double (minutes)').nth(i).fill('150');
+  }
+  await next();
+  await expect(dialog.getByRole('listitem')).toHaveText([
+    /mercredi.*20 %.*62,50/,
+    /jeudi.*25 %.*78,13/,
+  ]);
+  await expect(dialog.getByText(/18 h 00.*2\s390,63/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  expect(await load()).toEqual(saved);
 });

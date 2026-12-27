@@ -55,6 +55,16 @@ export function DoubleTripFields({
         onChange={(e) => onChange({ ...input, minutes: e.target.valueAsNumber })}
       />
       <span>{formatDoubleTripRate(input.expectedRateBps)}</span>
+      {rateBps != null && input.expectedRateBps !== rateBps && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => onChange({ ...input, expectedRateBps: rateBps })}
+        >
+          Accepter le taux de {formatDoubleTripRate(rateBps)} pour cette journée
+        </Button>
+      )}
       <span>{preview && 'amountCents' in preview ? formatCents(preview.amountCents) : '—'}</span>
       <Button type="button" variant="secondary" size="sm" onClick={() => onChange(null)}>
         Retirer le voyage en double

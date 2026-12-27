@@ -1,7 +1,7 @@
 import type { Client } from './client';
 import type { Contact } from './contact';
 import { crossesMontrealClockChange } from './invoice-dates';
-import type { Project } from './project';
+import { doubleTripRateOn, type DoubleTripSchedule, type Project } from './project';
 
 export type InvoiceStatus = 'BROUILLON' | 'ENVOYEE' | 'PAYEE' | 'ANNULEE';
 
@@ -219,6 +219,8 @@ export interface UpdateInvoiceRequest {
   notes?: string | null;
   lines?: (CreateInvoiceLineInput & {
     id?: string;
+    /** Ancien taux vérifié lors de la confirmation d’une nouvelle majoration du brouillon. */
+    confirmedPreviousRateBps?: number;
     workTicket?: InvoiceWorkTicket | null;
     /** Omettre pour conserver la saisie, envoyer null pour la retirer. */
     doubleTrip?: DoubleTripInput | null;
@@ -362,18 +364,22 @@ export function computeHourlyLineAmountCents(
 
 export function priceDoubleTrip(
   input: DoubleTripInput,
-  project: Pick<Project, 'doubleTripEnabled' | 'doubleTripRateBps'> | null | undefined,
+  project: DoubleTripSchedule | null | undefined,
+  workDate: string,
   billableMinutes: number | null,
   unitPriceCents: number,
-): DoubleTrip | { error: string } {
-  const rateBps = project?.doubleTripRateBps;
-  if (!project?.doubleTripEnabled || rateBps == null) {
+): DoubleTrip | { error: string; code?: string } {
+  const rateBps = doubleTripRateOn(project, workDate);
+  if (rateBps == null) {
     return {
       error: 'Le chantier doit autoriser les voyages en double et préciser le pourcentage.',
     };
   }
   if (rateBps !== input.expectedRateBps) {
-    return { error: 'Le pourcentage du chantier a changé. Vérifiez le voyage en double.' };
+    return {
+      code: 'DOUBLE_TRIP_RATE_CHANGED',
+      error: `Le pourcentage applicable le ${workDate} est de ${formatDoubleTripRate(rateBps)}. Vérifiez le voyage en double.`,
+    };
   }
   const { minutes } = input;
   if (!Number.isInteger(minutes) || minutes <= 0 || minutes % 15 !== 0) {

@@ -4,6 +4,7 @@ import {
   IsArray,
   IsISO8601,
   IsIn,
+  IsInt,
   IsObject,
   Matches,
   IsOptional,
@@ -33,6 +34,10 @@ class UpdateInvoiceLineDto extends InvoiceLineInput {
   @IsString()
   @MinLength(1)
   id?: string;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  confirmedPreviousRateBps?: number;
 
   @IsOptional()
   @IsObject()

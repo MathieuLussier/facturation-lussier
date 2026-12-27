@@ -370,6 +370,16 @@ enum ProjectStatus {
   TERMINE
 }
 
+model DoubleTripRateChange {
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  effectiveFrom DateTime @db.Date
+  rateBps       Int
+
+  @@id([projectId, effectiveFrom])
+  @@map("double_trip_rate_changes")
+}
+
 model Project {
   id              String        @id @default(cuid())
   companyId       String
@@ -380,6 +390,7 @@ model Project {
   hourlyRateCents Int?
   doubleTripEnabled Boolean @default(false)
   doubleTripRateBps Int?
+  doubleTripRateChanges DoubleTripRateChange[]
   archivedAt      DateTime?
   billingContacts Contact[]     @relation("ProjectBillingContacts")
   invoices        Invoice[]

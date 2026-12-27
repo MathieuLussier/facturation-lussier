@@ -60,6 +60,8 @@ export class ProjectsController {
       hourlyRateCents: dto.hourlyRateCents,
       doubleTripEnabled: dto.doubleTripEnabled,
       doubleTripRateBps: dto.doubleTripRateBps,
+      doubleTripEffectiveFrom: dto.doubleTripEffectiveFrom,
+      expectedUpdatedAt: dto.expectedUpdatedAt,
       billingContactIds: dto.billingContactIds ?? undefined,
     });
   }
