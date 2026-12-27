@@ -90,6 +90,7 @@ export function invoiceSendError(error: unknown): string {
     switch (error.status) {
       case 400:
       case 422:
+        if (error.code === 'INVOICE_REMINDER_INELIGIBLE') return error.message;
         return 'Vérifiez le destinataire, l’objet, le message et les pièces jointes.';
       case 404:
         return 'Facture introuvable. Revenez à la liste des factures.';
