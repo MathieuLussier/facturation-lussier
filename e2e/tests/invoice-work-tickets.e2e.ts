@@ -1313,7 +1313,7 @@ test('distingue zéro, plafond, conflit et désactivation du chantier pendant la
 }) => {
   const post = <T>(path: string, data: object) =>
     read<T>(page.request.post('/api/' + path, { headers, data }));
-  for (const scenario of ['0', '100,00', 'conflit', 'désactivation']) {
+  for (const scenario of ['0', '100,00', 'conflit', 'terminé', 'archivé', 'désactivation']) {
     const client = await post<Client>('clients', { companyName: 'Bornes ' + randomUUID() });
     const project = await post<Project>('projects', {
       companyId: client.id,
@@ -1340,18 +1340,26 @@ test('distingue zéro, plafond, conflit et désactivation du chantier pendant la
     const configure = page.getByRole('button', { name: 'Ajouter un taux de voyage en double' });
     const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
     await configure.click();
-    const conflict = scenario === 'conflit';
+    const terminated = scenario === 'terminé';
+    const archived = scenario === 'archivé';
+    const conflict = scenario === 'conflit' || terminated || archived;
     const disabled = scenario === 'désactivation';
     await page
       .getByLabel('Majoration des voyages en double (%)')
       .fill(conflict || disabled ? '20' : scenario);
+    let concurrent: Project | undefined;
     if (conflict || disabled) {
-      await read(
+      concurrent = await read<Project>(
         page.request.patch(path, {
           headers,
-          data: disabled ? { doubleTripEnabled: false } : { doubleTripRateBps: 1234 },
+          data: disabled
+            ? { doubleTripEnabled: false }
+            : { doubleTripRateBps: 1234, ...(terminated && { status: 'TERMINE' }) },
         }),
       );
+      if (archived) {
+        concurrent = await read<Project>(page.request.patch(path + '/archive', { headers }));
+      }
     }
     const response = page.waitForResponse('**' + path + '/initial-double-trip-rate');
     await page.getByRole('button', { name: 'Enregistrer le taux' }).click();
@@ -1359,13 +1367,20 @@ test('distingue zéro, plafond, conflit et désactivation du chantier pendant la
     await expect(page.getByRole('dialog')).toBeHidden();
     await expect(configure).toHaveCount(0);
     const saved = await read<Project>(page.request.get(path, { headers }));
+    if (concurrent) expect(saved).toEqual(concurrent);
     if (disabled) {
       expect(saved).toMatchObject({ doubleTripEnabled: false, doubleTripRateBps: null });
       await expect(page.getByText(/ne sont plus disponibles/)).toBeVisible();
       await expect(add).toHaveCount(0);
       continue;
     }
-    if (conflict) await expect(page.getByText(/taux du chantier a changé.*12,34 %/)).toBeVisible();
+    if (conflict) {
+      if (terminated) expect(saved.status).toBe('TERMINE');
+      if (archived) expect(saved.archivedAt).not.toBeNull();
+      await expect(page.getByText(/taux du chantier a changé.*12,34 %/)).toBeVisible();
+      await expect(page.getByText(/ne sont plus disponibles/)).toHaveCount(0);
+      await expect(add).toBeEnabled();
+    }
     const bps = conflict ? 1234 : scenario === '0' ? 0 : 10000;
     expect(saved.doubleTripRateBps).toBe(bps);
     await add.click();

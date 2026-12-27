@@ -59,7 +59,11 @@ export function ProjectRateDialog({ project, kind, onCancel, onSaved }: ProjectR
       return;
     }
     const rate = current.doubleTripRateBps;
-    if (!current.doubleTripEnabled || current.archivedAt || current.status !== 'ACTIF') {
+    // Le statut du chantier intervient uniquement dans l’initialisation du taux.
+    if (
+      !current.doubleTripEnabled ||
+      (rate == null && (current.archivedAt || current.status !== 'ACTIF'))
+    ) {
       onSaved(current, 'Le chantier a changé. Les voyages en double ne sont plus disponibles.');
     } else if (rate == null) {
       setError('Aucun taux confirmé pour ce chantier. Vérifiez le réglage et réessayez.');
