@@ -1026,3 +1026,30 @@ it('garde le parcours normal après un rejet de validation du PATCH', async () =
   expect(screen.queryByRole('button', { name: 'Actualiser la facture' })).toBeNull();
   expect(fakeFetch).toHaveBeenCalledTimes(requestCount);
 });
+
+it.each([
+  [{}, true],
+  [{ archivedAt: timestamp }, false],
+  [{ status: 'TERMINE' }, false],
+  [{ doubleTripEnabled: false }, false],
+  [{ doubleTripRateBps: 0 }, false],
+  [{ hourlyRateCents: null }, false],
+] as const)('limite le réglage du taux pendant la saisie des heures (%j)', async (changes, allowed) => {
+  const current = { ...project, doubleTripEnabled: true, ...changes };
+  mockInvoiceApi(
+    { ...invoice, status: 'BROUILLON', projectId: current.id, project: current, lines: [initialLine] },
+    [current],
+  );
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+  const open = await screen.findByRole<HTMLButtonElement>('button', { name: 'Ajouter des journées' });
+  await waitFor(() => expect(open.disabled).toBe(false));
+  fireEvent.click(open);
+  const days = within(screen.getByRole('dialog', { name: 'Ajouter des journées' }));
+  fireEvent.change(days.getByLabelText(/Quels camions/), { target: { value: 'A' } });
+  fireEvent.click(days.getByRole('button', { name: 'Suivant' }));
+  fireEvent.click(days.getByLabelText(/lundi/));
+  fireEvent.click(days.getByRole('button', { name: 'Suivant' }));
+  expect(days.getByText('Heures du camion A')).toBeDefined();
+  expect(!!days.queryByRole('button', { name: 'Ajouter un taux de voyage en double' })).toBe(allowed);
+});
