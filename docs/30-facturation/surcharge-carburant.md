@@ -1,6 +1,17 @@
 # Surcharge carburant
 
-Le fonctionnement décrit ici constitue la [cible V1](workflow.md#état-livré-et-cible-v1).
+## Périmètre du brouillon (#178)
+
+Depuis une intervention horaire avec camion et date de départ, choisir **Ajouter une surcharge carburant**. La fenêtre affiche les montants par camion et le supplément du jour avant confirmation. Le champ vide empêche la confirmation. **Annuler** conserve le brouillon tel quel. Pour supprimer un taux, saisir et confirmer 0 %, puis enregistrer la facture.
+
+La date est celle du début des travaux, y compris pour une fin le lendemain. La facture détermine le chantier. Le taux est stocké une seule fois par facture et date, en centièmes de pourcentage (deux décimales, sans plafond métier de 100 %). Le montant en cents est conservé sur chaque intervention. Le PDF et la fiche lisent ces valeurs. Chaque intervention conserve son propre bon.
+
+- Le serveur recalcule les montants à chaque sauvegarde du brouillon. Une date omise dans les changements de taux garde son taux tant qu’il reste une intervention horaire identifiée ce jour-là.
+- Retirer la dernière intervention retire le taux du jour. Si on recrée ensuite cette journée, il faut réappliquer la surcharge explicitement. Aucun taux n’est proposé pour une autre journée.
+- Deux interventions horaires du même camion le même jour rendent la base ambiguë. Pour les facturer, laisser la journée sans surcharge ou retirer explicitement son taux. La règle d’agrégation reste à confirmer.
+- Après émission, la saisie du carburant est fermée et la base des suppléments émis reste figée. La correction des autres lignes reste possible selon les règles existantes. L’application à la semaine et le carburant oublié après envoi relèvent de la suite de #26 et #7.
+
+Le reste du document décrit la [cible V1](workflow.md#état-livré-et-cible-v1).
 
 ## Saisie volontaire et taux partagé en V1
 
@@ -29,7 +40,7 @@ Pour le camion A, le total avant taxes est de 1 402,50 $. Si la responsable pass
 
 ## Présentation et historique
 
-Le [PDF cible](https://github.com/MathieuLussier/facturation-lussier/issues/28) garde les heures facturables, le tarif normal effectif et le montant sur la ligne de service. La sous-ligne carburant indique le pourcentage et le montant du camion pour la journée. Lorsqu'un voyage en double est facturé, sa sous-ligne indique les heures en double, le pourcentage contractuel et le montant de la majoration. L'arrondi des lignes de surcharge reste à valider selon le #28.
+Le [PDF cible](https://github.com/MathieuLussier/facturation-lussier/issues/28) garde les heures facturables, le tarif normal effectif et le montant sur la ligne de service. La sous-ligne carburant indique le pourcentage et le montant du camion pour la journée. Lorsqu'un voyage en double est facturé, sa sous-ligne indique les heures en double, le pourcentage contractuel et le montant de la majoration. L’arrondi de #178 s’effectue sur le service déjà arrondi au cent. Ainsi, 7 h 03 à 132,73 $/h donnent 935,75 $ de service et 168,44 $ de carburant à 18 %. La validation de la présentation complète reste suivie dans #28.
 
 À la finalisation, conserver le taux horaire normal effectif appliqué et le détail du supplément par camion et journée, avec le pourcentage et le montant avant taxes. La traçabilité prévue comprend l'utilisateur, la date et l'heure de saisie et une note facultative sur la période ou la source. Une modification future du tarif du chantier ne modifie pas une facture finalisée.
 

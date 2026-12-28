@@ -9,6 +9,7 @@ import { AuthService } from '../auth/auth.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoicePdfService } from './invoice-pdf.service';
+import { firstPageTextRows } from './test/pdf-text';
 
 const manual = { description: 'Transport à la tonne', quantity: 12.5, unitPriceCents: 780 };
 const workPeriod = { startTime: '07:00', endTime: '15:40', lunchMinutes: 30 };
@@ -483,6 +484,262 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       expect(await read(draft.id)).toEqual(locked);
     }
     expect(sendInvoiceEmail).not.toHaveBeenCalled();
+  });
+
+  describe('Carburant quotidien', () => {
+    const workDate = '2026-12-16';
+    const next = '2026-12-17';
+    const fuel = { workDate, rateBps: 1800 };
+    const service = {
+      ...hourly,
+      quantity: 999, // ignorée pour une ligne horaire
+      unitPriceCents: 13273,
+      workPeriod: { startTime: '07:00', endTime: '16:00', lunchMinutes: 0 },
+      workTicket: { truck: 'A', workDate },
+    };
+
+    it('partage le taux et conserve les deux bons, les voyages et les taxes après réouverture', async () => {
+      await configure({ doubleTripEnabled: true, doubleTripRateBps: 2000 }).expect(200);
+      try {
+        const draft = (await create([hourly, hourly]).expect(201)).body as Invoice;
+        const lines = await Promise.all(
+          draft.lines.map(async ({ id }, i) => {
+            const truck = i ? 'B' : 'A';
+            const scan = await db.invoiceAttachment.create({
+              data: {
+                invoiceId: draft.id,
+                fileName: truck + '.pdf',
+                storedName: randomUUID(),
+                mimeType: 'application/pdf',
+                sizeBytes: 100,
+              },
+            });
+            return {
+              ...service,
+              id,
+              unitPriceCents: i ? 12500 : 13273,
+              workTicket: { truck, workDate, number: '0178', attachmentId: scan.id },
+              doubleTrip: { minutes: i ? 120 : 180, expectedRateBps: 2000 },
+            };
+          }),
+        );
+        const save = (invoice: Invoice, rateBps: number) =>
+          edit(invoice, { projectId, lines, fuelRates: [{ workDate, rateBps }] });
+        const pair = await Promise.all([save(draft, 1800), save(draft, 1800)]);
+        expect(pair.map((r) => r.status).sort()).toEqual([200, 409]);
+        const saved = await read(draft.id);
+        expect(saved).toMatchObject({
+          fuelRates: [fuel],
+          subtotalCents: 286673,
+          gstCents: 14334,
+          qstCents: 28596,
+          totalCents: 329603,
+          lines: [
+            {
+              quantity: 9,
+              amountCents: 119457,
+              doubleTrip: { amountCents: 7964 },
+              fuelAmountCents: 21502,
+            },
+            {
+              quantity: 9,
+              amountCents: 112500,
+              doubleTrip: { amountCents: 5000 },
+              fuelAmountCents: 20250,
+            },
+          ],
+        });
+        const changed = (await save(saved, 2000).expect(200)).body as Invoice;
+        expect(changed).toMatchObject({
+          subtotalCents: 291312,
+          gstCents: 14566,
+          qstCents: 29058,
+          totalCents: 334936,
+          fuelRates: [{ workDate, rateBps: 2000 }],
+        });
+        expect(changed.lines).toEqual(
+          saved.lines.map((line, i) => ({
+            ...line,
+            fuelAmountCents: i ? 22500 : 23891,
+          })),
+        );
+        expect(changed.lines.map((line) => line.workTicket)).toEqual(
+          lines.map((l) => l.workTicket),
+        );
+        expect((await save(changed, 2000).expect(200)).body.lines).toEqual(changed.lines);
+        await save(saved, 0).expect(409);
+        const single = (await update(await read(draft.id), [lines[1]!]).expect(200))
+          .body as Invoice;
+        expect(single.lines).toEqual([changed.lines[1]]);
+        expect(single.fuelRates).toEqual(changed.fuelRates);
+        const restored = (
+          await update(single, [{ ...lines[0]!, id: undefined }, lines[1]!]).expect(200)
+        ).body as Invoice;
+        expect(restored.subtotalCents).toBe(291312);
+        const removed = (
+          await edit(restored, {
+            projectId,
+            lines: [{ ...lines[0]!, id: restored.lines[0]!.id }, lines[1]!],
+            fuelRates: [{ workDate, rateBps: 0 }],
+          }).expect(200)
+        ).body as Invoice;
+        expect(removed.fuelRates).toBeUndefined();
+        expect(removed.subtotalCents).toBe(244921);
+        expect(removed.lines.every((l) => l.fuelAmountCents == null)).toBe(true);
+      } finally {
+        await resetRates();
+      }
+    });
+
+    it('affiche les cents arrondis du service de 7 h 03 et ses taxes dans le PDF', async () => {
+      const line = { ...service, workPeriod: { ...service.workPeriod, endTime: '14:03' } };
+      const draft = (
+        await api()
+          .post('/invoices')
+          .set({ authorization })
+          .send({ clientId, projectId, lines: [line], fuelRates: [fuel] })
+          .expect(201)
+      ).body as Invoice;
+      const reopened = await read(draft.id);
+      expect(reopened).toMatchObject({
+        subtotalCents: 110419,
+        gstCents: 5521,
+        qstCents: 11014,
+        totalCents: 126954,
+        lines: [{ amountCents: 93575, fuelAmountCents: 16844 }],
+      });
+      const rows = firstPageTextRows(await app.get(InvoicePdfService).generate(reopened, null));
+      expect(rows).toContainEqual(['Surcharge carburant · A · 2026-12-16', '18 %', '168,44 $']);
+      expect(rows).toContainEqual(['Total', '1 269,54 $']);
+    });
+
+    it('recalcule durée et tarif, isole les dates et retire un jour devenu vide', async () => {
+      const initial = await configure({ doubleTripEnabled: true, doubleTripRateBps: 2000 }).expect(
+        200,
+      );
+      await configure({
+        doubleTripEffectiveFrom: next,
+        doubleTripRateBps: 2500,
+        expectedUpdatedAt: initial.body.updatedAt,
+      }).expect(200);
+      try {
+        const day2 = {
+          ...service,
+          workTicket: { truck: 'A', workDate: next },
+          unitPriceCents: 12500,
+          doubleTrip: { minutes: 150, expectedRateBps: 2500 },
+        };
+        const day1 = { ...service, doubleTrip: { minutes: 150, expectedRateBps: 2000 } };
+        const draft = (await create([day1, day2]).expect(201)).body as Invoice;
+        const a = { ...day1, id: draft.lines[0]!.id };
+        const b = { ...day2, id: draft.lines[1]!.id };
+        const otherRate = { workDate: next, rateBps: 11000 };
+        const saved = (
+          await edit(draft, { projectId, lines: [a, b], fuelRates: [fuel, otherRate] }).expect(200)
+        ).body as Invoice;
+        expect(saved.lines[1]).toMatchObject({
+          doubleTrip: { amountCents: 7813 },
+          fuelAmountCents: 123750,
+        });
+        const shortened = { ...a, workPeriod: { ...a.workPeriod, endTime: '14:03' } };
+        const changed = (await update(saved, [shortened, b]).expect(200)).body as Invoice;
+        expect(changed.lines[0]).toMatchObject({ amountCents: 93575, fuelAmountCents: 16844 });
+        const repriced = (
+          await update(changed, [{ ...shortened, unitPriceCents: 10000 }, b]).expect(200)
+        ).body as Invoice;
+        expect(repriced.lines[0]).toMatchObject({ amountCents: 70500, fuelAmountCents: 12690 });
+        const partial = (
+          await edit(repriced, {
+            projectId,
+            lines: [a, b],
+            fuelRates: [{ workDate, rateBps: 2000 }],
+          }).expect(200)
+        ).body as Invoice;
+        expect(partial.lines[1]).toEqual(saved.lines[1]);
+        const onlyB = (await update(partial, [b]).expect(200)).body as Invoice;
+        expect(onlyB.fuelRates).toEqual([otherRate]);
+        const again = (await update(onlyB, [day1, b]).expect(200)).body as Invoice;
+        expect(again.lines[0]?.fuelAmountCents).toBeUndefined();
+        expect(again.lines[1]).toEqual(saved.lines[1]);
+      } finally {
+        await resetRates();
+      }
+    });
+
+    it('rejette les données incohérentes, les montants fournis et les journées ambiguës', async () => {
+      const draft = (await create([service]).expect(201)).body as Invoice;
+      const a = { ...service, id: draft.lines[0]!.id };
+      const other = await db.project.create({
+        data: { companyId: clientId, name: 'Autre chantier' },
+      });
+      try {
+        const second = (
+          await api()
+            .post('/invoices')
+            .set({ authorization })
+            .send({ clientId, projectId: other.id, lines: [service] })
+            .expect(201)
+        ).body as Invoice;
+        for (const fuelRates of [
+          null,
+          fuel,
+          [null],
+          [[fuel]],
+          [fuel, fuel],
+          [{ ...fuel, amountCents: 1 }],
+          [{ ...fuel, projectId: other.id }],
+          [{ ...fuel, workDate: next }],
+          [{ ...fuel, workDate: '2026-02-31' }],
+          ...[null, -1, 0.5, '1800', 2147483648, 2147483647].map((rateBps) => [
+            { workDate, rateBps },
+          ]),
+        ])
+          await edit(draft, { projectId, lines: [a], fuelRates }).expect(400);
+        for (const lines of [
+          [a, service],
+          [{ ...a, fuelAmountCents: 1 }],
+          [{ ...a, unitPriceCents: 210000000 }],
+          [{ ...a, workPeriod: undefined }],
+        ])
+          await edit(draft, { projectId, lines, fuelRates: [fuel] }).expect(400);
+        await edit(draft, { projectId: other.id, lines: [a], fuelRates: [fuel] }).expect(400);
+        expect(await read(draft.id)).toEqual(draft);
+        const ordinary = (await update(draft, [a, service]).expect(200)).body as Invoice;
+        const saved = (
+          await edit(ordinary, { projectId, lines: [a], fuelRates: [fuel] }).expect(200)
+        ).body as Invoice;
+        expect(saved.lines[0]!.fuelAmountCents).toBe(21502);
+        expect(await read(second.id)).toEqual(second);
+      } finally {
+        await db.invoice.deleteMany({ where: { projectId: other.id } });
+        await db.project.delete({ where: { id: other.id } });
+      }
+    });
+
+    it('préserve la correction ordinaire après émission et refuse toute saisie de carburant', async () => {
+      for (const fuelRates of [undefined, [fuel]]) {
+        const draft = (
+          await api()
+            .post('/invoices')
+            .set({ authorization })
+            .send({ clientId, projectId, lines: [service, manual], fuelRates })
+            .expect(201)
+        ).body as Invoice;
+        await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+        const sent = await read(draft.id);
+        const a = { ...service, workTicket: undefined, id: draft.lines[0]!.id };
+        const lines = [a, { ...manual, quantity: 5 }];
+        for (const rateBps of [0, 1800])
+          await edit(sent, { projectId, lines, fuelRates: [{ workDate, rateBps }] }).expect(409);
+        if (fuelRates) await update(sent, [{ ...a, unitPriceCents: 1 }, manual]).expect(409);
+        const corrected = (await update(sent, lines).expect(200)).body as Invoice;
+        expect(corrected.lines[0]).toEqual(sent.lines[0]);
+        expect(corrected.lines[1]!.quantity).toBe(5);
+        expect(corrected.fuelRates).toEqual(fuelRates);
+        if (!fuelRates)
+          await update(corrected, [{ ...a, unitPriceCents: 13000 }, manual]).expect(200);
+      }
+    });
   });
 
   it('calcule le demi-cent à partir des minutes et conserve la ligne manuelle à la mise à jour', async () => {

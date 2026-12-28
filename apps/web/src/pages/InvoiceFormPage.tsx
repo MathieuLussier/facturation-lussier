@@ -6,6 +6,12 @@ import {
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
   priceDoubleTrip,
+  priceFuel,
+  savedFuel,
+  MAX_INVOICE_INT,
+  INVOICE_OVERFLOW,
+  ISSUED_FUEL_ERROR,
+  type FuelRate,
   doubleTripRateOn,
   type DoubleTripInput,
   type DoubleTrip,
@@ -38,6 +44,7 @@ import {
   readWorkPeriod,
   type WorkPeriodDraft,
 } from './invoices/OvernightFields';
+import { FuelDialog } from './invoices/FuelDialog';
 import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { DoubleTripFields } from './invoices/DoubleTripFields';
 import { WorkTicketFields } from './invoices/WorkTicketFields';
@@ -50,6 +57,7 @@ interface LineDraft {
   workTicket?: InvoiceWorkTicket | null;
   doubleTrip?: DoubleTripInput | null;
   issuedTrip?: DoubleTrip;
+  issuedFuel?: number;
   description: string;
   quantity: string;
   isHourly: boolean;
@@ -77,6 +85,7 @@ function savedLineDraft(line: Invoice['lines'][number], sent = false): LineDraft
   return {
     id: line.id,
     workTicket: line.workTicket,
+    issuedFuel: sent ? line.fuelAmountCents : undefined,
     issuedTrip: sent ? line.doubleTrip : undefined,
     doubleTrip:
       !sent && line.doubleTrip
@@ -184,6 +193,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [dueChoiceChanged, setDueChoiceChanged] = useState(false);
   const [notes, setNotes] = useState('');
+  const [fuelRates, setFuelRates] = useState<FuelRate[]>([]);
+  const [fuelDay, setFuelDay] = useState<string | null>(null);
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
@@ -231,6 +242,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
           return;
         }
         setInvoice(inv);
+        setFuelRates(inv.fuelRates ?? []);
         setProjectId(inv.projectId ?? '');
         setClientId(inv.clientId);
         setBillingContactId(inv.billingContactId ?? '');
@@ -397,11 +409,42 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       price,
     );
   });
+  const services = displayedLines.map((line, i) =>
+    line.workPeriod && line.workTicket?.workDate
+      ? {
+          workDate: line.workTicket.workDate,
+          truck: line.workTicket.truck,
+          amountCents:
+            parseHourlyRate(line.unitPrice?.value ?? '') === null ? null : (amounts[i] ?? null),
+        }
+      : null,
+  );
+  const fuelDays = new Set(services.map((service) => service?.workDate));
+  const activeRates = fuelRates.filter(({ workDate }) => fuelDays.has(workDate));
+  // Un jour entièrement retiré ne doit pas retrouver son taux si on le recrée.
+  useEffect(() => {
+    const days = new Set(lines.map((l) => l.isHourly && l.workPeriod && l.workTicket?.workDate));
+    if (fuelRates.some((r) => r.rateBps && !days.has(r.workDate))) {
+      setFuelRates(fuelRates.map((r) => (days.has(r.workDate) ? r : { ...r, rateBps: 0 })));
+    }
+  }, [lines, fuelRates]);
+  const fuel =
+    invoice?.status === 'ENVOYEE'
+      ? { amounts: displayedLines.map((line) => line.issuedFuel ?? null) }
+      : priceFuel(services, activeRates);
+  const fuelRows = displayedLines.map((line, i) =>
+    'amounts' in fuel
+      ? savedFuel({ workTicket: line.workTicket, fuelAmountCents: fuel.amounts[i] }, activeRates)
+      : null,
+  );
   const totals =
     headerOnlyInvoice ??
-    (amounts.every((amount) => amount !== null) && !trips.some((trip) => trip && 'error' in trip)
+    ('amounts' in fuel &&
+    amounts.every((amount) => amount !== null) &&
+    !trips.some((trip) => trip && 'error' in trip)
       ? computeInvoiceTotalsFromAmounts([
           ...amounts,
+          ...fuel.amounts.map((amount) => amount ?? 0),
           ...trips.flatMap((trip) => (trip && 'amountCents' in trip ? [trip.amountCents] : [])),
         ])
       : undefined);
@@ -497,6 +540,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     if (!canSubmit || !selectedClient || (isEdit && !invoice)) return;
     setError('');
     setShowWorkPeriodErrors(true);
+    if ('error' in fuel) return;
+    if (totals && (!Number.isSafeInteger(totals.totalCents) || totals.totalCents > MAX_INVOICE_INT)) {
+      setError(INVOICE_OVERFLOW);
+      return;
+    }
     const invoiceLines: NonNullable<UpdateInvoiceRequest['lines']> = [];
     if (!headerOnlyInvoice) {
       if (lines.some((l) => !l.description.trim())) {
@@ -593,6 +641,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         paymentTermDays,
         dueDate: !hasIssuedTrip && dueDate ? new Date(dueDate).toISOString() : undefined,
         lines: invoiceLines,
+        ...(invoice?.status !== 'ENVOYEE' && activeRates.length && { fuelRates: activeRates }),
       };
       const inv = invoice
         ? await updateInvoice(invoice.id, { ...payload, expectedUpdatedAt: invoice.updatedAt })
@@ -626,7 +675,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={rateDialog !== null || workWeek !== null}>
+    <div className="space-y-6" inert={rateDialog !== null || workWeek !== null || fuelDay !== null}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -828,7 +877,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 aria-label={`Ligne ${i + 1}`}
                 className="grid grid-cols-12 items-end gap-2"
               >
-                {!l.issuedTrip && products.length > 0 && (
+                {!l.issuedTrip && l.issuedFuel == null && products.length > 0 && (
                   <div className="col-span-12">
                     <select
                       aria-label="Choisir un produit du catalogue"
@@ -880,7 +929,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 <div className={l.workPeriod ? 'col-span-4 sm:col-span-2' : 'col-span-2'}>
                   <Input
                     id={`line-price-${i}`}
-                    readOnly={Boolean(l.issuedTrip)}
+                    readOnly={Boolean(l.issuedTrip) || l.issuedFuel != null}
                     label={i === 0 ? 'Prix unit. ($)' : ''}
                     type="text"
                     inputMode="decimal"
@@ -913,7 +962,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   <div className="col-span-12 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <Input
                       id={`line-start-${i}`}
-                      readOnly={Boolean(l.issuedTrip)}
+                      readOnly={Boolean(l.issuedTrip) || l.issuedFuel != null}
                       label="Début"
                       type="time"
                       value={l.workPeriod.startTime}
@@ -921,7 +970,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     />
                     <Input
                       id={`line-end-${i}`}
-                      readOnly={Boolean(l.issuedTrip)}
+                      readOnly={Boolean(l.issuedTrip) || l.issuedFuel != null}
                       label="Fin"
                       type="time"
                       value={l.workPeriod.endTime}
@@ -929,7 +978,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     />
                     <Input
                       id={`line-lunch-${i}`}
-                      readOnly={Boolean(l.issuedTrip)}
+                      readOnly={Boolean(l.issuedTrip) || l.issuedFuel != null}
                       label="Lunch (minutes)"
                       inputMode="numeric"
                       value={l.workPeriod.lunchMinutes}
@@ -939,7 +988,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       <OvernightFields
                         id={`validated-minutes-${i}`}
                         draft={l.workPeriod}
-                        readOnly={Boolean(l.issuedTrip)}
+                        readOnly={Boolean(l.issuedTrip) || l.issuedFuel != null}
                         requiresManualTotal={workPeriods[i]?.requiresManualTotal}
                         onChange={(changes) => setWorkPeriod(i, changes)}
                       />
@@ -959,6 +1008,23 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                       {' · '}{formatCents(l.issuedTrip.amountCents)}
                     </p>
                     <p className="text-xs text-muted">{ISSUED_DOUBLE_TRIP_ERROR}</p>
+                  </div>
+                )}
+                {l.workPeriod && l.workTicket?.workDate && l.workTicket.truck.trim() && (
+                  <div className="col-span-12 flex flex-wrap items-center gap-3 text-sm">
+                    {canAddDays && (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => setFuelDay(l.workTicket!.workDate)}>
+                        {activeRates.some((r) => r.workDate === l.workTicket?.workDate && r.rateBps)
+                          ? 'Modifier la surcharge carburant'
+                          : 'Ajouter une surcharge carburant'}
+                      </Button>
+                    )}
+                    {fuelRows[i] && (
+                      <span>
+                        {fuelRows[i].description} · {fuelRows[i].rate} · {formatCents(fuelRows[i].amountCents)}
+                      </span>
+                    )}
+                    {l.issuedFuel != null && <p className="text-xs text-muted">{ISSUED_FUEL_ERROR}</p>}
                   </div>
                 )}
                 {!isEdit && l.workTicket && (
@@ -1011,6 +1077,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 )}
               </div>
             ))}
+            {'error' in fuel && <p role="alert" className="text-sm text-danger">{fuel.error}</p>}
             <div className="mt-4 flex flex-wrap gap-2">
               <Button type="button" variant="secondary" size="sm" onClick={addLine}>
                 + Ajouter une ligne
@@ -1089,6 +1156,19 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
+      {fuelDay && canAddDays && (
+        <FuelDialog
+          workDate={fuelDay}
+          services={services}
+          rateBps={activeRates.find((r) => r.workDate === fuelDay)?.rateBps}
+          onCancel={() => setFuelDay(null)}
+          onConfirm={(rateBps) => {
+            setFuelRates((prev) => [...prev.filter((r) => r.workDate !== fuelDay), { workDate: fuelDay, rateBps }]);
+            setFuelDay(null);
+            setError('');
+          }}
+        />
+      )}
       {workWeek !== null && canAddDays && selectedProject && (
         <WorkDaysDialog
           open={rateDialog === null}

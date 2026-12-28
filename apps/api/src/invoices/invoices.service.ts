@@ -10,6 +10,11 @@ import {
   computeInvoiceTotalsFromAmounts,
   computeLineAmountCents,
   priceDoubleTrip,
+  priceFuel,
+  MAX_INVOICE_INT,
+  INVOICE_OVERFLOW,
+  ISSUED_FUEL_ERROR,
+  type FuelRate,
   type DoubleTripInput,
   type DoubleTripSchedule,
   validateInvoiceWorkPeriod,
@@ -54,9 +59,51 @@ const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
 
 function pricedTotals(lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[]) {
-  return computeInvoiceTotalsFromAmounts(
-    lines.map((line) => line.amountCents + (line.doubleTripAmountCents ?? 0)),
+  const totals = computeInvoiceTotalsFromAmounts(
+    lines.map(
+      (line) => line.amountCents + (line.doubleTripAmountCents ?? 0) + (line.fuelAmountCents ?? 0),
+    ),
   );
+  if (
+    !Number.isSafeInteger(totals.totalCents) ||
+    totals.totalCents > MAX_INVOICE_INT ||
+    lines.some((line) => line.unitPriceCents > MAX_INVOICE_INT)
+  )
+    throw new BadRequestException(INVOICE_OVERFLOW);
+  return totals;
+}
+
+// Sous le verrou de facture, fusionner les seules journées saisies et oublier les jours retirés.
+function applyDraftFuel(
+  lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[],
+  changes: FuelRate[] = [],
+  saved: { workDate: Date; rateBps: number }[] = [],
+) {
+  const services = lines.map((line) =>
+    line.startTime && line.workTruck && line.workDate
+      ? {
+          workDate: new Date(line.workDate).toISOString().slice(0, 10),
+          truck: line.workTruck,
+          amountCents: line.amountCents,
+        }
+      : null,
+  );
+  const days = new Set(services.map((s) => s?.workDate));
+  const changed = new Set(changes.map((rate) => rate.workDate));
+  const rates = [
+    ...changes,
+    ...saved
+      .map(({ workDate, rateBps }) => ({ workDate: workDate.toISOString().slice(0, 10), rateBps }))
+      .filter(({ workDate }) => days.has(workDate) && !changed.has(workDate)),
+  ];
+  const result = priceFuel(services, rates);
+  if ('error' in result) throw new BadRequestException(result.error);
+  result.amounts.forEach((amount, i) => {
+    if (amount != null) lines[i]!.fuelAmountCents = amount;
+  });
+  return rates
+    .filter(({ rateBps }) => rateBps > 0)
+    .map(({ workDate, rateBps }) => ({ workDate: new Date(workDate), rateBps }));
 }
 
 async function lockPricingProject(db: Prisma.TransactionClient, id: string) {
@@ -445,6 +492,7 @@ export class InvoicesService {
         workTruck: line.workTicket.truck.trim(),
       };
     });
+    const fuelRates = applyDraftFuel(lines, data.fuelRates);
     const totals = pricedTotals(lines);
 
     const row = await db.invoice.create({
@@ -462,6 +510,7 @@ export class InvoicesService {
         totalCents: totals.totalCents,
         createdById,
         lines: { create: lines },
+        ...(fuelRates.length && { fuelRates: { create: fuelRates } }),
       },
       include: INCLUDE_DETAIL,
     });
@@ -642,6 +691,13 @@ export class InvoicesService {
         throw new ConflictException('La facture a été modifiée depuis l’ouverture du formulaire.');
       }
       const lines = data.lines;
+      if (data.fuelRates !== undefined) {
+        if (current.status !== 'BROUILLON') throw new ConflictException(ISSUED_FUEL_ERROR);
+        if (!lines || !current.projectId || data.projectId !== current.projectId)
+          throw new BadRequestException(
+            'La surcharge nécessite les interventions du chantier de la facture.',
+          );
+      }
       if (lines === undefined && (current.projectId !== null || data.projectId)) {
         throw new BadRequestException(
           'L’édition de l’en-tête seul est réservée aux factures sans projet.',
@@ -698,6 +754,14 @@ export class InvoicesService {
         const { doubleTrip, ...ticket } = tickets[i]!;
         return { ...priceInvoiceLine(line, i, ticket.workDate, doubleTrip, project), ...ticket };
       });
+      const fuelRates =
+        current.status === 'BROUILLON'
+          ? applyDraftFuel(
+              pricedLines,
+              data.fuelRates,
+              await tx.invoiceFuelRate.findMany({ where: { invoiceId: id } }),
+            )
+          : undefined;
       const totals = pricedTotals(pricedLines);
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
       return tx.invoice.update({
@@ -717,6 +781,7 @@ export class InvoicesService {
           qstCents: totals.qstCents,
           totalCents: totals.totalCents,
           lines: { create: pricedLines },
+          ...(fuelRates && { fuelRates: { deleteMany: {}, create: fuelRates } }),
         },
         include: INCLUDE_DETAIL,
       });

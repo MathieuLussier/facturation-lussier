@@ -114,6 +114,7 @@ function makePrisma() {
   const c: Record<string, unknown> = {
     invoice,
     invoiceLine,
+    invoiceFuelRate: { findMany: jest.fn().mockResolvedValue([]) },
     invoiceAttachment,
     invoiceEmailReservation: {
       createMany: reserveEmail,

@@ -204,6 +204,7 @@ model Invoice {
   qstCents      Int           @default(0)
   totalCents    Int           @default(0)
   lines         InvoiceLine[]
+  fuelRates     InvoiceFuelRate[]
   attachments   InvoiceAttachment[]
   lastReminderSentAt DateTime?
   emailTrace    InvoiceEmailTrace?
@@ -290,6 +291,16 @@ model InvoiceSequence {
   @@map("invoice_sequences")
 }
 
+model InvoiceFuelRate {
+  invoiceId String
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  workDate  DateTime @db.Date
+  rateBps   Int
+
+  @@id([invoiceId, workDate])
+  @@map("invoice_fuel_rates")
+}
+
 model InvoiceLine {
   id             String  @id @default(cuid())
   invoiceId      String
@@ -307,6 +318,7 @@ model InvoiceLine {
   doubleTripMinutes Int?
   doubleTripRateBps Int?
   doubleTripAmountCents Int?
+  fuelAmountCents Int?
   workTruck      String?
   workDate       DateTime? @db.Date
   workTicketNumber String?

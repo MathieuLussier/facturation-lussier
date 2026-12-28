@@ -14,7 +14,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { InvoiceLineInput, InvoiceWorkDayDto } from './create-invoice.dto';
+import { FuelRateDto, InvoiceLineInput, InvoiceWorkDayDto } from './create-invoice.dto';
 
 class InvoiceWorkTicketDto extends InvoiceWorkDayDto {
   @IsOptional()
@@ -51,6 +51,13 @@ class UpdateInvoiceLineDto extends InvoiceLineInput {
  * Leur omission sert à modifier l'en-tête d'une facture déjà sans projet.
  */
 export class UpdateInvoiceDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => FuelRateDto)
+  fuelRates?: FuelRateDto[];
+
   @IsISO8601({ strict: true })
   expectedUpdatedAt!: string;
 
