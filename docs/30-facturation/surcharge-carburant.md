@@ -1,15 +1,21 @@
 # Surcharge carburant
 
-## Périmètre du brouillon (#178)
+## Périmètre du brouillon (#178 et #182)
 
-Depuis une intervention horaire avec camion et date de départ, choisir **Ajouter une surcharge carburant**. La fenêtre affiche les montants par camion et le supplément du jour avant confirmation. Le champ vide empêche la confirmation. **Annuler** conserve le brouillon tel quel. Pour supprimer un taux, saisir et confirmer 0 %, puis enregistrer la facture.
+Dans le menu **Action** du brouillon, choisir **Ajouter une surcharge carburant**. Le pourcentage est vide à l’ajout. La même commande est accessible dans le formulaire de saisie.
+
+- **Une journée** propose uniquement les dates travaillées de la facture. Depuis une ligne, la date est présélectionnée. Modifier le taux d’une journée recalcule tous ses camions.
+- **Tous les camions, toute la semaine** affiche le nombre de jours et de services concernés dans ce seul brouillon. Vérifier les montants puis cocher la confirmation si des taux différents sont remplacés ou retirés. Même un taux dont le montant arrondi vaut zéro est pris en compte. Chaque journée reste modifiable séparément. Une journée ajoutée plus tard n’hérite d’aucun taux.
+- Si la facture couvre plusieurs semaines, utiliser **Une journée**. Si une intervention horaire est incomplète ou ambiguë, corriger la saisie avant d’appliquer un taux positif à la semaine. Aucune application partielle.
+
+**Annuler** laisse le brouillon intact. Le champ vide empêche la confirmation. Pour retirer la surcharge, saisir 0 %. Après **Confirmer**, choisir **Enregistrer** dans le formulaire pour sauvegarder ensemble les changements.
 
 La date est celle du début des travaux, y compris pour une fin le lendemain. La facture détermine le chantier. Le taux est stocké une seule fois par facture et date, en centièmes de pourcentage (deux décimales, sans plafond métier de 100 %). Le montant en cents est conservé sur chaque intervention. Le PDF et la fiche lisent ces valeurs. Chaque intervention conserve son propre bon.
 
 - Le serveur recalcule les montants à chaque sauvegarde du brouillon. Une date omise dans les changements de taux garde son taux tant qu’il reste une intervention horaire identifiée ce jour-là.
 - Retirer la dernière intervention retire le taux du jour. Si on recrée ensuite cette journée, il faut réappliquer la surcharge explicitement. Aucun taux n’est proposé pour une autre journée.
 - Deux interventions horaires du même camion le même jour rendent la base ambiguë. Pour les facturer, laisser la journée sans surcharge ou retirer explicitement son taux. La règle d’agrégation reste à confirmer.
-- Après émission, la saisie du carburant est fermée et la base des suppléments émis reste figée. La correction des autres lignes reste possible selon les règles existantes. L’application à la semaine et le carburant oublié après envoi relèvent de la suite de #26 et #7.
+- Après émission, la saisie du carburant est fermée et la base des suppléments émis reste figée. La correction des autres lignes reste possible selon les règles existantes. Le carburant oublié après envoi relève de la suite de #26 et #7.
 
 Le reste du document décrit la [cible V1](workflow.md#état-livré-et-cible-v1).
 

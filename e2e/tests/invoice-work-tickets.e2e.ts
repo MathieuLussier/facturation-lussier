@@ -2196,6 +2196,30 @@ test('confirme seulement le taux du jeudi sans perdre les deux bons ni revaloris
   expect(await load()).toEqual(saved);
 });
 
+function fuelControls(page: Page) {
+  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const save = async () => {
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  };
+  const pdf = async () => {
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
+    return pdfRows(await (await download).path());
+  };
+  const dialog = page.getByRole('dialog', { name: 'Surcharge carburant' });
+  const input = dialog.getByLabel('Pourcentage (%)');
+  const confirm = dialog.getByRole('button', { name: 'Confirmer' });
+  const menu = async () => {
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Ajouter une surcharge carburant' }).click();
+  };
+  const weekly = dialog.getByLabel('Tous les camions, toute la semaine');
+  const date = dialog.getByRole('combobox', { name: 'Date des travaux' });
+  return { edit, save, pdf, dialog, input, confirm, menu, weekly, date };
+}
+
 test('partage le carburant du brouillon, de la confirmation au PDF, puis le retire', async ({
   authenticatedSession: { page, headers },
 }) => {
@@ -2224,21 +2248,10 @@ test('partage le carburant du brouillon, de la confirmation au PDF, puis le reti
   });
   const path = '/api/invoices/' + draft.id;
   const load = () => read<Invoice>(page.request.get(path, { headers }));
-  const edit = () => page.getByRole('button', { name: 'Modifier', exact: true }).click();
-  const save = async () => {
-    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
-  };
-  const pdf = async () => {
-    await page.getByRole('button', { name: 'Action', exact: true }).click();
-    const download = page.waitForEvent('download');
-    await page.getByRole('menuitem', { name: 'Télécharger le PDF' }).click();
-    return pdfRows(await (await download).path());
-  };
-  const dialog = page.getByRole('dialog', { name: 'Surcharge carburant' });
-  const input = dialog.getByLabel('Pourcentage (%)');
-  const confirm = dialog.getByRole('button', { name: 'Confirmer' });
-  const add = page.getByRole('button', { name: 'Ajouter une surcharge carburant' });
+  const { edit, save, pdf, dialog, input, confirm } = fuelControls(page);
+  const add = page
+    .getByRole('group', { name: /^Ligne [0-9]+$/ })
+    .getByRole('button', { name: 'Ajouter une surcharge carburant' });
   const change = page.getByRole('button', { name: 'Modifier la surcharge carburant' });
   await openRateDraft(page, client);
   await edit();
@@ -2284,4 +2297,222 @@ test('partage le carburant du brouillon, de la confirmation au PDF, puis le reti
   await save();
   expect((await load()).subtotalCents).toBe(draft.subtotalCents);
   expect((await pdf()).flat().join(' ')).not.toContain('Surcharge carburant');
+});
+
+test('remplace le carburant de la semaine uniquement dans le brouillon courant', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Semaine ' + randomUUID() });
+  const project = await post<Project>('projects', { companyId: client.id, name: 'Chantier A' });
+  const otherSite = await post<Project>('projects', { companyId: client.id, name: 'Chantier B' });
+  const tuesday = '2026-12-01';
+  const wednesday = '2026-12-02';
+  const thursday = '2026-12-03';
+  const service = (truck: string, workDate: string, unitPriceCents: number) => ({
+    description: 'Transport ' + truck,
+    quantity: 1,
+    unitPriceCents,
+    workTicket: { truck, workDate },
+    workPeriod: {
+      startTime: '07:00',
+      endTime: workDate === tuesday ? '07:15' : '08:00',
+      lunchMinutes: 0,
+    },
+  });
+  const create = (lines: object[], workDate: string, rateBps: number, projectId = project.id) =>
+    post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId,
+      lines,
+      fuelRates: [{ workDate, rateBps }],
+    });
+  const other = await create([service('B', thursday, 10000)], thursday, 700);
+  const separate = await create([service('A', tuesday, 16000)], tuesday, 500, otherSite.id);
+  const draft = await create(
+    [service('A', tuesday, 16000), service('A', wednesday, 12000), service('B', wednesday, 14000)],
+    tuesday,
+    1,
+  );
+  const load = (id = draft.id) =>
+    read<Invoice>(page.request.get('/api/invoices/' + id, { headers }));
+  const before = await load();
+  const untouched = await load(other.id);
+  const separateBefore = await load(separate.id);
+  expect(untouched.lines[0]?.fuelAmountCents).toBe(700);
+  expect(before.fuelRates).toEqual([{ workDate: tuesday, rateBps: 1 }]);
+  expect(before.lines[0]).toMatchObject({ amountCents: 4000, fuelAmountCents: 0 });
+  const { edit, save, pdf, dialog, input, confirm, menu, weekly, date } = fuelControls(page);
+  await page.goto('/invoices/' + draft.id);
+  await menu();
+  await expect(input).toHaveValue('');
+  await expect(date).toHaveValue('');
+  await expect(date.getByRole('option')).toHaveCount(3);
+  await input.fill('18');
+  await expect(confirm).toBeDisabled();
+  await weekly.check();
+  await expect(dialog).toContainText('2 jours · 3 services');
+  await expect(dialog.getByRole('alert')).toContainText('2026-12-01 (0,01 %)');
+  await expect(dialog).toContainText('54,00 $');
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  expect(await load()).toEqual(before);
+  expect(await load(other.id)).toEqual(untouched);
+
+  await edit();
+  await page
+    .getByRole('group', { name: 'Ligne 2', exact: true })
+    .getByRole('button', { name: 'Ajouter une surcharge carburant' })
+    .click();
+  await expect(date).toHaveValue(wednesday);
+  await expect(input).toHaveValue('');
+  await weekly.check();
+  await input.fill('18');
+  await dialog.getByLabel('Je confirme le remplacement des taux').check();
+  await confirm.click();
+  await save();
+  await page.reload();
+  const saved = await load();
+  expect(saved.fuelRates).toEqual(
+    [tuesday, wednesday].map((workDate) => ({ workDate, rateBps: 1800 })),
+  );
+  expect(saved.lines.map((l) => l.fuelAmountCents)).toEqual([720, 2160, 2520]);
+  expect(saved.subtotalCents).toBe(35400);
+  expect(await load(other.id)).toEqual(untouched);
+  expect(await load(separate.id)).toEqual(separateBefore);
+  expect(saved.lines.map((l) => l.workTicket)).toEqual(before.lines.map((l) => l.workTicket));
+  const rows = await pdf();
+  expect(rows.filter(([label]) => label?.startsWith('Surcharge carburant'))).toEqual([
+    ['Surcharge carburant · A · 2026-12-01', '18 %', '7,20 $'],
+    ['Surcharge carburant · A · 2026-12-02', '18 %', '21,60 $'],
+    ['Surcharge carburant · B · 2026-12-02', '18 %', '25,20 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '354,00 $']);
+
+  await menu();
+  await weekly.check();
+  await input.fill('18');
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+  await confirm.click();
+  await save();
+  expect((await load()).lines).toEqual(saved.lines);
+
+  await menu();
+  await date.selectOption(wednesday);
+  await input.fill('20');
+  await confirm.click();
+  await page.locator('#line-price-1').fill('125');
+  await page.locator('#work-number-1').fill('0182');
+  await save();
+  const adjusted = await load();
+  expect(adjusted.lines.map((l) => l.fuelAmountCents)).toEqual([720, 2500, 2800]);
+  expect(adjusted.lines[1]?.workTicket?.number).toBe('0182');
+  await menu();
+  await weekly.check();
+  await input.fill('0');
+  await dialog.getByLabel('Je confirme le retrait des taux').check();
+  await confirm.click();
+  await save();
+  const removed = await load();
+  expect(removed.fuelRates).toBeUndefined();
+  expect(removed.lines.every((l) => l.fuelAmountCents == null)).toBe(true);
+  expect(await load(other.id)).toEqual(untouched);
+});
+
+test('garde le carburant hebdomadaire, le voyage en double et le bon sur le dimanche du quart de nuit', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Nuit ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Transport de nuit',
+    hourlyRateCents: 12000,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+  });
+  const sunday = '2026-12-06';
+  const monday = '2026-12-07';
+  await read<Project>(
+    page.request.patch('/api/projects/' + project.id, {
+      headers,
+      data: {
+        expectedUpdatedAt: project.updatedAt,
+        doubleTripRateBps: 2500,
+        doubleTripEffectiveFrom: monday,
+      },
+    }),
+  );
+  const create = (workDate: string, expectedRateBps: number) =>
+    post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: project.id,
+      lines: [
+        {
+          description: 'Transport A',
+          workPeriod: { startTime: '19:00', endTime: '07:00', endsNextDay: true, lunchMinutes: 30 },
+          workTicket: { truck: 'A', workDate },
+          unitPriceCents: 12000,
+          quantity: 11.5,
+          doubleTrip: { minutes: 150, expectedRateBps },
+        },
+      ],
+    });
+  const draft = await create(sunday, 2000);
+  const other = await create(monday, 2500);
+  const load = (id: string) => read<Invoice>(page.request.get('/api/invoices/' + id, { headers }));
+  const untouched = await load(other.id);
+  expect(untouched.lines[0]?.doubleTrip?.amountCents).toBe(7500);
+  const path = '/api/invoices/' + draft.id;
+  const file = await scan('A', 'dimanche.pdf', { number: 'N182', duration: '11 h 30' });
+  const [attachment] = await read<InvoiceAttachment[]>(
+    page.request.post(path + '/attachments', { headers, multipart: { file } }),
+  );
+  await page.goto('/invoices/' + draft.id);
+  const { menu, weekly, dialog, input, confirm, save, pdf } = fuelControls(page);
+  await menu();
+  await weekly.check();
+  await expect(dialog).toContainText('1 jour · 1 service');
+  await input.fill('18');
+  await expect(dialog).toContainText('248,40 $');
+  await confirm.click();
+  await page.locator('#work-number-0').fill('N182');
+  await page.getByLabel('Pièce jointe du bon').selectOption(attachment!.id);
+  await save();
+  await page.reload();
+  const saved = await load(draft.id);
+  expect(saved.attachments).toHaveLength(1);
+  expect(saved).toMatchObject({
+    fuelRates: [{ workDate: sunday, rateBps: 1800 }],
+    subtotalCents: 168840,
+    lines: [
+      {
+        id: draft.lines[0]!.id,
+        quantity: 11.5,
+        amountCents: 138000,
+        fuelAmountCents: 24840,
+        workTicket: { truck: 'A', workDate: sunday, number: 'N182', attachmentId: attachment!.id },
+        doubleTrip: { minutes: 150, rateBps: 2000, amountCents: 6000 },
+      },
+    ],
+  });
+  await expect(page.getByRole('row').filter({ hasText: 'Transport A' })).toContainText('11 h 30');
+  await expect(
+    page.getByRole('row').filter({ hasText: 'Voyage en double · A · 2026-12-06' }),
+  ).toContainText('60,00 $');
+  await expect(
+    page.getByRole('row').filter({ hasText: 'Surcharge carburant · A · 2026-12-06' }),
+  ).toContainText('248,40 $');
+  const rows = await pdf();
+  expect(
+    rows.filter(([label]) => /^(Transport A|Voyage en double|Surcharge carburant)/.test(label!)),
+  ).toEqual([
+    ['Transport A', '11 h 30', '120,00 $', '1 380,00 $'],
+    ['Voyage en double · A · 2026-12-06', '2 h 30', '20 %', '60,00 $'],
+    ['Surcharge carburant · A · 2026-12-06', '18 %', '248,40 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '1 688,40 $']);
+  expect(await load(other.id)).toEqual(untouched);
 });
