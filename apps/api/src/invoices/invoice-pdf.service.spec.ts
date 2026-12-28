@@ -100,7 +100,7 @@ describe('InvoicePdfService', () => {
       description: 'Transport ' + truck,
       quantity: 9,
       workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
-      workTicket: { truck, workDate: '2026-12-14' },
+      workTicket: { truck, workDate: '2026-12-14', number: '0142' },
       unitPriceCents: index ? 12500 : 13273,
       amountCents: index ? 112500 : 119457,
       doubleTrip: { minutes: index ? 120 : 180, rateBps: 2000, amountCents: index ? 5000 : 7964 },
@@ -118,9 +118,13 @@ describe('InvoicePdfService', () => {
     );
     const rows = firstPageTextRows(pdf);
     const first = rows.findIndex(([label]) => label === 'Transport A');
-    expect(rows.slice(first, first + 4)).toEqual([
+    expect(rows.slice(first - 2, first + 6)).toEqual([
+      ['Chauffeur-propriétaire — plaque A'],
+      ['2026-12-14   ·   07:00–16:30   ·   Lunch 30 min   ·   Bon 0142'],
       ['Transport A', '9 h 00', '132,73 $', '1 194,57 $'],
       ['Voyage en double · A · 2026-12-14', '3 h 00', '20 %', '79,64 $'],
+      ['Chauffeur-propriétaire — plaque B'],
+      ['2026-12-14   ·   07:00–16:30   ·   Lunch 30 min   ·   Bon 0142'],
       ['Transport B', '9 h 00', '125,00 $', '1 125,00 $'],
       ['Voyage en double · B · 2026-12-14', '2 h 00', '20 %', '50,00 $'],
     ]);
@@ -156,7 +160,11 @@ describe('InvoicePdfService', () => {
         },
       };
       const pdf = await new InvoicePdfService().generate({ ...invoice, lines: [line] }, issuer);
-      expect(firstPageTextRows(pdf).filter((row) => row[0] === line.description)).toEqual([
+      const rows = firstPageTextRows(pdf);
+      expect(rows).toContainEqual([
+        `${workDate}   ·   19:00–07:00 (lendemain)   ·   Lunch 30 min   ·   Bon N41`,
+      ]);
+      expect(rows.filter((row) => row[0] === line.description)).toEqual([
         [line.description, duration, '132,75 $', amount],
       ]);
     },
@@ -206,6 +214,7 @@ describe('InvoicePdfService', () => {
       /Remarques.*No TPS : 123456789RT0001.*No TVQ : 1234567890TQ0001.*Notes : Merci/,
     );
     expect(cells).toContain('Consultation');
+    expect(text).not.toMatch(/Chauffeur-propriétaire|Lunch|Bon /);
     expect(text.indexOf('Consultation')).toBeLessThan(text.indexOf('Remarques'));
     for (const total of [
       ['Sous-total', '100,00 $'],
@@ -315,6 +324,95 @@ describe('InvoicePdfService', () => {
     );
   });
 
+  it('garde chaque bon de la semaine dense avec ses montants aux bonnes positions sur une page', async () => {
+    const lines: Invoice['lines'] = [];
+    const expected: string[][] = [];
+    const fuelRates = [1700, 1800, 1800, 1900, 1800].map((rateBps, i) => ({
+      rateBps,
+      workDate: `2026-12-${String(i + 7).padStart(2, '0')}`,
+    }));
+    for (const truck of ['FIC-A', 'FIC-B']) {
+      const a = truck === 'FIC-A';
+      const endTime = a ? '16:30' : '15:30';
+      expected.push([`Chauffeur-propriétaire — plaque ${truck}`]);
+      for (const [i, { workDate, rateBps }] of fuelRates.entries()) {
+        const number = `184${truck.at(-1)}${i + 1}`;
+        const double = i === 0 || i === 3;
+        const fuel = a ? [19125, 20250, 20250, 21375, 20250] : [19040, 20160, 20160, 21280, 20160];
+        lines.push({
+          id: number,
+          description: 'Service 12 roues',
+          workPeriod: { startTime: '07:00', endTime, lunchMinutes: 30 },
+          workTicket: { truck, workDate, number },
+          quantity: a ? 9 : 8,
+          unitPriceCents: a ? 12500 : 14000,
+          amountCents: a ? 112500 : 112000,
+          fuelAmountCents: fuel[i]!,
+          ...(double && {
+            doubleTrip: { minutes: a ? 180 : 120, rateBps: 2000, amountCents: a ? 7500 : 5600 },
+          }),
+        });
+        expected.push(
+          [`${workDate}   ·   07:00–${endTime}   ·   Lunch 30 min   ·   Bon ${number}`],
+          [
+            'Service 12 roues',
+            ...(a ? ['9 h 00', '125,00 $', '1 125,00 $'] : ['8 h 00', '140,00 $', '1 120,00 $']),
+          ],
+        );
+        if (double)
+          expected.push([
+            `Voyage en double · ${truck} · ${workDate}`,
+            a ? '3 h 00' : '2 h 00',
+            '20 %',
+            a ? '75,00 $' : '56,00 $',
+          ]);
+        expected.push([
+          `Surcharge carburant · ${truck} · ${workDate}`,
+          `${rateBps / 100} %`,
+          (a
+            ? ['191,25 $', '202,50 $', '202,50 $', '213,75 $', '202,50 $']
+            : ['190,40 $', '201,60 $', '201,60 $', '212,80 $', '201,60 $'])[i]!,
+        ]);
+      }
+    }
+    const totals = { subtotalCents: 1350750, gstCents: 67538, qstCents: 134737, totalCents: 1553025 };
+    const pages = pageTextRows(await new InvoicePdfService().generate(
+      { ...invoice, ...totals, lines, fuelRates },
+      { ...issuer, addressLine: '10 rue Exemple', phone: '514 555-0100' },
+    ));
+    expect(pages).toHaveLength(1);
+    const rows = pages[0]!;
+    const start = rows.findIndex(({ cells }) => cells[0] === 'Description') + 1;
+    const end = rows.findIndex(({ cells }) => cells[0] === 'Remarques');
+    expect(rows.slice(start, end).map(({ cells }) => cells)).toEqual(expected);
+    for (let i = start; i <= end; i++) {
+      expect(rows[i - 1]!.baseline - rows[i]!.baseline).toBeGreaterThanOrEqual(9);
+    }
+    expect(rows.map(({ cells }) => cells)).toContainEqual(['Total', '15 530,25 $']);
+  });
+
+  it('sépare les lignes libres et répète le camion après pagination, sans inventer de bon', async () => {
+    const service = {
+      ...invoice.lines[0]!,
+      workTicket: { truck: 'FIC-A', workDate: '2026-12-07' },
+      description: 'Transport à la tonne',
+    };
+    const lines = [service, ...invoice.lines, ...Array.from({ length: 30 }, () => service)];
+    const pages = pageTextRows(
+      await new InvoicePdfService().generate({ ...invoice, lines }, issuer),
+    );
+    expect(pages.length).toBeGreaterThan(1);
+    const title = 'Chauffeur-propriétaire — plaque FIC-A';
+    const cells = pages.flat().flatMap((row) => row.cells);
+    const free = cells.indexOf('Consultation');
+    expect(cells.slice(free, free + 6)).toEqual([
+      'Consultation', '2', '50,00 $', '100,00 $', title, '2026-12-07',
+    ]);
+    expect(cells.join(' ')).not.toMatch(/Bon |Lunch/);
+    const continuation = pages[1]!.slice(0, 3).map((row) => row.cells[0]);
+    expect(continuation).toEqual(['Description', title, '2026-12-07']);
+  });
+
   it('saute sous la description la plus haute et répète les colonnes après un saut de page', async () => {
     const lines = Array.from({ length: 48 }, (_, index) => ({
       ...invoice.lines[0]!,
@@ -342,10 +440,12 @@ describe('InvoicePdfService', () => {
     expect(observed).toEqual(lines.map((line) => line.description));
   });
 
-  it('laisse une très longue description et les notes se poursuivre sur les pages suivantes', async () => {
+  it.each([false, true])('pagine la description et les notes longues (intervention : %s)', async (structured) => {
     const description = Array.from({ length: 90 }, (_, i) => `D${i}`).join('\n');
     const notes = Array.from({ length: 100 }, (_, i) => `Note ${i}`).join('\n');
-    const lines = [{ ...invoice.lines[0]!, description }, ...invoice.lines];
+    const ticket = { truck: 'NORD', workDate: '2026-12-07' };
+    const line = { ...invoice.lines[0]!, description, ...(structured && { workTicket: ticket }) };
+    const lines = [line, ...invoice.lines];
     const pages = pageTextRows(
       await new InvoicePdfService().generate(
         { ...invoice, lines, notes },
@@ -388,7 +488,10 @@ describe('InvoicePdfService', () => {
 
   it('génère un PDF valide pour une facture payée', async () => {
     const payee: Invoice = { ...invoice, status: 'PAYEE', paidAt: '2026-03-01T00:00:00.000Z', paymentMethod: 'CHEQUE' };
-    const buf = await new InvoicePdfService().generate(payee, issuer);
-    expect(buf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    const buf = await new InvoicePdfService().generate({
+      ...payee,
+      lines: [{ ...invoice.lines[0]!, workTicket: { truck: 'NORD', workDate: '2026-02-01' } }],
+    }, issuer);
+    expect(firstPageTextRows(buf).flat()).toContain('Payée le 2026-03-01 par Chèque');
   });
 });

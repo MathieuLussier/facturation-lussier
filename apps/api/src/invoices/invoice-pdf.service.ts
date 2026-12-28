@@ -13,6 +13,7 @@ import {
   formatCents,
   type Invoice,
   type InvoiceStatus,
+  type InvoiceLine,
   type IssuerProfile,
   type PaymentMethod,
 } from '@facturation/core';
@@ -48,6 +49,20 @@ function resolveLogoPath(issuer: IssuerProfile | null): string | null {
   }
   const fallback = path.join(__dirname, 'logo.png');
   return fs.existsSync(fallback) ? fallback : null;
+}
+
+function interventionDetails({ workTicket, workPeriod }: InvoiceLine): string {
+  if (!workTicket) return '';
+  const parts = [workTicket.workDate];
+  if (workPeriod) {
+    const { startTime, endTime, endsNextDay, lunchMinutes } = workPeriod;
+    parts.push(
+      `${startTime}–${endTime}${endsNextDay ? ' (lendemain)' : ''}`,
+      `Lunch ${lunchMinutes} min`,
+    );
+  }
+  if (workTicket.number) parts.push(`Bon ${workTicket.number}`);
+  return parts.join('   ·   ');
 }
 
 @Injectable()
@@ -92,8 +107,13 @@ export class InvoicePdfService {
     issuerLines.forEach((l) => doc.text(l));
     doc.fillColor('#000000');
 
+    // En présence de bons, partager la largeur sous le logo entre les
+    // références de la facture et le client pour libérer de la hauteur.
+    const sideBySide = invoice.lines.some((line) => line.workTicket);
     // Titre (référence officielle « FAC-AAAA-NNNN » ou « BROUILLON » si non finalisée)
     doc.moveDown(1.2);
+    if (sideBySide && logoPath) doc.y = Math.max(doc.y, 130);
+    const titleTop = doc.y;
     doc
       .font('Helvetica-Bold')
       .fontSize(16)
@@ -105,8 +125,13 @@ export class InvoicePdfService {
       doc.text(`Échéance : ${invoice.dueDate.slice(0, 10)}`);
     }
     if (invoice.status === 'PAYEE' && invoice.paidAt) {
-      const mode = invoice.paymentMethod ? ` par ${PAYMENT_METHOD_LABEL[invoice.paymentMethod]}` : '';
-      doc.fillColor('#157347').text(`Payée le ${invoice.paidAt.slice(0, 10)}${mode}`).fillColor('#555555');
+      const mode = invoice.paymentMethod
+        ? ` par ${PAYMENT_METHOD_LABEL[invoice.paymentMethod]}`
+        : '';
+      doc
+        .fillColor('#157347')
+        .text(`Payée le ${invoice.paidAt.slice(0, 10)}${mode}`)
+        .fillColor('#555555');
     }
     if (isInvoiceOverdue(invoice, civilDay)) {
       doc
@@ -119,7 +144,13 @@ export class InvoicePdfService {
     doc.fillColor('#000000');
 
     // Client
-    doc.moveDown(1);
+    const titleBottom = doc.y;
+    if (sideBySide) {
+      doc.x = 295;
+      doc.y = titleTop;
+    } else {
+      doc.moveDown(1);
+    }
     doc.font('Helvetica-Bold').fontSize(11).text('Facturé à :');
     doc.font('Helvetica').fontSize(10).fillColor('#333333');
     if (invoice.client) {
@@ -146,6 +177,11 @@ export class InvoicePdfService {
       doc.text(`Projet : ${invoice.project.name}`);
     }
     doc.fillColor('#000000');
+
+    if (sideBySide) {
+      doc.x = doc.page.margins.left;
+      doc.y = Math.max(doc.y, titleBottom);
+    }
 
     // Lignes
     doc.moveDown(1.2);
@@ -185,7 +221,13 @@ export class InvoicePdfService {
     const summaryHeight = totalsHeight + 8 + legalHeight;
 
     doc.fontSize(9);
-    const makeRow = (description: string, quantity: string, rate: string, amountCents: number) => {
+    const makeRow = (
+      description: string,
+      quantity: string,
+      rate: string,
+      amountCents: number,
+      indent = 0,
+    ) => {
       const numbers = [quantity, rate, formatCents(amountCents)];
       const cells = numberColumns.map((column, index) => ({ ...column, text: numbers[index]! }));
       const numberHeight = Math.max(
@@ -193,13 +235,22 @@ export class InvoicePdfService {
       );
       const rowHeight = Math.max(
         numberHeight,
-        doc.heightOfString(description, { width: descriptionWidth }),
+        doc.heightOfString(description, { width: descriptionWidth - indent }),
       );
-      return { description, cells, numberHeight, rowHeight };
+      return { description, cells, numberHeight, rowHeight, indent };
     };
-    const rows = invoice.lines.flatMap((l) => {
+    // Une intervention conserve ses propres suppléments, même si deux bons
+    // ont le même numéro. Garder l'ordre des lignes et interrompre le bloc
+    // camion dès qu'une ligne libre intervient.
+    const groups = invoice.lines.map((l, index) => {
       const quantity = formatInvoiceLineQuantity(l);
-      const base = makeRow(l.description, quantity, formatCents(l.unitPriceCents), l.amountCents);
+      const base = makeRow(
+        l.description,
+        quantity,
+        formatCents(l.unitPriceCents),
+        l.amountCents,
+        l.workTicket ? 8 : 0,
+      );
       const rows = [base];
       if (l.doubleTrip && l.workTicket) {
         rows.push(
@@ -208,44 +259,88 @@ export class InvoicePdfService {
             formatBillableMinutes(l.doubleTrip.minutes),
             formatDoubleTripRate(l.doubleTrip.rateBps),
             l.doubleTrip.amountCents,
+            20,
           ),
         );
       }
       const fuel = savedFuel(l, invoice.fuelRates);
-      if (fuel) rows.push(makeRow(fuel.description, '', fuel.rate, fuel.amountCents));
-      return rows;
+      if (fuel) rows.push(makeRow(fuel.description, '', fuel.rate, fuel.amountCents, 20));
+      const truck = l.workTicket?.truck;
+      const previous = invoice.lines[index - 1]?.workTicket?.truck;
+      const title = truck ? `Chauffeur-propriétaire — plaque ${truck}` : '';
+      const details = interventionDetails(l);
+      doc.font('Helvetica-Bold');
+      const titleHeight = title ? doc.heightOfString(title, { width: 490 }) + 4 : 0;
+      const detailsHeight = details ? doc.heightOfString(details, { width: 500 }) : 0;
+      doc.font('Helvetica');
+      const separator = !truck && previous ? 4 : 0;
+      const startsTruck = truck !== previous;
+      const height =
+        (startsTruck ? titleHeight : 0) +
+        separator +
+        detailsHeight +
+        rows.reduce((sum, row) => sum + row.rowHeight, 0);
+      return { rows, title, titleHeight, details, detailsHeight, height, separator, startsTruck };
     });
 
-    // Réduire seulement l'espace entre les rangées si cela permet de garder
-    // les totaux et les mentions sur la même page, à taille de texte constante.
-    const rowsHeight = rows.reduce((sum, row) => sum + row.rowHeight, 0);
-    const freeSpace = pageBottom - doc.y - headerHeight - rowsHeight - summaryHeight;
-    const rowGap = freeSpace < 2 * rows.length && freeSpace >= rows.length ? 1 : 2;
+    // Réduire uniquement les espaces, jamais la taille des caractères.
+    const height = groups.reduce((sum, group) => sum + group.height, 0);
+    const gaps = groups.reduce(
+      (sum, group) => sum + group.rows.length + Number(!!group.details),
+      0,
+    );
+    const freeSpace = pageBottom - doc.y - headerHeight - height - summaryHeight;
+    const rowGap = freeSpace < 2 * gaps && freeSpace >= gaps ? 1 : 2;
+    const freshRowSpace = pageBottom - doc.page.margins.top - headerHeight;
     let needsHeader = true;
-    for (const { description, cells, numberHeight, rowHeight } of rows) {
-      // Une description peut dépasser une page à elle seule (retours de ligne explicites).
-      const freshRowSpace = pageBottom - doc.page.margins.top - headerHeight;
-      const needed = rowHeight > freshRowSpace ? numberHeight : rowHeight;
+    for (const group of groups) {
+      const { rows, title, titleHeight, details, detailsHeight, separator, startsTruck } = group;
+      // Reporter tout le groupe ensemble s'il tient sur une page neuve.
+      const groupHeight = group.height + rowGap * (rows.length - (details ? 0 : 1));
+      const freshHeight = groupHeight + (startsTruck ? 0 : titleHeight);
+      const needed =
+        freshHeight <= freshRowSpace
+          ? groupHeight
+          : (startsTruck ? titleHeight : 0) + detailsHeight + rowGap + rows[0]!.numberHeight;
       if (doc.y + (needsHeader ? headerHeight : 0) + needed > pageBottom) {
         doc.addPage();
         needsHeader = true;
       }
-      if (needsHeader) {
-        drawHeader();
-        needsHeader = false;
+      if (needsHeader) drawHeader();
+      if (title && (startsTruck || needsHeader)) {
+        const top = doc.y;
+        doc.rect(50, top, 500, titleHeight).fill('#e6edf3');
+        doc
+          .font('Helvetica-Bold')
+          .fillColor('#20364a')
+          .text(title, 55, top + 2, { width: 490 });
+        doc.y = top + titleHeight;
       }
-      const y = doc.y;
-      const page = doc.page;
-      // Tracer les nombres au début du service avant de laisser couler la description.
-      for (const { text, x, width } of cells) {
-        doc.text(text, x, y, { width, align: 'right' });
+      if (details) {
+        doc.font('Helvetica-Bold').fillColor('#333333').text(details, 50, doc.y, { width: 500 });
+        doc.y += rowGap;
+      } else if (separator && !needsHeader) {
+        doc.moveTo(50, doc.y).lineTo(550, doc.y).strokeColor('#cccccc').stroke();
+        doc.y += separator;
       }
-      // PDFKit peut ajouter une page au milieu du texte. L'en-tête y avance
-      // le curseur avant la reprise de la description, sans découper la chaîne.
-      doc.on('pageAdded', drawHeader);
-      doc.text(description, 50, y, { width: descriptionWidth });
-      doc.off('pageAdded', drawHeader);
-      doc.y = (doc.page === page ? y + rowHeight : doc.y) + rowGap;
+      needsHeader = false;
+      doc.font('Helvetica').fillColor('#000000');
+      for (const { description, cells, rowHeight, numberHeight, indent } of rows) {
+        // Une description exceptionnelle peut s'étendre sur plusieurs pages.
+        if (doc.y + numberHeight > pageBottom) {
+          doc.addPage();
+          drawHeader();
+        }
+        const y = doc.y;
+        const page = doc.page;
+        for (const { text, x, width } of cells) {
+          doc.text(text, x, y, { width, align: 'right' });
+        }
+        doc.on('pageAdded', drawHeader);
+        doc.text(description, 50 + indent, y, { width: descriptionWidth - indent });
+        doc.off('pageAdded', drawHeader);
+        doc.y = (doc.page === page ? y + rowHeight : doc.y) + rowGap;
+      }
     }
 
     // Éviter une dernière page réservée aux seules mentions légales.
