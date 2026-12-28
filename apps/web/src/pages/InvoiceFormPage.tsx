@@ -44,6 +44,7 @@ import {
   readWorkPeriod,
   type WorkPeriodDraft,
 } from './invoices/OvernightFields';
+import { workWeekDates } from './invoices/work-week';
 import { FuelDialog } from './invoices/FuelDialog';
 import { WorkDaysDialog } from './invoices/WorkDaysDialog';
 import { DoubleTripFields } from './invoices/DoubleTripFields';
@@ -139,22 +140,6 @@ function addDays(baseYmd: string, days: number): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-function workWeekDates(base: string): string[] {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return [];
-  // Une journée de travaux est une date civile, même si le fuseau a sauté ce jour.
-  const day = new Date(base + 'T00:00:00Z');
-  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
-  const dates: string[] = [];
-  for (let i = 0; i < 7; i++) {
-    const year = day.getUTCFullYear();
-    // La validation ISO stricte de workDate dans l’API accepte les années 0100 à 9999.
-    if (!Number.isFinite(year) || year < 100 || year > 9999) return [];
-    dates.push(day.toISOString().slice(0, 10));
-    day.setUTCDate(day.getUTCDate() + 1);
-  }
-  return dates;
-}
-
 export function InvoiceFormPage() {
   const { id } = useParams<{ id?: string }>();
   return <InvoiceForm key={id ?? 'new'} id={id} />;
@@ -166,6 +151,7 @@ type InvoiceFormProps =
       id?: never;
       embedded: {
         invoice: Invoice;
+        openFuel?: boolean;
         attachments?: Invoice['attachments'];
         onSaved: (invoice: Invoice) => void;
         onCancel: () => void;
@@ -194,7 +180,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [dueChoiceChanged, setDueChoiceChanged] = useState(false);
   const [notes, setNotes] = useState('');
   const [fuelRates, setFuelRates] = useState<FuelRate[]>([]);
-  const [fuelDay, setFuelDay] = useState<string | null>(null);
+  const [fuelDialog, setFuelDialog] = useState<{ workDate?: string; fromMenu?: boolean } | null>(
+    embedded?.openFuel ? { fromMenu: true } : null,
+  );
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
@@ -675,7 +663,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   };
 
   return (
-    <div className="space-y-6" inert={rateDialog !== null || workWeek !== null || fuelDay !== null}>
+    <div className="space-y-6" inert={rateDialog !== null || workWeek !== null || fuelDialog !== null}>
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-brand bg-surface-2 px-4 py-3">
           <h1 ref={editHeading} tabIndex={-1} className="text-xl font-bold tracking-tight">
@@ -1013,7 +1001,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 {l.workPeriod && l.workTicket?.workDate && l.workTicket.truck.trim() && (
                   <div className="col-span-12 flex flex-wrap items-center gap-3 text-sm">
                     {canAddDays && (
-                      <Button type="button" variant="secondary" size="sm" onClick={() => setFuelDay(l.workTicket!.workDate)}>
+                      <Button type="button" variant="secondary" size="sm" onClick={() => setFuelDialog({ workDate: l.workTicket!.workDate })}>
                         {activeRates.some((r) => r.workDate === l.workTicket?.workDate && r.rateBps)
                           ? 'Modifier la surcharge carburant'
                           : 'Ajouter une surcharge carburant'}
@@ -1103,6 +1091,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                   Ajouter des journées
                 </Button>
               )}
+              {canAddDays && (
+                <Button type="button" variant="secondary" size="sm" onClick={() => setFuelDialog({})}>
+                  Ajouter une surcharge carburant
+                </Button>
+              )}
             </div>
           </fieldset>
         </Card>
@@ -1156,15 +1149,20 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               : 'Créer la facture'}
         </Button>
       </form>
-      {fuelDay && canAddDays && (
+      {fuelDialog && canAddDays && (
         <FuelDialog
-          workDate={fuelDay}
+          initialDate={fuelDialog.workDate}
           services={services}
-          rateBps={activeRates.find((r) => r.workDate === fuelDay)?.rateBps}
-          onCancel={() => setFuelDay(null)}
-          onConfirm={(rateBps) => {
-            setFuelRates((prev) => [...prev.filter((r) => r.workDate !== fuelDay), { workDate: fuelDay, rateBps }]);
-            setFuelDay(null);
+          hasUndatedHours={displayedLines.some((line) => line.workPeriod && !line.workTicket?.workDate)}
+          rates={activeRates}
+          onCancel={() => {
+            setFuelDialog(null);
+            if (fuelDialog.fromMenu) embedded?.onCancel();
+          }}
+          onConfirm={(changes) => {
+            const changed = new Set(changes.map((r) => r.workDate));
+            setFuelRates((prev) => [...prev.filter((r) => !changed.has(r.workDate)), ...changes]);
+            setFuelDialog(null);
             setError('');
           }}
         />

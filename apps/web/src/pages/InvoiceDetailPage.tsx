@@ -64,7 +64,10 @@ export function InvoiceDetailPage() {
   const { notify } = useToast();
   const confirm = useConfirm();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
-  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [editingInvoice, setEditingInvoice] = useState<{
+    invoice: Invoice;
+    openFuel: boolean;
+  } | null>(null);
   const [preview, setPreview] = useState<{
     line?: InvoiceLine;
     invoiceId: string;
@@ -295,7 +298,7 @@ export function InvoiceDetailPage() {
     };
   }, [id]);
 
-  const invoiceToEdit = editingInvoice?.id === id ? editingInvoice : null;
+  const invoiceToEdit = editingInvoice && editingInvoice.invoice.id === id ? editingInvoice.invoice : null;
   const staleInvoice = staleSince?.id === id ? staleSince : null;
   const refreshing =
     staleInvoice !== null &&
@@ -305,14 +308,14 @@ export function InvoiceDetailPage() {
   const refreshInvoice = (): void => setRefreshAttempt((attempt) => attempt + 1);
 
   const closeEditing = (invoiceId: string): void => {
-    setEditingInvoice((current) => (current?.id === invoiceId ? null : current));
+    setEditingInvoice((current) => (current?.invoice.id === invoiceId ? null : current));
     if (staleInvoice?.id === invoiceId) refreshInvoice();
   };
   const markInvoiceStale = (invoiceId: string): void => {
     setStaleSince({ id: invoiceId, attempt: refreshAttempt });
     setSendModal((current) => ({ ...current, open: false }));
   };
-  const startEditing = async (): Promise<void> => {
+  const startEditing = async (openFuel = false): Promise<void> => {
     if (
       !invoice?.editable ||
       invoice.id !== id ||
@@ -344,7 +347,11 @@ export function InvoiceDetailPage() {
         notify('Cette facture ne peut plus être modifiée.', 'error');
         return;
       }
-      setEditingInvoice(latest);
+      if (openFuel && (latest.status !== 'BROUILLON' || !latest.projectId)) {
+        notify('La surcharge nécessite un brouillon avec chantier.', 'error');
+        return;
+      }
+      setEditingInvoice({ invoice: latest, openFuel });
     } catch (err) {
       if (request.signal.aborted) return;
       markInvoiceStale(invoice.id);
@@ -479,6 +486,7 @@ export function InvoiceDetailPage() {
                 onRecordPayment={() => setPaymentModalOpen(true)}
                 onCancelInvoice={() => void handleCancel()}
                 onEdit={() => void startEditing()}
+                onAddFuel={invoiceToEdit ? undefined : () => void startEditing(true)}
                 onSend={() => openEmailComposer('send')}
                 onRemind={() => openEmailComposer('remind')}
                 onDownloadPdf={() => void downloadPdf()}
@@ -553,6 +561,7 @@ export function InvoiceDetailPage() {
               key={invoiceToEdit.id}
               embedded={{
                 invoice: invoiceToEdit,
+                openFuel: editingInvoice?.openFuel,
                 attachments: invoice.attachments,
                 onSaved: finishEditing,
                 onCancel: () => closeEditing(invoiceToEdit.id),

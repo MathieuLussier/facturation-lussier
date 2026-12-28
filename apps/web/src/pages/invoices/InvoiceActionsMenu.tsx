@@ -6,6 +6,7 @@ import {
   BadgeCheck,
   Bell,
   Download,
+  Fuel,
   Pencil,
   Send,
   Settings,
@@ -23,6 +24,7 @@ interface InvoiceActionsMenuProps {
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
   onEdit: () => void;
+  onAddFuel?: () => void;
   onSend: () => void;
   onRemind: () => void;
   onDownloadPdf: () => void;
@@ -69,6 +71,7 @@ export function InvoiceActionsMenu({
   onRecordPayment,
   onCancelInvoice,
   onEdit,
+  onAddFuel,
   onSend,
   onRemind,
   onDownloadPdf,
@@ -124,6 +127,11 @@ export function InvoiceActionsMenu({
           {invoice.editable && (
             <MenuItem onClick={run(onEdit)} icon={Pencil} disabled={editDisabled}>
               Modifier
+            </MenuItem>
+          )}
+          {onAddFuel && invoice.editable && invoice.status === 'BROUILLON' && invoice.projectId && (
+            <MenuItem onClick={run(onAddFuel)} icon={Fuel} disabled={editDisabled}>
+              Ajouter une surcharge carburant
             </MenuItem>
           )}
           {canSend && (

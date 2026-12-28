@@ -666,6 +666,40 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       }
     });
 
+    it('valide toutes les dates sous une seule révision et ne facture aucune partie en cas de refus', async () => {
+      const tomorrow = { ...service, workTicket: { truck: 'B', workDate: next } };
+      const draft = (await create([service, tomorrow, manual]).expect(201)).body as Invoice;
+      const lines = [service, tomorrow, manual].map((line, i) => ({
+        ...line,
+        id: draft.lines[i]!.id,
+      }));
+      const second = { ...fuel, workDate: next };
+      const save = (fuelRates: object[]) => edit(draft, { projectId, lines, fuelRates });
+      for (const invalid of [
+        fuel,
+        { ...second, workDate: '2026-12-18' },
+        { ...second, amountCents: 1 },
+        { ...second, rateBps: -1 },
+      ]) {
+        await save([fuel, invalid]).expect(400);
+      }
+      await edit(draft, {
+        projectId,
+        lines: [...lines, tomorrow],
+        fuelRates: [fuel, second],
+      }).expect(400);
+      expect(await read(draft.id)).toEqual(draft);
+
+      const rates = [fuel, second];
+      const concurrent = await Promise.all([save(rates), save(rates)]);
+      expect(concurrent.map((r) => r.status).sort()).toEqual([200, 409]);
+      const reopened = await read(draft.id);
+      expect(reopened.fuelRates).toEqual(rates);
+      expect(reopened.lines.map((l) => l.fuelAmountCents)).toEqual([21502, 21502, undefined]);
+      await save(rates.map((r) => ({ ...r, rateBps: 0 }))).expect(409);
+      expect(await read(draft.id)).toEqual(reopened);
+    });
+
     it('rejette les données incohérentes, les montants fournis et les journées ambiguës', async () => {
       const draft = (await create([service]).expect(201)).body as Invoice;
       const a = { ...service, id: draft.lines[0]!.id };
