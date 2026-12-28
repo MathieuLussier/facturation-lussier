@@ -150,6 +150,8 @@ export interface Invoice extends InvoiceTotals {
   editable?: boolean;
   /** Correction financière du carburant disponible sur la fiche envoyée. */
   canCorrectFuel?: boolean;
+  /** Le montant courant diffère du dernier total accepté connu. */
+  reminderRequiresResend?: boolean;
   lines: InvoiceLine[];
   /** Pièces jointes (présentes dans le détail). */
   attachments?: InvoiceAttachment[];
@@ -268,6 +270,8 @@ export interface SendInvoiceRequest {
   firstSendPreview?: string;
   /** Version des données du PDF consulté dans le composeur de renvoi. */
   resendPreview?: string;
+  /** Total utilisé pour composer le rappel, avant un éventuel renvoi concurrent. */
+  expectedReminderTotalCents?: number;
   to: string;
   subject: string;
   body?: string;

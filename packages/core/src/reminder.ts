@@ -1,6 +1,9 @@
 import { formatCents, type Invoice } from './invoice';
 import type { IssuerProfile } from './issuer';
 
+export const REMINDER_REQUIRES_RESEND =
+  'Le montant a changé. Renvoyez la facture corrigée avec succès avant d’envoyer un rappel.';
+
 export const REMINDER_VARIABLES = [
   '{{nom_client}}',
   '{{numero_facture}}',

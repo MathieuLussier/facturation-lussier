@@ -220,6 +220,10 @@ export function canCorrectFuel(row: InvoiceRow): boolean {
   );
 }
 
+export function reminderRequiresResend(totalCents: number, acceptedCents?: number | null): boolean {
+  return acceptedCents != null && acceptedCents !== totalCents;
+}
+
 /** Mappe une ligne Prisma (avec relations) vers le type `Invoice` partagé. */
 export function toInvoice(row: InvoiceRow): Invoice {
   const reservation = row.status === 'BROUILLON' ? row.emailReservation : null;
@@ -268,6 +272,9 @@ export function toInvoice(row: InvoiceRow): Invoice {
     ...(row.emailReservation?.resendDueDate && { resendFinalizationPending: true }),
     ...(row.emailReservation !== undefined && {
       canCorrectFuel: canCorrectFuel(row),
+      ...(reminderRequiresResend(row.totalCents, row.emailTrace?.lastSuccessTotalCents) && {
+        reminderRequiresResend: true,
+      }),
       emailNeedsVerification: emailSendBlocked && !!reservation?.needsVerification,
       emailSendBlocked,
       reservedReference: reservation?.reference ?? null,

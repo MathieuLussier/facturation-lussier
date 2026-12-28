@@ -96,6 +96,16 @@ function renderList(...responses: Promise<Response>[]) {
   return { reads, sends, templates };
 }
 
+it('demande un renvoi corrigé depuis En retard en se fiant au détail relu', async () => {
+  const corrected = { ...a, reminderRequiresResend: true };
+  const { sends } = renderList(Promise.resolve(detail(corrected, 'A')));
+  await open('A');
+  expect((await screen.findByRole('alert')).textContent).toMatch(/montant a changé.*facture corrigée/);
+  expect(button('Envoyer').hasAttribute('disabled')).toBe(true);
+  fireEvent.click(button('Envoyer'));
+  expect(sends).toEqual([]);
+});
+
 it.each([true, false])(
   'ignore la première lecture A après A → B → A (nouveau bon lié : %s)',
   async (linked) => {

@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type InvoiceEmailReservation } from '@prisma/client';
 import {
   formatCents,
+  REMINDER_REQUIRES_RESEND,
   reminderError,
   renderReminder,
   isInvoiceOverdue,
@@ -30,7 +31,7 @@ import {
 } from '../mail/mail.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering.service';
-import { INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { INCLUDE_FULL, reminderRequiresResend, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import { firstSendDueDate } from './first-send-due-date';
 import { attachmentAbsPath } from './attachments/attachment-storage';
@@ -154,9 +155,12 @@ function defaultSendBody(invoice: Invoice): string {
   );
 }
 
-function assertReminderEligible(
-  invoice: Pick<Invoice, 'status' | 'totalCents' | 'paymentMethod'> & { paidAt: string | Date | null },
-): void {
+type ReminderState = Pick<
+  MailingInvoice,
+  'status' | 'totalCents' | 'paymentMethod' | 'lastSuccessTotalCents'
+> & { paidAt: string | Date | null };
+
+function assertReminderEligible(invoice: ReminderState, expectedTotalCents?: number): void {
   // L’encaissement actuel règle toujours le total de la facture.
   let reason: string;
   if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
@@ -167,6 +171,14 @@ function assertReminderEligible(
     reason = 'Cette facture n’a pas encore été envoyée.';
   } else if (invoice.totalCents <= 0) {
     reason = 'Cette facture n’a aucun solde à payer.';
+  } else if (reminderRequiresResend(invoice.totalCents, invoice.lastSuccessTotalCents)) {
+    reason = REMINDER_REQUIRES_RESEND;
+  } else if (
+    invoice.lastSuccessTotalCents != null &&
+    expectedTotalCents != null &&
+    expectedTotalCents !== invoice.totalCents
+  ) {
+    reason = 'Le montant a changé. Actualisez la facture et rouvrez le rappel.';
   } else {
     return;
   }
@@ -847,7 +859,7 @@ export class InvoiceMailingService {
   ): Promise<{ sent: boolean }> {
     const to = mail.resolveRecipient(dto.to);
     const invoice = await this.findInvoice(id);
-    assertReminderEligible(invoice);
+    assertReminderEligible(invoice, dto.expectedReminderTotalCents);
     const { ids, extraAttachments } = await this.loadEmailAttachments(id, dto.attachmentIds);
     const { missing } = workTicketCoverage(invoice.lines, ids);
     if (missing.length) {
@@ -861,14 +873,17 @@ export class InvoiceMailingService {
     if (error) throw new BadRequestException(error);
     const buffer = await pdf.generate(invoice, issuer);
 
-    // La lecture et la remise externe ne sont pas atomiques. Un paiement
-    // validé après cette lecture peut encore précéder l’appel au transport.
-    const current = await this.prisma.client.invoice.findUnique({
-      where: { id },
-      select: { status: true, totalCents: true, paidAt: true, paymentMethod: true },
-    });
+    // Une seule lecture PostgreSQL pour le solde et le dernier succès. Un renvoi
+    // accepté pendant le rendu peut les avoir alignés sur un autre montant.
+    // Une modification reste possible entre cette lecture et la remise SMTP.
+    const [current] = await this.prisma.client.$queryRaw<ReminderState[]>`
+      SELECT i."status", i."totalCents", i."paidAt", i."paymentMethod", t."lastSuccessTotalCents"
+      FROM "invoices" i
+      LEFT JOIN "invoice_email_traces" t ON t."invoiceId" = i."id"
+      WHERE i."id" = ${id}
+    `;
     if (!current) throw new NotFoundException('Facture introuvable');
-    assertReminderEligible(current);
+    assertReminderEligible(current, invoice.totalCents);
     try {
       await mail.sendInvoiceEmail({
         to,
