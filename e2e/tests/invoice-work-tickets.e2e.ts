@@ -1114,6 +1114,7 @@ test('relit le modèle global depuis la fiche et En retard sans partager les mod
         path: '/api/invoices/' + a.id + '/remind',
         subject: 'Objet relu',
         body: 'Message relu',
+        expectedReminderTotalCents: a.totalCents,
         to: client.email,
         attachmentIds: [a.ticket.id],
       },

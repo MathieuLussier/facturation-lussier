@@ -946,6 +946,59 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
     const preview = () => mailing.previewResend(invoiceId, new InvoicePdfService(), issuer);
 
+    it('bloque le rappel avant et après un refus 550, puis autorise le nouveau montant accepté', async () => {
+      const remind = () => controller.remind(invoiceId, emailFields);
+      const trace = () => db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+      const blocked = async (calls: number) => {
+        const before = await read();
+        const proof = await trace();
+        expect(before).toMatchObject({ reminderRequiresResend: true, dueDate: due });
+        expect(proof.lastSuccessTotalCents).toBe(11498);
+        await expect(remind()).rejects.toMatchObject({
+          status: 400,
+          response: {
+            code: 'INVOICE_REMINDER_INELIGIBLE',
+            message: expect.stringMatching(/montant a changé.*Renvoyez la facture corrigée/),
+          },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(calls);
+        expect(await read()).toEqual(before);
+        expect(await trace()).toEqual(proof);
+      };
+
+      jest.setSystemTime(new Date('2030-01-21T15:00:00Z'));
+      await blocked(1);
+      sendMail.mockRejectedValueOnce(smtpRejection());
+      await expect(resend()).rejects.toMatchObject({ status: 503 });
+      expect((await trace()).outcome).toBe('FAILED');
+      await blocked(2);
+
+      await resend();
+      const corrected = await read();
+      const proof = await trace();
+      expect(corrected.reminderRequiresResend).toBeFalsy();
+      expect(proof.lastSuccessTotalCents).toBe(corrected.totalCents);
+      const now = '2030-02-21T15:00:00.000Z';
+      jest.setSystemTime(new Date(now));
+      await expect(remind()).resolves.toEqual({ sent: true });
+      expect(sendMail).toHaveBeenCalledTimes(4);
+      expect(pdfDue()).toBe('Échéance : 2030-02-20');
+      expect(await trace()).toEqual(proof);
+      expect(await read()).toEqual({ ...corrected, lastReminderSentAt: now });
+    });
+
+    it('conserve le rappel historique si le total accepté est inconnu', async () => {
+      await db.invoiceEmailTrace.update({
+        where: { invoiceId },
+        data: { lastSuccessTotalCents: null },
+      });
+      expect((await read()).reminderRequiresResend).toBeFalsy();
+      await expect(
+        controller.remind(invoiceId, { ...emailFields, expectedReminderTotalCents: 11498 }),
+      ).resolves.toEqual({ sent: true });
+      expect(sendMail).toHaveBeenCalledTimes(2);
+    });
+
     it('prévisualise le PDF du renvoi sans publier son échéance ni réserver un envoi', async () => {
       jest.setSystemTime(new Date('2030-01-11T03:00:00Z')); // 10 janvier au Québec
       const before = await read();
@@ -1339,6 +1392,136 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
     expect(sendMail.mock.calls[0][0].attachments[1].path).toBe(attachmentAbsPath('bon.pdf'));
   });
+
+  it.each(['avant le POST', 'pendant le rendu'] as const)(
+    'refuse le texte historique si le premier renvoi est accepté %s',
+    async (when) => {
+      const renderer = new InvoicePdfService();
+      const controller = new InvoicesController(invoices, mailing, issuer, renderer, mail);
+      const due = '2020-01-31T00:00:00.000Z';
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          status: 'ENVOYEE',
+          reference: 'HIST-' + invoiceId,
+          issueDate: new Date('2020-01-01'),
+          dueDate: new Date(due),
+        },
+      });
+      const read = () => controller.findOne(invoiceId);
+      const opened = await read();
+      expect(opened.emailTrace).toBeNull();
+      const reminder = {
+        ...emailFields,
+        subject: 'Rappel',
+        body: 'Montant initial : 114,98 $',
+        expectedReminderTotalCents: opened.totalCents,
+      };
+      await controller.update(invoiceId, {
+        expectedUpdatedAt: opened.updatedAt,
+        dueDate: due,
+        lines: [{ description: 'Transport', quantity: 2, unitPriceCents: 10000 }],
+      });
+      sendMail.mockResolvedValue({ accepted: [nextEmail.to] });
+      let accepted!: Invoice;
+      const resend = async () => {
+        await controller.send(invoiceId, nextEmail, sender);
+        accepted = await read();
+        expect(accepted).toMatchObject({
+          totalCents: 22995,
+          dueDate: due,
+          emailTrace: { outcome: 'SUCCEEDED' },
+          lastReminderSentAt: null,
+        });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(sendMail.mock.calls[0][0].subject).toBe(nextEmail.subject);
+        sendMail.mockClear();
+      };
+      if (when === 'avant le POST') {
+        await resend();
+      } else {
+        // Le PDF est déjà corrigé. Seul le montant du texte saisi est périmé.
+        const render = renderer.generate.bind(renderer);
+        jest.spyOn(renderer, 'generate').mockImplementationOnce(async (...args) => {
+          const buffer = await render(...args);
+          expect(firstPageTextRows(buffer).flat()).toContain('229,95 $');
+          await resend();
+          return buffer;
+        });
+      }
+      await expect(controller.remind(invoiceId, reminder)).rejects.toMatchObject({
+        status: 400,
+        response: {
+          code: 'INVOICE_REMINDER_INELIGIBLE',
+          message: expect.stringMatching(/montant a changé.*rouvrez le rappel/),
+        },
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(accepted);
+      await expect(
+        controller.remind(invoiceId, { ...emailFields, expectedReminderTotalCents: 22995 }),
+      ).resolves.toEqual({ sent: true });
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])(
+    'écarte le rappel préparé avant une correction concurrente (renvoi accepté : %s)',
+    async (accepted) => {
+      const renderer = new InvoicePdfService();
+      const controller = new InvoicesController(invoices, mailing, issuer, renderer, mail);
+      const read = () => controller.findOne(invoiceId);
+      sendMail.mockResolvedValue({ accepted: [firstEmail.to] });
+      await controller.send(invoiceId, firstEmail, sender);
+      const before = await read();
+      const reminder = { ...emailFields, subject: 'Rappel' };
+      const render = renderer.generate.bind(renderer);
+      const ready = gate();
+      const resume = gate();
+      let prepared!: Buffer;
+      jest.spyOn(renderer, 'generate').mockImplementationOnce(async (...args) => {
+        prepared = await render(...args);
+        ready.open();
+        await resume.waiting;
+        return prepared;
+      });
+      const pending = controller.remind(invoiceId, reminder);
+      let changed!: Invoice;
+      try {
+        await ready.waiting;
+        expect(firstPageTextRows(prepared).flat()).toContain('114,98 $');
+        await controller.update(invoiceId, {
+          expectedUpdatedAt: before.updatedAt,
+          dueDate: dueDate.toISOString(),
+          lines: [{ description: 'Transport', quantity: 2, unitPriceCents: 10000 }],
+        });
+        if (accepted) await controller.send(invoiceId, nextEmail, sender);
+        changed = await read();
+        expect(changed.totalCents).toBe(22995);
+        const proof = await db.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+        expect(proof.lastSuccessTotalCents).toBe(accepted ? 22995 : 11498);
+      } finally {
+        resume.open();
+      }
+      await expect(pending).rejects.toMatchObject({
+        status: 400,
+        response: {
+          code: 'INVOICE_REMINDER_INELIGIBLE',
+          message: expect.stringMatching(accepted ? /rouvrez le rappel/ : /facture corrigée/),
+        },
+      });
+      // Un ancien composeur peut aussi soumettre son texte après la fin du renvoi.
+      await expect(
+        controller.remind(invoiceId, {
+          ...reminder,
+          expectedReminderTotalCents: before.totalCents,
+          body: 'Montant initial : 114,98 $',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(sendMail).toHaveBeenCalledTimes(accepted ? 2 : 1);
+      expect(await read()).toEqual(changed);
+    },
+  );
 
   it.each([
     ['PAYEE', /déjà payée/],

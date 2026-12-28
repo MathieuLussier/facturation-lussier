@@ -3,7 +3,14 @@ import { Button, Modal } from '@facturation/ui';
 import { Eye, Paperclip, Send } from 'lucide-react';
 import { getIssuer } from '../../lib/issuer';
 import { useApiResource } from '../../lib/useApiResource';
-import { formatCents, reminderError, renderReminder, workTicketCoverage, type Invoice } from '@facturation/core';
+import {
+  formatCents,
+  REMINDER_REQUIRES_RESEND,
+  reminderError,
+  renderReminder,
+  workTicketCoverage,
+  type Invoice,
+} from '@facturation/core';
 import {
   AttachmentPreviewDialog,
   supportsAttachmentPreview,
@@ -184,9 +191,14 @@ function Composer({
   const attachmentIds = checkTickets ? selectedAttachments.map((a) => a.id) : selectedIds;
   const coverage = checkTickets ? workTicketCoverage(invoice.lines, attachmentIds) : null;
   const count = coverage?.missing.length ?? 0;
-  const textError = mode === 'remind' ? reminderError({ subject, body: message.text }, 'final') : null;
+  const reminderWarning =
+    mode !== 'remind'
+      ? null
+      : invoice.reminderRequiresResend
+        ? (resendWarning(null, invoice.resendFinalizationPending) ?? REMINDER_REQUIRES_RESEND)
+        : reminderError({ subject, body: message.text }, 'final');
   const acceptedReminder = mode === 'remind' && isReminderTraceUnconfirmed(error);
-  const reminderBlocked = mode === 'remind' && (acceptedReminder || count > 0 || !!textError);
+  const reminderBlocked = mode === 'remind' && (acceptedReminder || count > 0 || !!reminderWarning);
   const alertRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     // Après le clic en bas du composeur, l’alerte peut être hors du cadre défilant.
@@ -281,7 +293,10 @@ function Composer({
           }),
         });
       } else {
-        await sendInvoiceReminder(invoice.id, payload);
+        await sendInvoiceReminder(invoice.id, {
+          ...payload,
+          expectedReminderTotalCents: message.totalCents,
+        });
       }
       onSent();
       onClose();
@@ -303,7 +318,9 @@ function Composer({
       ? 'Saisissez une adresse courriel valide pour le destinataire.'
       : 'Saisissez une adresse courriel de destinataire.';
   const alertMessage =
-    textError ?? sendWarning ?? (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
+    reminderWarning ??
+    sendWarning ??
+    (invalidRecipient ? recipientError : error ? invoiceSendError(error) : '');
 
   return (
     <Modal

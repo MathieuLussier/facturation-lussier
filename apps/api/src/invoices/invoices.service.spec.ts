@@ -569,10 +569,10 @@ describe('InvoicesService', () => {
   it.each(['sendInvoice', 'sendReminder'] as const)(
     'capture le courrier de %s en démo',
     async (method) => {
-      const { prisma, invoice } = makePrisma();
-      invoice.findUnique.mockResolvedValue(
-        makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' }),
-      );
+      const { prisma, invoice, queryRaw } = makePrisma();
+      const row = makeInvoiceRow({ status: 'ENVOYEE', reference: 'FAC-2026-0001' });
+      invoice.findUnique.mockResolvedValue(row);
+      if (method === 'sendReminder') queryRaw.mockResolvedValueOnce([row]);
       const testRecipient = 'capture@example.test';
       const sendMail = jest.fn().mockResolvedValue({ accepted: [testRecipient] });
       (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
