@@ -2526,3 +2526,142 @@ test('applique le carburant hebdomadaire au seul brouillon courant, y compris de
     expect(await load(other.id)).toEqual(untouched);
   });
 });
+
+test('corrige le carburant du jeudi sur la facture envoyée et préserve les deux bons', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Correction ' + randomUUID() });
+  const project = await post<Project>('projects', {
+    companyId: client.id,
+    name: 'Chantier fictif 188',
+    hourlyRateCents: 12500,
+    doubleTripEnabled: true,
+    doubleTripRateBps: 2000,
+  });
+  const thursday = '2026-12-17';
+  const changeRate = (version: Project, date: string, rate: number) =>
+    read<Project>(
+      page.request.patch('/api/projects/' + project.id, {
+        headers,
+        data: {
+          expectedUpdatedAt: version.updatedAt,
+          doubleTripRateBps: rate,
+          doubleTripEffectiveFrom: date,
+        },
+      }),
+    );
+  const dated = await changeRate(project, thursday, 2500);
+  const lines = ['A', 'B'].map((truck, i) => ({
+    description: 'Intervention ' + truck,
+    workTicket: { truck, workDate: i ? thursday : '2026-12-16' },
+    workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+    quantity: 9,
+    unitPriceCents: 12500,
+    doubleTrip: { minutes: 150, expectedRateBps: i ? 2500 : 2000 },
+  }));
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    dueDate: '2027-01-15',
+    paymentTermDays: 30,
+    lines,
+  });
+  const path = '/api/invoices/' + draft.id;
+  const load = () => read<Invoice>(page.request.get(path, { headers }));
+  const tickets = [];
+  for (const { workTicket } of lines) {
+    const number = '0188-' + workTicket.truck;
+    const file = await scan(workTicket.truck, number + '.pdf', { number, duration: '9 h' });
+    const files = await read<InvoiceAttachment[]>(
+      page.request.post(path + '/attachments', { headers, multipart: { file } }),
+    );
+    tickets.push({ ...workTicket, number, attachmentId: files.at(-1)!.id });
+  }
+  const ready = await read<Invoice>(
+    page.request.patch(path, {
+      headers,
+      data: {
+        expectedUpdatedAt: (await load()).updatedAt,
+        projectId: project.id,
+        dueDate: draft.dueDate,
+        paymentTermDays: 30,
+        lines: lines.map((line, i) => ({
+          ...line,
+          id: draft.lines[i]!.id,
+          workTicket: tickets[i],
+        })),
+      },
+    }),
+  );
+  expect(ready.subtotalCents).toBe(239063);
+  // SMTP désactivé dans Playwright. Le test d’envoi API couvre les acceptations et le refus.
+  const db = new PrismaClient();
+  try {
+    await db.invoice.update({
+      where: { id: draft.id },
+      data: { status: 'ENVOYEE', reference: 'TEST-' + randomUUID() },
+    });
+  } finally {
+    await db.$disconnect();
+  }
+  const sent = await load();
+  await changeRate(dated, '2026-12-18', 4000);
+  await page.goto('/invoices/' + draft.id);
+  const open = async () => {
+    await page.getByRole('button', { name: 'Action', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Corriger la surcharge carburant' }).click();
+  };
+  await open();
+  const dialog = page.getByRole('dialog', { name: 'Corriger la surcharge carburant' });
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  await dialog.getByLabel('Date des travaux').selectOption(thursday);
+  await dialog.getByLabel('Pourcentage (%)').fill('18');
+  await expect(dialog).toContainText('202,50 $');
+  await expect(dialog).toContainText('2 390,63 $ → 2 593,13 $');
+  const save = dialog.getByRole('button', { name: 'Enregistrer la correction' });
+  await save.click();
+  const row = page.getByRole('row').filter({ hasText: 'Surcharge carburant' });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('202,50 $');
+  const saved = await load();
+  expect(saved).toMatchObject({
+    subtotalCents: 259313,
+    fuelRates: [{ workDate: thursday, rateBps: 1800 }],
+    emailTrace: sent.emailTrace,
+    dueDate: sent.dueDate,
+    reference: sent.reference,
+    projectId: project.id,
+    attachments: sent.attachments,
+  });
+  expect(saved.lines).toEqual([sent.lines[0], { ...sent.lines[1], fuelAmountCents: 20250 }]);
+  await page.reload();
+  await expect(row).toContainText('202,50 $');
+  const rows = await fuelControls(page).pdf();
+  expect(
+    rows.filter(([label]) => /^(Intervention|Voyage en double|Surcharge carburant)/.test(label!)),
+  ).toEqual([
+    ['Intervention A', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · A · 2026-12-16', '2 h 30', '20 %', '62,50 $'],
+    ['Intervention B', '9 h 00', '125,00 $', '1 125,00 $'],
+    ['Voyage en double · B · 2026-12-17', '2 h 30', '25 %', '78,13 $'],
+    ['Surcharge carburant · B · 2026-12-17', '18 %', '202,50 $'],
+  ]);
+  expect(rows).toContainEqual(['Sous-total', '2 593,13 $']);
+  await open();
+  await dialog.getByLabel('Date des travaux').selectOption(thursday);
+  await expect(dialog.getByLabel('Pourcentage (%)')).toHaveValue('18');
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel('Pourcentage (%)').fill('19');
+  await read(page.request.patch(path + '/cancel', { headers }));
+  await save.click();
+  await expect(page.getByRole('button', { name: 'Actualiser la facture' })).toBeVisible();
+  await page.getByRole('button', { name: 'Actualiser la facture' }).click();
+  await expect(page.getByText('ANNULÉ', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Action', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Corriger la surcharge carburant' })).toHaveCount(
+    0,
+  );
+  expect((await load()).lines).toEqual(saved.lines);
+});

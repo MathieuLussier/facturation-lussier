@@ -207,6 +207,19 @@ function toProject(p: DbProjectWithContacts): Project {
   };
 }
 
+export function canCorrectFuel(row: InvoiceRow): boolean {
+  return (
+    row.status === 'ENVOYEE' &&
+    !row.archivedAt &&
+    !row.paidAt &&
+    !row.paymentMethod &&
+    row.totalCents > 0 &&
+    !!row.projectId &&
+    row.emailReservation === null &&
+    !!row.lines?.some((line) => line.startTime && line.workDate && line.workTruck)
+  );
+}
+
 /** Mappe une ligne Prisma (avec relations) vers le type `Invoice` partagé. */
 export function toInvoice(row: InvoiceRow): Invoice {
   const reservation = row.status === 'BROUILLON' ? row.emailReservation : null;
@@ -254,6 +267,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
     ...(row.emailReservation?.resendDueDate && { resendFinalizationPending: true }),
     ...(row.emailReservation !== undefined && {
+      canCorrectFuel: canCorrectFuel(row),
       emailNeedsVerification: emailSendBlocked && !!reservation?.needsVerification,
       emailSendBlocked,
       reservedReference: reservation?.reference ?? null,

@@ -1,6 +1,7 @@
 import type {
   Contact,
   CreateInvoiceRequest,
+  FuelRate,
   Invoice,
   InvoiceAttachment,
   InvoiceStats,
@@ -156,7 +157,18 @@ export function createInvoice(data: CreateInvoiceRequest): Promise<Invoice> {
 
 /** Édite le contenu d'une facture (BROUILLON ou ENVOYEE). */
 export async function updateInvoice(id: string, data: UpdateInvoiceRequest): Promise<Invoice> {
-  const response = await apiFetch<unknown>(`/invoices/${id}`, {
+  return saveRevision(id, `/invoices/${id}`, data);
+}
+
+export function correctInvoiceFuel(invoice: Invoice, change: FuelRate): Promise<Invoice> {
+  return saveRevision(invoice.id, `/invoices/${invoice.id}/fuel`, {
+    ...change,
+    expectedUpdatedAt: invoice.updatedAt,
+  });
+}
+
+async function saveRevision(id: string, path: string, data: { expectedUpdatedAt: string }) {
+  const response = await apiFetch<unknown>(path, {
     method: 'PATCH',
     body: JSON.stringify(data),
   });
