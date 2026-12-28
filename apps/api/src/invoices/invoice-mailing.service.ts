@@ -160,7 +160,10 @@ type ReminderState = Pick<
   'status' | 'totalCents' | 'paymentMethod' | 'lastSuccessTotalCents'
 > & { paidAt: string | Date | null };
 
-function assertReminderEligible(invoice: ReminderState, expectedTotalCents?: number): void {
+function assertReminderEligible(
+  invoice: ReminderState,
+  ...expectedTotals: (number | undefined)[]
+): void {
   // L’encaissement actuel règle toujours le total de la facture.
   let reason: string;
   if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
@@ -175,8 +178,7 @@ function assertReminderEligible(invoice: ReminderState, expectedTotalCents?: num
     reason = REMINDER_REQUIRES_RESEND;
   } else if (
     invoice.lastSuccessTotalCents != null &&
-    expectedTotalCents != null &&
-    expectedTotalCents !== invoice.totalCents
+    expectedTotals.some((total) => total != null && total !== invoice.totalCents)
   ) {
     reason = 'Le montant a changé. Actualisez la facture et rouvrez le rappel.';
   } else {
@@ -883,7 +885,8 @@ export class InvoiceMailingService {
       WHERE i."id" = ${id}
     `;
     if (!current) throw new NotFoundException('Facture introuvable');
-    assertReminderEligible(current, invoice.totalCents);
+    // Le premier succès peut dater du rendu. Vérifier alors le texte et le PDF.
+    assertReminderEligible(current, dto.expectedReminderTotalCents, invoice.totalCents);
     try {
       await mail.sendInvoiceEmail({
         to,

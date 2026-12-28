@@ -494,6 +494,32 @@ it('demande un renvoi corrigé depuis la fiche sans expédier le rappel', async 
   expect(fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url))).toEqual([]);
 });
 
+it('transmet le montant du rappel sans historique et conserve le texte en cas de refus', async () => {
+  const { fakeFetch } = mockInvoiceApi({ ...invoice, emailTrace: null });
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Envoyer un rappel' }));
+  await screen.findByLabelText('Objet');
+  const dialog = within(screen.getByRole('dialog', { name: 'Composer le rappel' }));
+  const body = document.querySelector<HTMLTextAreaElement>('#send-body')!;
+  const text = 'Solde à régler : 11,50 $. Merci !';
+  fireEvent.change(body, { target: { value: text } });
+  const message = 'Le montant a changé. Actualisez la facture et rouvrez le rappel. Aucun rappel envoyé.';
+  fakeFetch.mockResolvedValueOnce(
+    Response.json({ code: 'INVOICE_REMINDER_INELIGIBLE', message }, { status: 400 }),
+  );
+  fireEvent.click(dialog.getByRole('button', { name: 'Envoyer' }));
+  expect((await dialog.findByRole('alert')).textContent).toBe(message);
+  const posts = fakeFetch.mock.calls.filter(([url]) => /\/(send|remind)$/.test(url));
+  expect(posts).toHaveLength(1);
+  expect(posts[0]![0]).toBe(apiInvoicePath + '/remind');
+  expect(JSON.parse(String(posts[0]![1].body))).toMatchObject({
+    expectedReminderTotalCents: invoice.totalCents,
+    body: text,
+  });
+  expect(body.value).toBe(text);
+});
+
 it('explique le refus du rappel quand la facture est déjà payée', async () => {
   const { fakeFetch } = mockInvoiceApi(invoice);
   renderInvoice();

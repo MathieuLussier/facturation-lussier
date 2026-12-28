@@ -295,9 +295,7 @@ function Composer({
       } else {
         await sendInvoiceReminder(invoice.id, {
           ...payload,
-          ...(invoice.emailTrace?.lastSuccessAt && {
-            expectedReminderTotalCents: message.totalCents,
-          }),
+          expectedReminderTotalCents: message.totalCents,
         });
       }
       onSent();
