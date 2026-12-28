@@ -129,11 +129,15 @@ export function InvoiceActionsMenu({
               Modifier
             </MenuItem>
           )}
-          {onAddFuel && invoice.editable && invoice.status === 'BROUILLON' && invoice.projectId && (
-            <MenuItem onClick={run(onAddFuel)} icon={Fuel} disabled={editDisabled}>
-              Ajouter une surcharge carburant
-            </MenuItem>
-          )}
+          {onAddFuel &&
+            invoice.editable &&
+            (invoice.canCorrectFuel || (invoice.status === 'BROUILLON' && invoice.projectId)) && (
+              <MenuItem onClick={run(onAddFuel)} icon={Fuel} disabled={editDisabled}>
+                {invoice.canCorrectFuel
+                  ? 'Corriger la surcharge carburant'
+                  : 'Ajouter une surcharge carburant'}
+              </MenuItem>
+            )}
           {canSend && (
             <MenuItem onClick={run(onSend)} icon={Send} disabled={emailActionsDisabled}>
               Envoyer par courriel

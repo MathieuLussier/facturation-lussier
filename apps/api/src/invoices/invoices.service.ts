@@ -37,7 +37,7 @@ import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { rateChanges, toRateChanges } from '../projects/double-trip-rates';
 import { PrismaService } from '../prisma/prisma.service';
-import { INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { canCorrectFuel, INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import type { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
@@ -58,7 +58,12 @@ interface ListParams {
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 20;
 
-function pricedTotals(lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[]) {
+type PricedLine = Pick<
+  Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput,
+  'amountCents' | 'unitPriceCents' | 'doubleTripAmountCents' | 'fuelAmountCents'
+>;
+
+function pricedTotals(lines: PricedLine[]) {
   const totals = computeInvoiceTotalsFromAmounts(
     lines.map(
       (line) => line.amountCents + (line.doubleTripAmountCents ?? 0) + (line.fuelAmountCents ?? 0),
@@ -73,21 +78,28 @@ function pricedTotals(lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInpu
   return totals;
 }
 
+function fuelService(
+  line: Pick<
+    Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput,
+    'startTime' | 'workTruck' | 'workDate' | 'amountCents'
+  >,
+) {
+  return line.startTime && line.workTruck && line.workDate
+    ? {
+        workDate: new Date(line.workDate).toISOString().slice(0, 10),
+        truck: line.workTruck,
+        amountCents: line.amountCents,
+      }
+    : null;
+}
+
 // Sous le verrou de facture, fusionner les seules journées saisies et oublier les jours retirés.
 function applyDraftFuel(
   lines: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[],
   changes: FuelRate[] = [],
   saved: { workDate: Date; rateBps: number }[] = [],
 ) {
-  const services = lines.map((line) =>
-    line.startTime && line.workTruck && line.workDate
-      ? {
-          workDate: new Date(line.workDate).toISOString().slice(0, 10),
-          truck: line.workTruck,
-          amountCents: line.amountCents,
-        }
-      : null,
-  );
+  const services = lines.map(fuelService);
   const days = new Set(services.map((s) => s?.workDate));
   const changed = new Set(changes.map((rate) => rate.workDate));
   const rates = [
@@ -543,6 +555,61 @@ export class InvoicesService {
       throw new ConflictException('Un envoi est déjà en cours pour cette facture.');
     }
     return current;
+  }
+
+  async correctFuel(
+    id: string,
+    { workDate, rateBps, expectedUpdatedAt }: FuelRate & { expectedUpdatedAt: string },
+  ): Promise<Invoice> {
+    const row = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockForMutation(tx, id);
+      if (current.updatedAt.toISOString() !== expectedUpdatedAt) {
+        throw new ConflictException('La facture a été modifiée depuis l’ouverture du formulaire.');
+      }
+      // Même verrou que le renvoi. Relire sa réservation, même si le statut reste ENVOYEE.
+      const invoice = await tx.invoice.findUniqueOrThrow({
+        where: { id },
+        include: { lines: true, emailReservation: INCLUDE_DETAIL.emailReservation },
+      });
+      if (!canCorrectFuel(invoice)) {
+        throw new ConflictException('Correction du carburant indisponible. Actualisez la facture.');
+      }
+
+      // Seuls les montants de service enregistrés font foi, sans retarifer le chantier.
+      const services = invoice.lines.map(fuelService);
+      const result = priceFuel(services, [{ workDate, rateBps }]);
+      if ('error' in result) throw new BadRequestException(result.error);
+      const updates = [];
+      for (const [index, line] of invoice.lines.entries()) {
+        if (services[index]?.workDate !== workDate) continue;
+        line.fuelAmountCents = result.amounts[index] ?? null;
+        updates.push({ where: { id: line.id }, data: { fuelAmountCents: line.fuelAmountCents } });
+      }
+      const totals = pricedTotals(invoice.lines);
+      if (totals.subtotalCents === invoice.subtotalCents) {
+        throw new BadRequestException('La correction doit modifier le montant de la facture.');
+      }
+      const day = new Date(workDate);
+      return tx.invoice.update({
+        where: { id },
+        data: {
+          ...totals,
+          updatedAt: new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1)),
+          lines: { update: updates },
+          fuelRates: rateBps
+            ? {
+                upsert: {
+                  where: { invoiceId_workDate: { invoiceId: id, workDate: day } },
+                  create: { workDate: day, rateBps },
+                  update: { rateBps },
+                },
+              }
+            : { deleteMany: { workDate: day } },
+        },
+        include: INCLUDE_DETAIL,
+      });
+    });
+    return toInvoice(row);
   }
 
   async attachWorkTicket(

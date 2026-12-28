@@ -16,6 +16,11 @@ import {
 } from 'class-validator';
 import { FuelRateDto, InvoiceLineInput, InvoiceWorkDayDto } from './create-invoice.dto';
 
+export class CorrectInvoiceFuelDto extends FuelRateDto {
+  @IsISO8601({ strict: true })
+  expectedUpdatedAt!: string;
+}
+
 class InvoiceWorkTicketDto extends InvoiceWorkDayDto {
   @IsOptional()
   @IsString()

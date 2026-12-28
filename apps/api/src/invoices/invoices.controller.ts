@@ -29,7 +29,7 @@ import { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import { SearchWorkTicketsQuery } from './dto/search-work-tickets.query';
 import { ListInvoicesQuery } from './dto/list-invoices.query';
 import { SendInvoiceDto } from './dto/send-invoice.dto';
-import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { CorrectInvoiceFuelDto, UpdateInvoiceDto } from './dto/update-invoice.dto';
 import { RecordInvoicePaymentDto, RecordInvoicePaymentsDto } from './dto/record-invoice-payment.dto';
 
 @ApiTags('Invoices')
@@ -172,6 +172,11 @@ export class InvoicesController {
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateInvoiceDto): Promise<Invoice> {
     return this.invoices.update(id, dto);
+  }
+
+  @Patch(':id/fuel')
+  correctFuel(@Param('id') id: string, @Body() dto: CorrectInvoiceFuelDto): Promise<Invoice> {
+    return this.invoices.correctFuel(id, dto);
   }
 
   @Patch(':id/lines/:lineId/work-ticket')

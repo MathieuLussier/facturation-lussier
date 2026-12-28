@@ -777,6 +777,135 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     },
   );
 
+  it.each([30, null])(
+    'conserve les preuves jusqu’au renvoi du carburant accepté (délai %s)',
+    async (paymentTermDays) => {
+      const realPdf = new InvoicePdfService();
+      const project = await db.project.create({
+        data: {
+          companyId: clientId,
+          name: 'Chantier fictif 188',
+          invoices: { connect: { id: invoiceId } },
+          hourlyRateCents: 12500,
+          doubleTripEnabled: true,
+          doubleTripRateBps: 2000,
+          doubleTripRateChanges: {
+            create: { effectiveFrom: new Date('2026-12-17'), rateBps: 2500 },
+          },
+        },
+      });
+      const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
+      const send = (dto: typeof firstEmail | typeof nextEmail) =>
+        mailing.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender);
+      const pdfRows = () =>
+        firstPageTextRows(sendMail.mock.calls.at(-1)![0].attachments[0].content);
+      const workDate = '2026-12-17';
+      jest.useFakeTimers({
+        now: new Date('2029-12-21T15:00:00Z'),
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      try {
+        const draft = await invoices.update(invoiceId, {
+          expectedUpdatedAt: (await read()).updatedAt,
+          projectId: project.id,
+          issueDate: '2029-12-21',
+          dueDate: dueDate.toISOString(),
+          paymentTermDays,
+          lines: ['A', 'B'].map((truck, i) => ({
+            description: 'Intervention ' + truck,
+            quantity: 9,
+            unitPriceCents: 12500,
+            workPeriod: { startTime: '07:00', endTime: '16:30', lunchMinutes: 30 },
+            workTicket: { truck, workDate: i ? workDate : '2026-12-16', number: '0188-' + truck },
+            doubleTrip: { minutes: 150, expectedRateBps: i ? 2500 : 2000 },
+          })),
+        });
+        sendMail
+          .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+          .mockRejectedValueOnce(smtpRejection())
+          .mockResolvedValueOnce({ accepted: [nextEmail.to] });
+        await send({ ...firstEmail, expectedFirstSendUpdatedAt: draft.updatedAt });
+        const sent = await read();
+        expect(sent.subtotalCents).toBe(239063);
+        expect(sent.reference).toBeTruthy();
+        expect(pdfRows()).toContainEqual(['Sous-total', '2 390,63 $']);
+        const before = await mailing.previewResend(invoiceId, realPdf, issuer);
+        await db.project.update({
+          where: { id: project.id },
+          data: {
+            hourlyRateCents: 20000,
+            doubleTripRateChanges: {
+              create: { effectiveFrom: new Date('2026-12-18'), rateBps: 4000 },
+            },
+          },
+        });
+        const correction = { expectedUpdatedAt: sent.updatedAt, workDate, rateBps: 1800 };
+        await invoices.correctFuel(invoiceId, correction);
+        const saved = await read();
+        expect(saved).toMatchObject({
+          subtotalCents: 259313,
+          reference: sent.reference,
+          dueDate: sent.dueDate,
+          emailTrace: sent.emailTrace,
+          statusHistory: sent.statusHistory,
+          projectId: project.id,
+        });
+        expect(saved.lines).toEqual([sent.lines[0], { ...sent.lines[1], fuelAmountCents: 20250 }]);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        await expect(
+          mailing.sendInvoice(
+            invoiceId,
+            { ...nextEmail, resendPreview: before.version },
+            realPdf,
+            issuer,
+            mail,
+            sender,
+          ),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+
+        jest.setSystemTime(new Date('2030-01-09T17:00:00Z'));
+        await expect(send(nextEmail)).rejects.toMatchObject({ status: 503 });
+        expect(await read()).toMatchObject({
+          dueDate: sent.dueDate,
+          emailTrace: { outcome: 'FAILED', lastSuccessAt: sent.emailTrace!.lastSuccessAt },
+        });
+        const acceptedAt = '2030-01-11T03:00:00.000Z'; // 10 janvier au Québec
+        jest.setSystemTime(new Date(acceptedAt));
+        const preview = await mailing.previewResend(invoiceId, realPdf, issuer);
+        await mailing.sendInvoice(
+          invoiceId,
+          { ...nextEmail, resendPreview: preview.version },
+          realPdf,
+          issuer,
+          mail,
+          sender,
+        );
+        const expected = paymentTermDays === null ? sent.dueDate! : '2030-02-09T00:00:00.000Z';
+        expect(await read()).toMatchObject({
+          reference: sent.reference,
+          dueDate: expected,
+          emailTrace: { outcome: 'SUCCEEDED', lastSuccessAt: acceptedAt },
+        });
+        expect(sendMail).toHaveBeenCalledTimes(3);
+        expect(pdfDue()).toBe('Échéance : ' + expected.slice(0, 10));
+        const rows = pdfRows();
+        expect(rows).toEqual(firstPageTextRows(preview.buffer));
+        expect(rows).toContainEqual(['Sous-total', '2 593,13 $']);
+        expect(
+          rows.filter(([label]) => /^(Voyage en double|Surcharge carburant)/.test(label!)),
+        ).toEqual([
+          ['Voyage en double · A · 2026-12-16', '2 h 30', '20 %', '62,50 $'],
+          ['Voyage en double · B · 2026-12-17', '2 h 30', '25 %', '78,13 $'],
+          ['Surcharge carburant · B · 2026-12-17', '18 %', '202,50 $'],
+        ]);
+      } finally {
+        jest.useRealTimers();
+        await db.project.delete({ where: { id: project.id } });
+      }
+    },
+  );
+
   describe('Renvoi corrigé après modification du montant', () => {
     const line = { description: 'Heures', quantity: 1, unitPriceCents: 10000 };
     const due = dueDate.toISOString();

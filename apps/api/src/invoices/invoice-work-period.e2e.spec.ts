@@ -750,7 +750,124 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       }
     });
 
-    it('préserve la correction ordinaire après émission et refuse toute saisie de carburant', async () => {
+    const correct = (invoice: Invoice, data: object = fuel) =>
+      api()
+        .patch(`/invoices/${invoice.id}/fuel`)
+        .set({ authorization })
+        .send({ expectedUpdatedAt: invoice.updatedAt, ...data });
+
+    const issue = async (draft: Invoice) => {
+      await db.invoice.update({ where: { id: draft.id }, data: { status: 'ENVOYEE' } });
+      return read(draft.id);
+    };
+
+    it('corrige seulement la journée choisie, une fois par camion et une fois par version', async () => {
+      const other = { workDate: next, rateBps: 1700 };
+      const lines = [
+        service,
+        { ...service, workTicket: { truck: 'B', workDate }, unitPriceCents: 12500 },
+        { ...service, workTicket: { truck: 'A', workDate: next } },
+        manual,
+      ];
+      const draft = (
+        await api()
+          .post('/invoices')
+          .set({ authorization })
+          .send({ clientId, projectId, lines, fuelRates: [other] })
+          .expect(201)
+      ).body as Invoice;
+      await correct(draft).expect(409);
+      const sent = await issue(draft);
+      expect(sent.canCorrectFuel).toBe(true);
+      await api().patch(`/invoices/${sent.id}/fuel`).send(fuel).expect(401);
+      for (const invalid of [
+        { lines },
+        { projectId },
+        { dueDate: next },
+        { amountCents: 1 },
+        { notes: 'test' },
+        { expectedUpdatedAt: undefined },
+        { rateBps: -1 },
+        { rateBps: 0 },
+        { rateBps: 1.2 },
+        { rateBps: 2147483647 },
+        { workDate: '2026-12-18' },
+      ])
+        await correct(sent, { ...fuel, ...invalid }).expect(400);
+      expect(await read(sent.id)).toEqual(sent);
+      const attempts = await Promise.all([correct(sent), correct(sent)]);
+      expect(attempts.map((response) => response.status).sort()).toEqual([200, 409]);
+      const saved = await read(sent.id);
+      expect(saved.fuelRates).toEqual([fuel, other]);
+      expect(saved.lines).toEqual([
+        { ...sent.lines[0], fuelAmountCents: 21502 },
+        { ...sent.lines[1], fuelAmountCents: 20250 },
+        ...sent.lines.slice(2),
+      ]);
+      await correct(saved).expect(400);
+      const replacement = { ...fuel, rateBps: 2000 };
+      const changed = (await correct(saved, replacement).expect(200)).body as Invoice;
+      expect(changed.fuelRates).toEqual([replacement, other]);
+      expect(changed.lines).toEqual([
+        { ...sent.lines[0], fuelAmountCents: 23891 },
+        { ...sent.lines[1], fuelAmountCents: 22500 },
+        ...sent.lines.slice(2),
+      ]);
+      await correct(saved).expect(409);
+      expect(await read(sent.id)).toEqual(changed);
+      const removed = (await correct(changed, { ...fuel, rateBps: 0 }).expect(200)).body;
+      expect(removed.lines).toEqual(sent.lines);
+      expect(removed.fuelRates).toEqual([other]);
+      expect(removed.totalCents).toBe(sent.totalCents);
+      expect(sendInvoiceEmail).not.toHaveBeenCalled();
+    });
+
+    it('garde le refus de deux interventions du même camion le même jour après envoi', async () => {
+      const draft = (await create([service, service]).expect(201)).body;
+      const sent = await issue(draft);
+      await correct(sent).expect(400);
+      expect(await read(sent.id)).toEqual(sent);
+    });
+
+    it.each(['paiement', 'annulation', 'réservation', 'date de paiement', 'mode de paiement'])(
+      'refuse une correction ouverte avant %s et après relecture',
+      async (action) => {
+        const sent = await issue((await create([service]).expect(201)).body);
+        const path = `/invoices/${sent.id}`;
+        const payment = { paidAt: next, paymentMethod: 'CHEQUE', amountCents: sent.totalCents };
+        if (action === 'paiement') {
+          await api()
+            .patch(path + '/payment')
+            .set({ authorization })
+            .send(payment)
+            .expect(200);
+        } else if (action === 'annulation') {
+          await api()
+            .patch(path + '/cancel')
+            .set({ authorization })
+            .expect(200);
+        } else if (action === 'réservation') {
+          await db.invoiceEmailReservation.create({
+            data: { invoiceId: sent.id, token: randomUUID() },
+          });
+        } else {
+          // Aucun paiement partiel dans le modèle. Un seul indice suffit à bloquer.
+          await db.invoice.update({
+            where: { id: sent.id },
+            data:
+              action === 'date de paiement' ? { paidAt: new Date() } : { paymentMethod: 'CHEQUE' },
+          });
+        }
+        const latest = await read(sent.id);
+        expect(latest.canCorrectFuel).toBe(false);
+        await correct(sent).expect(409);
+        await correct(latest).expect(409);
+        expect(await read(sent.id)).toEqual(latest);
+        expect(sendInvoiceEmail).not.toHaveBeenCalled();
+      },
+    );
+
+    it('préserve la correction ordinaire après émission sans ouvrir la saisie de carburant dans l’édition générale', async () => {
       for (const fuelRates of [undefined, [fuel]]) {
         const draft = (
           await api()

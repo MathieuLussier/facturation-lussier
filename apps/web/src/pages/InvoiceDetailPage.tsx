@@ -10,6 +10,7 @@ import {
   isInvoiceOverdue,
   quebecCivilDay,
   formatCents,
+  type FuelRate,
   type Invoice,
   type InvoiceLine,
   type InvoiceAttachment as InvoiceAttachmentType,
@@ -19,6 +20,7 @@ import {
   archiveInvoice,
   attachWorkTicket,
   cancelInvoice,
+  correctInvoiceFuel,
   deleteInvoice,
   downloadInvoicePdf,
   fetchInvoiceAttachmentBlob,
@@ -38,6 +40,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { AttachmentPreviewDialog } from '../components/AttachmentPreviewDialog';
 import { PaymentModal } from '../components/PaymentModal';
+import { FuelDialog } from './invoices/FuelDialog';
 import { SendInvoiceModal } from './invoices/SendInvoiceModal';
 import { InvoiceActionsMenu } from './invoices/InvoiceActionsMenu';
 import { WorkTicketDetail, WorkTicketLineSummary } from './invoices/WorkTicketDetail';
@@ -347,8 +350,13 @@ export function InvoiceDetailPage() {
         notify('Cette facture ne peut plus être modifiée.', 'error');
         return;
       }
-      if (openFuel && (latest.status !== 'BROUILLON' || !latest.projectId)) {
-        notify('La surcharge nécessite un brouillon avec chantier.', 'error');
+      if (
+        openFuel &&
+        (latest.status !== invoice.status ||
+          !latest.projectId ||
+          (latest.status === 'ENVOYEE' && !latest.canCorrectFuel))
+      ) {
+        notify('La surcharge carburant est indisponible sur cette facture.', 'error');
         return;
       }
       setEditingInvoice({ invoice: latest, openFuel });
@@ -372,6 +380,26 @@ export function InvoiceDetailPage() {
         : { ...saved, attachments: current.attachments };
     });
     closeEditing(saved.id);
+  };
+
+  const fuelCorrection =
+    editingInvoice?.openFuel && invoiceToEdit?.status === 'ENVOYEE' ? invoiceToEdit : null;
+  const saveFuel = async ([change]: FuelRate[]) => {
+    if (!fuelCorrection || !change || busy) return;
+    setBusy(true);
+    try {
+      finishEditing(await correctInvoiceFuel(fuelCorrection, change));
+      notify('Surcharge enregistrée. Renvoyez la facture corrigée par courriel.', 'success');
+    } catch (err) {
+      closeEditing(fuelCorrection.id);
+      markInvoiceStale(fuelCorrection.id);
+      notify(
+        err instanceof Error ? err.message : 'Vérifiez la facture avant de réessayer.',
+        'error',
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   const canAttachTicket =
@@ -556,7 +584,21 @@ export function InvoiceDetailPage() {
 
       {invoice && (
         <>
-          {invoiceToEdit && (
+          {fuelCorrection ? (
+            <FuelDialog
+              correction={fuelCorrection}
+              saving={busy}
+              services={fuelCorrection.lines.map((line) =>
+                line.workTicket && line.workPeriod
+                  ? { ...line.workTicket, amountCents: line.amountCents }
+                  : null,
+              )}
+              hasUndatedHours={false}
+              rates={fuelCorrection.fuelRates ?? []}
+              onCancel={() => closeEditing(fuelCorrection.id)}
+              onConfirm={saveFuel}
+            />
+          ) : invoiceToEdit && (
             <InvoiceForm
               key={invoiceToEdit.id}
               embedded={{

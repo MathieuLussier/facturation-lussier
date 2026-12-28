@@ -148,6 +148,8 @@ export interface Invoice extends InvoiceTotals {
   deletable?: boolean;
   /** Calculé serveur : modifiable seulement en BROUILLON ou ENVOYEE. */
   editable?: boolean;
+  /** Correction financière du carburant disponible sur la fiche envoyée. */
+  canCorrectFuel?: boolean;
   lines: InvoiceLine[];
   /** Pièces jointes (présentes dans le détail). */
   attachments?: InvoiceAttachment[];

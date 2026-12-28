@@ -3,7 +3,7 @@ import type { FuelRate, InvoiceWorkTicket } from './invoice';
 export const MAX_INVOICE_INT = 2_147_483_647;
 export const INVOICE_OVERFLOW = 'Le montant dépasse la capacité de la facture.';
 export const ISSUED_FUEL_ERROR =
-  'Après envoi, la surcharge carburant et le service auquel elle se rapporte doivent rester inchangés.';
+  'Après envoi, le service reste inchangé. Pour le carburant, utilisez « Corriger la surcharge carburant » dans le menu Action de la fiche.';
 
 export function parseFuelRate(input: string): number | null {
   const value = input.trim();
