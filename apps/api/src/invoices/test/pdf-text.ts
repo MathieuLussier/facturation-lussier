@@ -21,6 +21,9 @@ export function pageTextRows(pdf: Buffer) {
       const text = [...array!.matchAll(/<([\da-f]+)>/gi)]
         .map((part) => Buffer.from(part[1]!, 'hex').toString('latin1'))
         .join('')
+        // Tirets WinAnsi utilisés par les polices Helvetica de PDFKit.
+        .replaceAll('\x96', '–')
+        .replaceAll('\x97', '—')
         .replaceAll('\u00a0', ' ');
       const baseline = Number(y);
       const cells = rows.get(baseline) ?? [];
