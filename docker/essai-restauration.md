@@ -5,7 +5,13 @@ et la répétition demandée au [#17](https://github.com/MathieuLussier/facturat
 Elle capture PostgreSQL, les pièces jointes dans `storage` et le logo dans `uploads`
 au même point de reprise. Exécuter les commandes depuis la racine du dépôt dans
 une seule session Bash avec Docker Compose, deux ports loopback libres et
-uniquement des données inventées.
+uniquement des données inventées. Le contrôle des lots requiert Linux avec
+`/proc`, Node.js (version du dépôt), OpenSSL et `sha256sum`.
+
+Pour la recette ciblée [#179](https://github.com/MathieuLussier/facturation-lussier/issues/179),
+suivre [les préconditions spécifiques](#essai-ciblé-179) avant toute opération.
+Les commandes Compose de l'essai historique #73 utilisent un autre rôle et un
+autre réseau que les bases de test autorisées par la garde #49.
 
 ## Préparer deux projets neufs
 
@@ -144,25 +150,79 @@ fichiers() {
   dc "$cote" run --rm --no-deps --pull never -T --entrypoint sh api -ec "$@"
 }
 
-dc source stop web api
-test -z "$(dc source ps --status running -q web api migrate)"
-pg source pg_dump -Fc --no-owner --no-acl > "$essai/db.dump"
-for volume in storage uploads; do
-  fichiers source "tar -czf - -C /app/apps/api/$volume ." > "$essai/$volume.tar.gz"
-done
-(
-  cd "$essai"
-  sha256sum db.dump storage.tar.gz uploads.tar.gz > SHA256SUMS
-  sha256sum -c SHA256SUMS
+capturer() (
+  set -euo pipefail
+  set -C
+  local id=$1 volume somme nom
+  [[ "$id" =~ ^[0-9a-f]{32}$ ]] || exit 1
+  mkdir -- "$essai/$id" || exit 1
+  cd -- "$essai/$id" || exit 1
+  pg source pg_dump -Fc --no-owner --no-acl > db.dump || exit 1
+  for volume in storage uploads; do
+    fichiers source "tar -czf - -C /app/apps/api/$volume ." > "$volume.tar.gz" || exit 1
+  done
+  {
+    printf 'facturation-v1 %s\n' "$id"
+    for volume in dump storage uploads; do
+      case "$volume" in
+        dump) nom=db.dump ;;
+        *) nom="$volume.tar.gz" ;;
+      esac
+      test -s "$nom" || exit 1
+      somme=$(sha256sum -- "$nom") || exit 1
+      printf '%s %s %s\n' "$volume" "$nom" "${somme%% *}"
+    done
+  } > MANIFEST
+  somme=$(sha256sum -- MANIFEST) || exit 1
+  printf '%s\n' "${somme%% *}"
+)
+verifier() (
+  cd -- "$essai" || exit 1
+  node "$depot/docker/verify-restore.mjs" "$1" "$2"
 )
 
+dc source stop web api
+producteurs=$(dc source ps --status running -q web api migrate)
+test -z "$producteurs"
+lot=$(openssl rand -hex 16)
+empreinte=$(capturer "$lot")
+printf 'Référence de capture à conserver séparément %s %s\n' "$lot" "$empreinte"
+```
+
+**Ne laisser aucun autre producteur écrire** jusqu'à la fin de `capturer`.
+Lancer cette fonction seule sous `set -e`. Elle crée un dossier privé neuf,
+puis le dump, les deux archives et enfin `MANIFEST`. En cas d'échec, écarter
+tout le dossier et recommencer avec un identifiant neuf. Ne jamais compléter
+un lot après coup ni générer un manifeste à partir de fichiers choisis.
+Un ancien lot sans cette preuve reste à vérifier séparément.
+
+Le dossier doit contenir exactement quatre fichiers ordinaires sans lien.
+Le manifeste a quatre lignes ASCII terminées par LF. L'en-tête
+`facturation-v1 <id>` précède les triplets rôle, nom fixe et SHA-256 en
+hexadécimal minuscule, dans l'ordre du code. Conserver **l’identifiant et le SHA-256 du manifeste**
+indépendamment du lot dès la capture. Cela détecte aussi le transfert simultané
+d’un composant et de sa ligne valide depuis un autre lot. Passer ces deux
+valeurs d’origine au vérificateur depuis le répertoire parent de confiance.
+Il ne prend aucun chemin du manifeste.
+
+Garder le parent et le lot **immuables** jusqu'à la fin de la restauration
+(accès exclusif ou montage en lecture seule). Le contrôle fixe le répertoire
+par descripteur, refuse les liens et compare les métadonnées avant et après
+lecture. Il ne peut empêcher un remplacement après son retour. Vérifier
+avant toute opération cible, puis de nouveau juste avant `pg_restore`.
+Tout refus interrompt la suite, sans essai de réparation ni extraction.
+Utiliser le même dossier vérifié pour les trois entrées.
+
+```bash
+verifier "$lot" "$empreinte" || exit 1
 dc cible up -d --wait postgres
 test "$(pg cible psql -X -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 0
 fichiers cible 'for volume in storage uploads; do test -z "$(ls -A "/app/apps/api/$volume")"; done'
-pg cible pg_restore --exit-on-error --single-transaction --no-owner --no-acl < "$essai/db.dump"
+verifier "$lot" "$empreinte" || exit 1
+pg cible pg_restore --exit-on-error --single-transaction --no-owner --no-acl < "$essai/$lot/db.dump"
 for volume in storage uploads; do
   fichiers cible "tar --no-same-owner --no-same-permissions -xzf - -C /app/apps/api/$volume" \
-    < "$essai/$volume.tar.gz"
+    < "$essai/$lot/$volume.tar.gz"
 done
 dc cible up -d --wait --no-build
 curl -fsS --noproxy '*' http://127.0.0.1:42732/api/health
@@ -181,7 +241,7 @@ Vérifier les noms des deux projets avant `dc source down --volumes` et
 générés ci-dessus. Supprimer ensuite le répertoire temporaire de l’essai et
 les téléchargements fictifs.
 
-## Résultat et limites
+## Résultat historique #73 et limites
 
 Essai exécuté le 9 décembre 2026 sur le SHA
 `1737577295e468eac413aedc6b977810e7bc6193`, avec Docker Compose 2.40.3,
@@ -203,3 +263,104 @@ révision. Elle utilise un rôle PostgreSQL jetable et ne vérifie pas la
 reconstitution des rôles, des droits, des secrets ou du frontal TLS de
 production. Le stockage, la rétention et l’automatisation des sauvegardes
 réelles relèvent du [#18](https://github.com/MathieuLussier/facturation-lussier/issues/18).
+
+## Essai ciblé 179
+
+Le contrôle porte sur l’intégrité accidentelle et l’association des trois
+composants. Une personne pouvant refaire le lot et sa référence peut les
+falsifier. Le vérificateur ne signe rien, n’interprète ni SQL ni tar et
+ne garantit ni l’innocuité des archives ni l’arrêt effectif des écritures.
+Réserver la restauration à une source de confiance. Deux fichiers strictement
+identiques restent indiscernables. Un contrôle de santé ne prouve pas la
+cohérence des données.
+
+### Contrôle hors connexion
+
+Depuis la racine, exécuter sur Linux la partie de `npm test` dédiée au lot.
+
+```bash
+node --test --test-name-pattern='restore preflight' scripts/test-entrypoints.test.mjs
+```
+
+Le test fabrique deux jeux A/B distincts et altère uniquement des fichiers
+fictifs jetables. Chaque vérification démarre dans un processus sans
+variables d’environnement, avec lecture seule imposée par Node et sans droit
+de créer des processus. La sonde intercepte connexions, écoute, moteur Prisma
+et commandes externes. Chaque cas exige zéro appel, le code de sortie et le
+motif attendus. Les deux jeux passent séparément. Mélanges dans les deux sens,
+échange de rôles, ligne et fichier copiés ensemble, référence incorrecte,
+absences, ajouts, corruption, chemins et liens sont refusés.
+
+### Répétition avec l’API
+
+Reprendre [l’isolation du #175](https://github.com/MathieuLussier/facturation-lussier/issues/175)
+et les fonctions de capture ci-dessus, avec les adaptations suivantes.
+
+1. Sur une nouvelle instance et un arbre sans `.env`, examiner le cache npm,
+   exécuter `npm ci`, `npm run build`, `npm run type-check` et `npm run lint`.
+   Arrêter sur échec. Prévoir deux clusters 16 jetables sans réseau Docker
+   (`--network none`), sans port publié, avec chacun un volume neuf, un
+   répertoire PGDATA et des dossiers privés `storage` et `uploads` distincts.
+   Réserver deux ports loopback libres, hors du service par défaut.
+2. Contrôler hors connexion les métadonnées de provisioning (conteneur,
+   volume, dossiers vides, réseau, port, base et rôle) avant initialisation
+   de chaque pile. Garder la cible non créée jusqu’à la fin des refus.
+   Dans un environnement enfant explicite par pile, définir `NODE_ENV=test`,
+   `SMTP_HOST` vide et les deux variables `DATABASE_URL` et
+   `LOCAL_TEST_DATABASE_URL` identiques, avec `127.0.0.1`, le port prévu,
+   le rôle et la base `facturation_test_reset`. Utiliser uniquement des
+   secrets jetables. Exécuter `node scripts/check-test-database.cjs` dans ce
+   même environnement avant **chaque** préparation, connexion, migration,
+   seed, démarrage, capture et restauration. Aucun repli. Arrêter au moindre doute.
+3. Initialiser la source avec `initdb`, créer la base en mode mono-utilisateur,
+   relever l’identifiant par `pg_controldata` avant connexion et confirmer
+   ensuite l’identité complète et l’absence de tables publiques par SQL.
+   Adapter `pg` à un `docker exec` sur l’identifiant vérifié avec hôte, port,
+   rôle et base explicites. Pour l’API et Prisma, relayer le seul port local
+   vers `nc 127.0.0.1 <port>` dans ce conteneur. Adapter `fichiers` pour
+   archiver les dossiers de travail locaux de l’API. Déployer les migrations
+   et lancer `packages/db/prisma/seed.ts` seulement sur la source.
+4. Se connecter à l’API, créer un achat fictif de 11 498 cents. Envoyer
+   `R1.png` par `PUT /purchases/{id}/receipt` (champ `file`). Placer un
+   témoin A dans `uploads`. Arrêter l’API et tout autre producteur, confirmer
+   l’absence d’autres sessions puis capturer A et conserver sa référence.
+   Relancer la source, remplacer R1 par R2 via le même PUT avec
+   `?replaces={idR1}`, modifier le témoin en B, comparer le téléchargement à
+   l’original, arrêter les écritures et capturer B avec une nouvelle référence.
+5. Vérifier A et B séparément. Dans des parents temporaires distincts,
+   copier les lots en conservant les noms et références d’origine. Substituer
+   le stockage dans les deux sens, puis, séparément, les uploads ou le dump
+   de A dans B. Tester aussi le stockage de A accompagné de sa ligne de
+   manifeste dans B. Exiger cinq refus avant de poursuivre.
+6. Vérifier à nouveau B seul. Préparer la cible selon les étapes 2 et 3 sans
+   migrations ni seed. Confirmer un identifiant système différent, zéro table
+   et deux dossiers vides. Revérifier B, restaurer en une transaction puis
+   extraire ses deux archives comme ci-dessus. Démarrer la même API avec
+   de nouveaux secrets de session. Après connexion, vérifier l’achat,
+   le témoin B et `GET /purchases/{id}/receipt/{idReçu}` pour R2 et R1.
+   Arrêter les processus et supprimer seulement les conteneurs, volumes et
+   répertoires créés pour l’essai. Vérifier leur absence.
+
+### Résultats du #179
+
+Base applicative `c2009a0434f1f6e27718d3610b258753d08b7598`, Node 24.22.3,
+npm 11.19.1, PostgreSQL 16.16. Les prérequis ont passé avant préparation
+des bases. Les deux scripts de test Node ont passé (52 tests).
+
+| Pile   | Ports PostgreSQL / API | Préfixes conteneur / volume     | Identifiant système   |
+| ------ | ---------------------- | ------------------------------- | --------------------- |
+| Source | 55791 / 45791          | `f4066c759b73` / `c6c77fbc800b` | `7724140325747519514` |
+| Cible  | 55792 / 45792          | `45d5238dceab` / `e1be351df647` | `7724140395247894554` |
+
+Les deux identités ont été confirmées, avec uniquement `lo` dans chaque
+conteneur et zéro table publique à la première connexion. 40 migrations
+appliquées sur la source. A (`5f4a521d0d08d2a7e0f4539f9938da59`) et B
+(`4d842b2677750eb8771b54e4c1e086da`) acceptés séparément, cinq mélanges
+refusés avant création de la cible. Seul B a été restauré.
+
+Même achat de 114,98 $, témoin B, nom `R2.png` et 259 octets identiques à
+l’original sur les deux API (SHA-256
+`3ae290ec0588192d5fa5fd0197c3686ec97dd65c825eb0d7a07c366d78d9bbeb`).
+R1 a renvoyé HTTP 404 et ses octets étaient absents du stockage restauré.
+Transport SMTP désactivé. Suppression des deux conteneurs, volumes et
+dossiers d’essai vérifiée. Aucune sauvegarde réelle inspectée.
