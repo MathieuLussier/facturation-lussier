@@ -1,3 +1,4 @@
+import { MAX_INVOICE_INT } from '@facturation/core';
 import { Type } from 'class-transformer';
 import {
   Allow,
@@ -11,6 +12,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -90,7 +92,25 @@ class CreateInvoiceLineDto extends InvoiceLineInput {
   workTicket?: InvoiceWorkDayDto | null;
 }
 
+export class FuelRateDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  workDate!: string;
+
+  @IsInt()
+  @Min(0)
+  @Max(MAX_INVOICE_INT)
+  rateBps!: number;
+}
+
 export class CreateInvoiceDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => FuelRateDto)
+  fuelRates?: FuelRateDto[];
+
   @IsString()
   @MinLength(1)
   clientId!: string;

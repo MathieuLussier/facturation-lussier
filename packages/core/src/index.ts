@@ -67,6 +67,7 @@ export {
 export type {
   Invoice,
   InvoiceLine,
+  FuelRate,
   DoubleTrip,
   DoubleTripInput,
   InvoiceWorkPeriod,
@@ -99,3 +100,5 @@ export {
   reminderTemplate,
   renderReminder,
 } from './reminder';
+
+export * from './invoice-fuel';

@@ -79,7 +79,14 @@ export interface DoubleTrip {
   amountCents: number;
 }
 
+export interface FuelRate {
+  workDate: string;
+  /** Centièmes de pourcentage. Une saisie à zéro retire le taux de la journée. */
+  rateBps: number;
+}
+
 export interface InvoiceLine {
+  fuelAmountCents?: number;
   doubleTrip?: DoubleTrip;
   workTicket?: InvoiceWorkTicket;
   id: string;
@@ -113,6 +120,7 @@ export interface InvoiceEmailTrace {
 }
 
 export interface Invoice extends InvoiceTotals {
+  fuelRates?: FuelRate[];
   id: string;
   /** Numéro interne (SERIAL) — sert de clé de tri, non affiché. */
   number: number;
@@ -188,6 +196,7 @@ export interface CreateInvoiceLineInput {
 }
 
 export interface CreateInvoiceRequest {
+  fuelRates?: FuelRate[];
   clientId: string;
   projectId?: string | null;
   billingContactId?: string | null;
@@ -207,6 +216,7 @@ export interface CreateInvoiceRequest {
  * Sur une facture déjà sans projet, omettre les lignes permet d'éditer l'en-tête seul.
  */
 export interface UpdateInvoiceRequest {
+  fuelRates?: FuelRate[];
   /** Version retournée dans updatedAt au chargement du formulaire. */
   expectedUpdatedAt: string;
   clientId?: string;

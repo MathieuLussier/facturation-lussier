@@ -6,6 +6,7 @@ import {
   formatInvoiceLineQuantity,
   formatBillableMinutes,
   doubleTripDescription,
+  savedFuel,
   formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
@@ -199,16 +200,20 @@ export class InvoicePdfService {
     const rows = invoice.lines.flatMap((l) => {
       const quantity = formatInvoiceLineQuantity(l);
       const base = makeRow(l.description, quantity, formatCents(l.unitPriceCents), l.amountCents);
-      if (!l.doubleTrip || !l.workTicket) return [base];
-      return [
-        base,
-        makeRow(
-          doubleTripDescription(l.workTicket),
-          formatBillableMinutes(l.doubleTrip.minutes),
-          formatDoubleTripRate(l.doubleTrip.rateBps),
-          l.doubleTrip.amountCents,
-        ),
-      ];
+      const rows = [base];
+      if (l.doubleTrip && l.workTicket) {
+        rows.push(
+          makeRow(
+            doubleTripDescription(l.workTicket),
+            formatBillableMinutes(l.doubleTrip.minutes),
+            formatDoubleTripRate(l.doubleTrip.rateBps),
+            l.doubleTrip.amountCents,
+          ),
+        );
+      }
+      const fuel = savedFuel(l, invoice.fuelRates);
+      if (fuel) rows.push(makeRow(fuel.description, '', fuel.rate, fuel.amountCents));
+      return rows;
     });
 
     // Réduire seulement l'espace entre les rangées si cela permet de garder

@@ -35,6 +35,7 @@ type DbProjectWithContacts = DbProject & {
 /** Ligne de facture Prisma enrichie de ses relations (client/lignes/pièces/projet/contact). */
 export type InvoiceRow = DbInvoice & {
   lines?: DbLine[];
+  fuelRates?: { workDate: Date; rateBps: number }[];
   attachments?: DbAttachment[];
   client?: DbClient | null;
   project?: DbProjectWithContacts | null;
@@ -54,6 +55,7 @@ export type InvoiceRow = DbInvoice & {
 /** `include` complet à joindre pour reconstruire une facture de détail. */
 export const INCLUDE_FULL = {
   client: true,
+  fuelRates: { orderBy: { workDate: 'asc' as const } },
   lines: { orderBy: { position: 'asc' as const } },
   attachments: { orderBy: { createdAt: 'asc' as const } },
   project: { include: { billingContacts: true, doubleTripRateChanges: rateChanges } },
@@ -113,6 +115,7 @@ function toLine(l: DbLine): InvoiceLine {
     quantity: l.quantity,
     unitPriceCents: l.unitPriceCents,
     amountCents: l.amountCents,
+    ...(l.fuelAmountCents != null && { fuelAmountCents: l.fuelAmountCents }),
     ...(l.doubleTripMinutes != null &&
       l.doubleTripRateBps != null &&
       l.doubleTripAmountCents != null && {
@@ -239,6 +242,12 @@ export function toInvoice(row: InvoiceRow): Invoice {
     gstCents: row.gstCents,
     qstCents: row.qstCents,
     totalCents: row.totalCents,
+    ...(row.fuelRates?.length && {
+      fuelRates: row.fuelRates.map(({ workDate, rateBps }) => ({
+        workDate: workDate.toISOString().slice(0, 10),
+        rateBps,
+      })),
+    }),
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
     lastReminderSentAt: row.lastReminderSentAt?.toISOString() ?? null,

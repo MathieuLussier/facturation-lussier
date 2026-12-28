@@ -5,6 +5,7 @@ import {
   formatInvoiceLineQuantity,
   formatBillableMinutes,
   doubleTripDescription,
+  savedFuel,
   formatDoubleTripRate,
   isInvoiceOverdue,
   quebecCivilDay,
@@ -651,8 +652,9 @@ export function InvoiceDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {invoice.lines.map((l) => (
-                    <Fragment key={l.id}>
+                  {invoice.lines.map((l) => {
+                    const fuel = savedFuel(l, invoice.fuelRates);
+                    return <Fragment key={l.id}>
                       <tr className="text-fg">
                         <td className="px-4 py-3">
                           {l.description}
@@ -693,8 +695,16 @@ export function InvoiceDetailPage() {
                           <td className="px-4 py-3 text-right">{formatCents(l.doubleTrip.amountCents)}</td>
                         </tr>
                       )}
-                    </Fragment>
-                  ))}
+                      {fuel && (
+                        <tr className="text-fg">
+                          <td className="px-4 py-3">{fuel.description}</td>
+                          <td />
+                          <td className="px-4 py-3 text-right">{fuel.rate}</td>
+                          <td className="px-4 py-3 text-right">{formatCents(fuel.amountCents)}</td>
+                        </tr>
+                      )}
+                    </Fragment>;
+                  })}
                 </tbody>
               </table>
             </div>
