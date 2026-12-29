@@ -520,6 +520,55 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       jest.useRealTimers();
     });
 
+    it.each([
+      ['UTC', '2027-01-01T04:59:00Z', '2027-01-30', '2027-01-31T05:00:00Z'],
+      ['America/Toronto', '2027-01-01T04:59:00Z', '2027-01-30', '2027-01-31T05:00:00Z'],
+      ['UTC', '2027-07-01T03:59:00Z', '2027-07-30', '2027-07-31T04:00:00Z'],
+      ['America/Toronto', '2027-07-01T03:59:00Z', '2027-07-30', '2027-07-31T04:00:00Z'],
+    ])(
+      'conserve le jour Net 30 du PDF en session SQL %s à %s',
+      async (zone, instant, day, midnight) => {
+        jest.setSystemTime(new Date(instant));
+        const { buffer, version } = await preview();
+        expect(pdfDue(buffer)).toBe('Échéance : ' + day);
+
+        await db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+          expect(await tx.$queryRaw`SHOW TimeZone`).toEqual([{ TimeZone: zone }]);
+          const client = {
+            ...tx,
+            $transaction: <T>(run: (connection: typeof tx) => Promise<T>) => run(tx),
+          };
+          const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+          const dto = { ...emailFields, firstSendPreview: version };
+          await service.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender);
+        });
+
+        expect(pdfDue()).toBe(pdfDue(buffer));
+        const sent = await read();
+        expect(sent).toMatchObject({
+          status: 'ENVOYEE',
+          dueDate: day + 'T00:00:00.000Z',
+          emailTrace: { lastSuccessAt: new Date(instant).toISOString() },
+        });
+
+        // Même facture, juste avant et à minuit à Montréal le lendemain de l’échéance.
+        for (const [offset, count] of [
+          [-60_000, 0],
+          [0, 1],
+        ] as const) {
+          jest.setSystemTime(Date.parse(midnight) + offset);
+          const { items } = await invoices.list({ overdue: true });
+          const notices = await invoices.notifications(sender.id, invoiceId);
+          expect(items.filter((item) => item.id === invoiceId)).toHaveLength(count);
+          expect(
+            notices.filter((item) => item.kind === 'OVERDUE' && item.reference === sent.reference),
+          ).toHaveLength(count);
+        }
+        expect(sendMail).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it.each([30, null])('préserve le choix après édition des notes (délai %s)', async (term) => {
       await db.invoice.update({ where: { id: invoiceId }, data: { paymentTermDays: term } });
       await invoices.update(invoiceId, {
@@ -2429,6 +2478,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     const accepted = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
     expect(accepted).toMatchObject({
       reference: jest.mocked(pdf.generate).mock.lastCall?.[0].reference,
+      firstSendDueDate: dueDate,
       acceptedAt: expect.any(Date),
       acceptedRecipients: [acceptedRecipient],
       acceptedSubject: firstEmail.subject,
@@ -2462,6 +2512,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
     expect(await invoices.findById(invoiceId)).toMatchObject({
       status: 'ENVOYEE',
+      dueDate: dueDate.toISOString(),
       reference: accepted.reference,
       sequenceYear: accepted.sequenceYear,
       sequenceNo: accepted.sequenceNo,

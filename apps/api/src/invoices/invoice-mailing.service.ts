@@ -392,7 +392,8 @@ export class InvoiceMailingService {
           id,
           token,
           prepared.reference,
-          issuedInvoice.dueDate ? new Date(issuedInvoice.dueDate) : null,
+          // Même jour civil que sur le PDF remis, sans conversion en instant par Prisma.
+          issuedInvoice.dueDate?.slice(0, 10) ?? null,
           attemptedAt,
           result.recipients,
           dto.subject,
@@ -604,7 +605,7 @@ export class InvoiceMailingService {
     id: string,
     token: string,
     prepared: PreparedReference,
-    firstSendDueDate: Date | null,
+    firstSendDueDate: string | null,
     acceptedAt: Date,
     acceptedRecipients: string[],
     acceptedSubject: string,
@@ -616,7 +617,7 @@ export class InvoiceMailingService {
       >`
         UPDATE "invoice_email_reservations"
         SET "acceptedAttemptOrder" = nextval('invoice_email_attempt_order_seq'),
-            "firstSendDueDate" = ${firstSendDueDate},
+            "firstSendDueDate" = ${firstSendDueDate}::date,
             "acceptedAt" = ${emailTimestamp(acceptedAt)},
             "acceptedRecipients" = ${acceptedRecipients},
             "acceptedSubject" = ${acceptedSubject}
