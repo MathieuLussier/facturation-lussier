@@ -123,6 +123,8 @@ describe('Plages horaires des factures (PostgreSQL)', () => {
       updatedAt: new Date(saved.updatedAt),
       reference: null,
     });
+    // Libérer le chantier partagé avant le test d’archivage.
+    await api().delete(`/invoices/${draft.id}`).set({ authorization }).expect(204);
   });
 
   it('réserve le taux initial au premier enregistrement sur un chantier admissible', async () => {

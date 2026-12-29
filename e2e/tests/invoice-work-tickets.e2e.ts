@@ -22,6 +22,16 @@ async function read<T>(pending: Promise<APIResponse>): Promise<T> {
   return response.json();
 }
 
+// Seuls les chantiers archivés avant la règle #197 peuvent avoir ce brouillon.
+async function restoreHistoricalArchive(projectId: string) {
+  const db = new PrismaClient();
+  try {
+    await db.project.update({ where: { id: projectId }, data: { archivedAt: new Date() } });
+  } finally {
+    await db.$disconnect();
+  }
+}
+
 async function scan(
   truck: string,
   name = `bon-${truck}.pdf`,
@@ -142,6 +152,9 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
   await expect(row('B')).toContainText('Bon 0142');
 
   const first = await load();
+  const archive = await page.request.patch(`/api/projects/${project.id}/archive`, { headers });
+  expect(archive.status()).toBe(409);
+  expect(await load()).toEqual(first);
   const inputs = first.lines.map(({ id, workTicket }, i) => ({ ...lines[i], id, workTicket }));
   const version = { expectedUpdatedAt: first.updatedAt, projectId: project.id };
   for (const attachmentId of [foreign.id, first.attachments![0].id]) {
@@ -1389,7 +1402,8 @@ test('distingue zéro, plafond, conflit et désactivation du chantier pendant la
         }),
       );
       if (archived) {
-        concurrent = await read<Project>(page.request.patch(path + '/archive', { headers }));
+        await restoreHistoricalArchive(project.id);
+        concurrent = await read<Project>(page.request.get(path, { headers }));
       }
     }
     const response = page.waitForResponse('**' + path + '/initial-double-trip-rate');
@@ -1955,13 +1969,14 @@ test('relit zéro, un conflit ou un chantier devenu indisponible dans les journ�
   authenticatedSession: { page, headers },
 }) => {
   for (const scenario of ['zéro', 'conflit', 'désactivé', 'archivé']) {
-    const { path, load, days, next, configure, rate, input, confirm, minutes, add, save } =
+    const { draft, path, load, days, next, configure, rate, input, confirm, minutes, add, save } =
       await openDaysWithMissingRate(page, headers);
     await configure.click();
     await input.fill(scenario === 'zéro' ? '0' : '20');
     let concurrent: Project | undefined;
     if (scenario === 'archivé') {
-      concurrent = await read<Project>(page.request.patch(path + '/archive', { headers }));
+      await restoreHistoricalArchive(draft.projectId!);
+      concurrent = await read<Project>(page.request.get(path, { headers }));
     } else if (scenario !== 'zéro') {
       const data =
         scenario === 'désactivé' ? { doubleTripEnabled: false } : { doubleTripRateBps: 1234 };

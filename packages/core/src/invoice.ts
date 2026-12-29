@@ -62,7 +62,7 @@ export interface InvoiceWorkTicket {
 }
 
 export const ARCHIVED_PROJECT_INVOICE_ERROR =
-  'Ce chantier a été archivé. Choisissez un autre chantier ou réactivez-le avant de créer la facture.';
+  'Ce chantier a été archivé. Choisissez un autre chantier ou réactivez-le avant d’enregistrer la facture.';
 
 export const ISSUED_DOUBLE_TRIP_ERROR =
   'Après envoi, le voyage en double, son tarif horaire et sa plage de travail doivent rester inchangés.';

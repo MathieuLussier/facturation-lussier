@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type APIResponse, type Page, type Request } from '@playwright/test';
 import type { Client, Invoice, Paginated, Project } from '@facturation/core';
-import { testWithAuthenticatedSession } from './helpers';
+import { login, testWithAuthenticatedSession } from './helpers';
 
 const test = testWithAuthenticatedSession();
 
@@ -378,4 +378,116 @@ test('refuse un projet archivé après sélection sans perdre la nouvelle factur
     notes: 'Notes conservées',
     lines: [{ description: 'Transport fictif', unitPriceCents: 4500 }],
   });
+});
+
+test('refuse le changement vers un chantier archivé puis accepte la réactivation explicite', async ({
+  browser,
+  authenticatedSession: { page, headers },
+}) => {
+  const { post, client, project } = await setupProject(page, headers);
+  const target = await post<Project>('projects', { companyId: client.id, name: 'Chantier B' });
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: [{ description: 'Service ordinaire', quantity: 1, unitPriceCents: 12500 }],
+  });
+  const path = '/api/invoices/' + draft.id;
+  const load = () => read<Invoice>(page.request.get(path, { headers }));
+  const before = await load();
+  await openInvoice(page, client.companyName);
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const projects = page.locator('#inv-project');
+  await projects.selectOption(target.id);
+  await page.locator('#inv-notes').fill('Notes à conserver');
+  await page.locator('#line-desc-0').fill('Transport fictif');
+  await page.locator('#line-price-0').fill('145.00');
+
+  const save = async () => {
+    const response = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === path && r.request().method() === 'PATCH',
+    );
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    return response;
+  };
+  const tab = await browser.newPage();
+  try {
+    await login(tab);
+    await tab.goto('/clients/' + client.id);
+    await tab.getByRole('button', { name: 'Projets', exact: true }).click();
+    const row = tab.getByRole('listitem').filter({ hasText: target.name });
+    await row.getByRole('button', { name: 'Archiver', exact: true }).click();
+    await expect(row).toHaveCount(0);
+
+    expect((await save()).status()).toBe(409);
+    await expect(page.getByRole('alert')).toContainText('Ce chantier a été archivé');
+    await expect(projects).toHaveValue(target.id);
+    await expect(page.locator('#inv-notes')).toHaveValue('Notes à conserver');
+    await expect(page.locator('#line-desc-0')).toHaveValue('Transport fictif');
+    await expect(page.locator('#line-price-0')).toHaveValue('145.00');
+    expect(await load()).toEqual(before);
+
+    await tab.getByLabel('Afficher les archivés').check();
+    await row.getByRole('button', { name: 'Désarchiver' }).click();
+    await expect(row.getByRole('button', { name: 'Archiver', exact: true })).toBeVisible();
+    expect(await load()).toEqual(before);
+    await invoicesLink(tab).click();
+    await tab.getByRole('link', { name: 'Nouvelle facture' }).click();
+    await tab.locator('#inv-client').selectOption(client.id);
+    await tab.locator('#inv-project').selectOption(target.id);
+    await expect(tab.locator('#inv-project')).toHaveValue(target.id);
+
+    expect((await save()).status()).toBe(200);
+    expect(await load()).toMatchObject({
+      projectId: target.id,
+      notes: 'Notes à conserver',
+      lines: [{ description: 'Transport fictif', unitPriceCents: 14500 }],
+    });
+  } finally {
+    await tab.close();
+  }
+});
+
+test('un brouillon même archivé empêche d’archiver son chantier', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  const { post, client, project } = await setupProject(page, headers);
+  const draft = await post<Invoice>('invoices', {
+    clientId: client.id,
+    projectId: project.id,
+    lines: [{ description: 'Transport fictif', quantity: 1, unitPriceCents: 12500 }],
+  });
+  const path = '/api/projects/' + project.id;
+  const load = () => read<Invoice>(page.request.get('/api/invoices/' + draft.id, { headers }));
+  const getProject = () => read<Project>(page.request.get(path, { headers }));
+  const active = await getProject();
+  for (const archived of [false, true]) {
+    if (archived) {
+      await invoicesLink(page).click();
+      const row = page.getByRole('row').filter({ hasText: client.companyName });
+      await row.getByRole('button', { name: 'Archiver', exact: true }).click();
+      await expect(row).toHaveCount(0);
+      await page.getByLabel('Archivées seulement').check();
+      await expect(row).toContainText('Brouillon');
+      await expect(row.getByRole('button', { name: 'Désarchiver' })).toBeVisible();
+    }
+    const before = await load();
+    expect(before.status).toBe('BROUILLON');
+    expect(Boolean(before.archivedAt)).toBe(archived);
+    await page.goto('/clients/' + client.id);
+    await page.getByRole('button', { name: 'Projets', exact: true }).click();
+    const archive = page
+      .getByRole('listitem')
+      .filter({ hasText: project.name })
+      .getByRole('button', { name: 'Archiver', exact: true });
+    const response = page.waitForResponse('**' + path + '/archive');
+    await archive.click();
+    expect((await response).status()).toBe(409);
+    await expect(
+      page.getByText(/Impossible d’archiver ce chantier.*brouillon.*Archivées seulement/),
+    ).toBeVisible();
+    await expect(archive).toBeVisible();
+    expect((await page.request.patch(path + '/archive', { headers })).status()).toBe(409);
+    expect(await load()).toEqual(before);
+    expect(await getProject()).toEqual(active);
+  }
 });
