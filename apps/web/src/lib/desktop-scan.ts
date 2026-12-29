@@ -40,7 +40,11 @@ declare global {
 
 /** Vrai uniquement dans l'app de bureau (scanner natif disponible). */
 export function isDesktopScanAvailable(): boolean {
-  return typeof window !== 'undefined' && typeof window.facturationScan?.scan === 'function';
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.facturationScan?.listDevices === 'function' &&
+    typeof window.facturationScan.scan === 'function'
+  );
 }
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
