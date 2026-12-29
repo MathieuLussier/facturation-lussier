@@ -131,16 +131,33 @@ export class ProjectsService {
   }
 
   async archive(id: string): Promise<Project> {
-    const existing = await this.prisma.client.project.findUnique({ where: { id } });
-    if (!existing) {
-      throw new NotFoundException('Projet introuvable');
-    }
-    const row = await this.prisma.client.project.update({
-      where: { id },
-      data: { archivedAt: new Date() },
-      include: projectDetails,
-    });
-    return toProject(row);
+    return this.prisma.client.$transaction(
+      async (tx) => {
+        // Création et réaffectation tiennent FOR SHARE sur le chantier cible.
+        // Lire les brouillons après l’attente pour voir les rattachements validés.
+        const [project] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM projects WHERE id = ${id} FOR UPDATE
+        `;
+        if (!project) throw new NotFoundException('Projet introuvable');
+
+        const draft = await tx.invoice.findFirst({
+          where: { projectId: id, status: 'BROUILLON' },
+          select: { id: true },
+        });
+        if (draft) {
+          throw new ConflictException(
+            'Impossible d’archiver ce chantier tant qu’un brouillon y est rattaché. Dans Factures, vérifiez aussi « Archivées seulement ».',
+          );
+        }
+        const row = await tx.project.update({
+          where: { id },
+          data: { archivedAt: new Date() },
+          include: projectDetails,
+        });
+        return toProject(row);
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 
   async unarchive(id: string): Promise<Project> {

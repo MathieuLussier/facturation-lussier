@@ -54,6 +54,7 @@ function makePrisma() {
     findMany: jest.fn(),
   };
   const invoiceModel = {
+    findFirst: jest.fn(),
     count: jest.fn().mockResolvedValue(0),
   };
   const prismaClient = {
@@ -65,6 +66,7 @@ function makePrisma() {
     invoice: invoiceModel,
   };
   return {
+    queryRaw: prismaClient.$queryRaw,
     prisma: { client: prismaClient } as unknown as PrismaService,
     projectModel,
     clientModel,
@@ -75,6 +77,7 @@ function makePrisma() {
 
 describe('ProjectsService', () => {
   let service: ProjectsService;
+  let queryRaw: jest.Mock;
   let projectModel: ReturnType<typeof makePrisma>['projectModel'];
   let clientModel: ReturnType<typeof makePrisma>['clientModel'];
   let contactModel: ReturnType<typeof makePrisma>['contactModel'];
@@ -82,6 +85,7 @@ describe('ProjectsService', () => {
 
   beforeEach(() => {
     const p = makePrisma();
+    queryRaw = p.queryRaw;
     projectModel = p.projectModel;
     clientModel = p.clientModel;
     contactModel = p.contactModel;
@@ -395,7 +399,7 @@ describe('ProjectsService', () => {
 
   describe('archive', () => {
     it('définit archivedAt sur le projet', async () => {
-      projectModel.findUnique.mockResolvedValue(makeProjectRow());
+      queryRaw.mockResolvedValue([{ id: 'p1' }]);
       const archivedRow = makeProjectRow({ archivedAt: new Date('2026-05-29T10:00:00.000Z') });
       projectModel.update.mockResolvedValue(archivedRow);
 
@@ -410,8 +414,20 @@ describe('ProjectsService', () => {
       expect(res.archivedAt).toBe('2026-05-29T10:00:00.000Z');
     });
 
+    it('refuse tout brouillon, même archivé, sans modifier le chantier', async () => {
+      queryRaw.mockResolvedValue([{ id: 'p1' }]);
+      invoiceModel.findFirst.mockResolvedValue({ id: 'inv1' });
+
+      await expect(service.archive('p1')).rejects.toThrow('brouillon');
+      expect(invoiceModel.findFirst).toHaveBeenCalledWith({
+        where: { projectId: 'p1', status: 'BROUILLON' },
+        select: { id: true },
+      });
+      expect(projectModel.update).not.toHaveBeenCalled();
+    });
+
     it('lance NotFoundException si le projet est absent', async () => {
-      projectModel.findUnique.mockResolvedValue(null);
+      queryRaw.mockResolvedValue([]);
 
       await expect(service.archive('inexistant')).rejects.toBeInstanceOf(NotFoundException);
       expect(projectModel.update).not.toHaveBeenCalled();
