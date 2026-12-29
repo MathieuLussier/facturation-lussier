@@ -380,6 +380,16 @@ test('refuse un projet archivé après sélection sans perdre la nouvelle factur
   });
 });
 
+// Passer par le répertoire sans renouveler la session à chaque ouverture de fiche.
+async function openClientProjects(page: Page, companyName: string) {
+  const nav = page.getByRole('navigation').first();
+  await nav.getByRole('link', { name: 'Clients', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Rechercher', exact: true }).fill(companyName);
+  await page.getByRole('button', { name: 'Rechercher', exact: true }).click();
+  await page.getByRole('button', { name: `${companyName} Société`, exact: true }).click();
+  await page.getByRole('button', { name: 'Projets', exact: true }).click();
+}
+
 test('refuse le changement vers un chantier archivé puis accepte la réactivation explicite', async ({
   browser,
   authenticatedSession: { page, headers },
@@ -412,8 +422,7 @@ test('refuse le changement vers un chantier archivé puis accepte la réactivati
   const tab = await browser.newPage();
   try {
     await login(tab);
-    await tab.goto('/clients/' + client.id);
-    await tab.getByRole('button', { name: 'Projets', exact: true }).click();
+    await openClientProjects(tab, client.companyName);
     const row = tab.getByRole('listitem').filter({ hasText: target.name });
     await row.getByRole('button', { name: 'Archiver', exact: true }).click();
     await expect(row).toHaveCount(0);
@@ -473,8 +482,7 @@ test('un brouillon même archivé empêche d’archiver son chantier', async ({
     const before = await load();
     expect(before.status).toBe('BROUILLON');
     expect(Boolean(before.archivedAt)).toBe(archived);
-    await page.goto('/clients/' + client.id);
-    await page.getByRole('button', { name: 'Projets', exact: true }).click();
+    await openClientProjects(page, client.companyName);
     const archive = page
       .getByRole('listitem')
       .filter({ hasText: project.name })
