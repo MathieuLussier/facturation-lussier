@@ -392,8 +392,7 @@ export class InvoiceMailingService {
           id,
           token,
           prepared.reference,
-          // Même jour civil que sur le PDF remis, sans conversion en instant par Prisma.
-          issuedInvoice.dueDate?.slice(0, 10) ?? null,
+          issuedInvoice.dueDate,
           attemptedAt,
           result.recipients,
           dto.subject,
@@ -612,12 +611,14 @@ export class InvoiceMailingService {
   ): Promise<AcceptedReservation> {
     try {
       // Le rang et la preuve sont écrits ensemble, indépendamment de la trace.
+      // Lier l’ISO du PDF comme texte et le lire sans fuseau préserve le jour civil
+      // et l’éventuelle heure manuelle. Une Date Prisma passerait par le fuseau SQL.
       const [saved] = await this.prisma.client.$queryRaw<
         { acceptedAttemptOrder: bigint; firstSendDueDate: Date | null }[]
       >`
         UPDATE "invoice_email_reservations"
         SET "acceptedAttemptOrder" = nextval('invoice_email_attempt_order_seq'),
-            "firstSendDueDate" = ${firstSendDueDate}::date,
+            "firstSendDueDate" = ${firstSendDueDate}::timestamp,
             "acceptedAt" = ${emailTimestamp(acceptedAt)},
             "acceptedRecipients" = ${acceptedRecipients},
             "acceptedSubject" = ${acceptedSubject}
