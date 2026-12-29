@@ -147,14 +147,20 @@ jobs:
           E2E_EMAIL: ${{ env.ADMIN_EMAIL }}
           E2E_PASSWORD: ${{ env.ADMIN_PASSWORD }}
         run: |
+          auth_specs='auth(-remember)?\.e2e\.ts'
+          session_specs='session-[^ ]+\.e2e\.ts'
           purchase_specs='(purchase-receipts|purchases)\.e2e\.ts'
           run_e2e() {
             npm run test:e2e -- --retries=0 --trace=retain-on-failure "$@"
           }
           # Une instance par lot évite de cumuler les connexions des suites
           # dans la même fenêtre de limitation. Les migrations et le seed sont partagés.
+          # Isoler les essais de connexion pour préserver le quota des scénarios métier.
+          run_e2e --grep "$auth_specs"
+          # Les tests multi-onglets cumulent les renouvellements de session.
+          run_e2e --grep "$session_specs"
           for shard in 1/3 2/3 3/3; do
-            run_e2e --shard="$shard" --grep-invert "$purchase_specs"
+            run_e2e --shard="$shard" --grep-invert "$auth_specs|$session_specs|$purchase_specs"
           done
           # Les rechargements d'Achats utilisent leur propre instance de l'API.
           run_e2e --grep "$purchase_specs"

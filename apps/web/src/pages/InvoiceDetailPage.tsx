@@ -31,7 +31,7 @@ import {
   recordInvoicePayment,
   uploadInvoiceAttachment,
 } from '../lib/invoices';
-import { ArrowLeft, Eye, Loader2, Pencil, Printer, ScanLine, Send } from 'lucide-react';
+import { ArrowLeft, Eye, Loader2, Paperclip, Pencil, Printer, ScanLine, Send } from 'lucide-react';
 import { invoiceLoadError } from '../lib/invoice-errors';
 import { invoiceSendWarning } from '../lib/invoice-view';
 import { showInvoicePdf } from '../lib/invoice-pdf';
@@ -87,8 +87,10 @@ export function InvoiceDetailPage() {
     open: false,
     mode: 'send',
   });
+  const desktopScan = isDesktopScanAvailable();
+  const AttachmentIcon = desktopScan ? ScanLine : Paperclip;
   const scanInputRef = useRef<HTMLInputElement>(null);
-  const [scanning, setScanning] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [scanDialogOpen, setScanDialogOpen] = useState(false);
 
   const {
@@ -229,7 +231,7 @@ export function InvoiceDetailPage() {
 
   const attachScannedFile = async (file: File): Promise<void> => {
     if (!invoice) return;
-    setScanning(true);
+    setUploading(true);
     try {
       const list = await uploadInvoiceAttachment(invoice.id, file);
       setInvoice((prev) => (prev ? { ...prev, attachments: list } : prev));
@@ -237,13 +239,13 @@ export function InvoiceDetailPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : "Erreur lors de l'ajout du document.", 'error');
     } finally {
-      setScanning(false);
+      setUploading(false);
     }
   };
 
   // App de bureau : dialogue de numérisation (choix scanner + aperçu). Sinon : sélecteur de fichier / caméra.
   const scanner = (): void => {
-    if (isDesktopScanAvailable()) {
+    if (desktopScan) {
       setScanDialogOpen(true);
     } else {
       scanInputRef.current?.click();
@@ -490,13 +492,13 @@ export function InvoiceDetailPage() {
                 <Printer className="h-4 w-4" aria-hidden="true" />
                 Imprimer
               </Button>
-              <Button variant="secondary" disabled={busy || scanning} onClick={() => void scanner()}>
-                {scanning ? (
+              <Button variant="secondary" disabled={busy || uploading} onClick={scanner}>
+                {uploading ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
-                  <ScanLine className="h-4 w-4" aria-hidden="true" />
+                  <AttachmentIcon className="h-4 w-4" aria-hidden="true" />
                 )}
-                {scanning ? 'Numérisation…' : 'Scanner'}
+                {uploading ? 'Ajout…' : desktopScan ? 'Scanner' : 'Joindre un fichier numérisé'}
               </Button>
               <input
                 ref={scanInputRef}
