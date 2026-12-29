@@ -469,6 +469,7 @@ test('un brouillon même archivé empêche d’archiver son chantier', async ({
   const load = () => read<Invoice>(page.request.get('/api/invoices/' + draft.id, { headers }));
   const getProject = () => read<Project>(page.request.get(path, { headers }));
   const active = await getProject();
+  const refusal = page.getByText(/Impossible d’archiver ce chantier.*brouillon.*Archivées seulement/);
   for (const archived of [false, true]) {
     if (archived) {
       await invoicesLink(page).click();
@@ -487,12 +488,12 @@ test('un brouillon même archivé empêche d’archiver son chantier', async ({
       .getByRole('listitem')
       .filter({ hasText: project.name })
       .getByRole('button', { name: 'Archiver', exact: true });
+    // Le refus précédent peut encore être visible après la navigation dans l’application.
+    await expect(refusal).toHaveCount(0);
     const response = page.waitForResponse('**' + path + '/archive');
     await archive.click();
     expect((await response).status()).toBe(409);
-    await expect(
-      page.getByText(/Impossible d’archiver ce chantier.*brouillon.*Archivées seulement/),
-    ).toBeVisible();
+    await expect(refusal).toBeVisible();
     await expect(archive).toBeVisible();
     expect((await page.request.patch(path + '/archive', { headers })).status()).toBe(409);
     expect(await load()).toEqual(before);
