@@ -142,9 +142,24 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
     await group.getByLabel('Numéro du bon').fill('0142');
   }
   await expect(select(1).getByRole('option', { name: foreign.fileName })).toHaveCount(0);
+  // Retenir les instructions de dessin de PDF.js après le chargement du document.
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.action !== 'GetOperatorList') return send.call(this, message, ...args);
+      Worker.prototype.postMessage = send;
+      window.addEventListener('draw-page', () => send.call(this, message, ...args), { once: true });
+    };
+  });
   await select(1).selectOption(attachedA.id);
-  await expect(page.getByRole('dialog', { name: commonName }).getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
-  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
+  const pdfDialog = page.getByRole('dialog', { name: commonName });
+  const confirm = pdfDialog.getByRole('button', { name: 'Choisir cette pièce' });
+  await expect(pdfDialog.locator('canvas')).toHaveAttribute('width', /[1-9]/);
+  await expect(pdfDialog.getByRole('status').filter({ hasText: 'Chargement' })).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event('draw-page')));
+  await expect(pdfDialog.getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  await confirm.click();
   await expect(select(2).getByRole('option', { name: fileA.name })).toHaveJSProperty(
     'disabled',
     true,
@@ -244,6 +259,7 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
   await edit();
   const photoAttachment = await upload(photoB);
   await select(2).selectOption(photoAttachment.id);
+  await expect(page.getByRole('dialog').getByRole('img', { name: photoB.name })).toBeVisible();
   await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await save();
   await row('B').getByRole('button', { name: 'Voir le bon' }).click();
@@ -2787,8 +2803,53 @@ test('compare deux JPEG homonymes avant de choisir les bons du brouillon', async
     if (index === 0) expect(lineBox.x).toBeGreaterThanOrEqual(imageBox.x + imageBox.width - 1);
     else expect(lineBox.y).toBeGreaterThanOrEqual(imageBox.y + imageBox.height - 1);
   };
-  await first.selectOption(wrong.id);
+  const choose = dialog.getByRole('button', { name: 'Choisir cette pièce' });
+  const candidate = dialog.getByLabel('Pièce à vérifier');
+  const blocked = async () => {
+    await expect(choose).toBeDisabled();
+    await choose.click({ force: true });
+    await candidate.focus();
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeFocused();
+    await expect(first).toHaveValue('');
+  };
+  const hold = async (id: string) => {
+    const url = '**/attachments/' + id + '/download';
+    const gate = Promise.withResolvers<void>();
+    const requested = page.waitForRequest(url);
+    await page.route(url, async (route) => {
+      await gate.promise;
+      await route.continue();
+    }, { times: 1 });
+    return {
+      requested,
+      release: async () => {
+        const response = page.waitForResponse(url);
+        gate.resolve();
+        await (await response).finished();
+      },
+    };
+  };
+  const lateA = await hold(right.id);
+  await first.selectOption(right.id);
+  await lateA.requested;
+  await blocked();
+  const pendingB = await hold(wrong.id);
+  await candidate.selectOption(wrong.id);
+  await pendingB.requested;
+  await lateA.release();
+  await expect(candidate).toHaveValue(wrong.id);
+  await blocked();
+  await pendingB.release();
   await preview(b.hash, 0);
+  await expect(choose).toBeEnabled();
+  const newA = await hold(right.id);
+  await candidate.selectOption(right.id);
+  await newA.requested;
+  await blocked();
+  await newA.release();
+  await preview(a.hash, 0);
+  await expect(choose).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(first).toBeFocused();
   await expect(first).toHaveValue('');
@@ -2801,15 +2862,24 @@ test('compare deux JPEG homonymes avant de choisir les bons du brouillon', async
   );
   await first.selectOption(wrong.id);
   await expect(dialog.getByRole('alert')).toContainText('ne peut pas être affichée');
+  await blocked();
   await dialog.getByRole('button', { name: 'Annuler' }).click();
   await expect(first).toHaveValue('');
   await first.selectOption(wrong.id);
   await preview(b.hash, 0);
   await dialog.getByLabel('Pièce à vérifier').selectOption(right.id);
   await preview(a.hash, 0);
-  const choose = dialog.getByRole('button', { name: 'Choisir cette pièce' });
-  await choose.click();
+  await choose.focus();
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveValue(right.id);
+  await page.route(
+    '**/attachments/' + wrong.id + '/download',
+    (route) => route.fulfill({ contentType: 'image/jpeg', body: 'JPEG invalide' }),
+    { times: 1 },
+  );
   await first.selectOption(wrong.id);
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(choose).toBeDisabled();
   await dialog.getByRole('button', { name: 'Annuler' }).click();
   await expect(first).toHaveValue(right.id);
   await page.setViewportSize({ width: 375, height: 800 });
