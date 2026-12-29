@@ -1635,7 +1635,6 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
   describe('Rappel après acceptation du relais', () => {
     const t2 = '2030-01-08T17:00:00.000Z';
-    const t3 = '2030-01-08T17:01:00.000Z';
     const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
     const remind = (service = mailing) =>
       service.sendReminder(invoiceId, firstEmail, pdf, issuer, mail);
@@ -1647,9 +1646,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         now: new Date('2030-01-05T16:00:00Z'),
         doNotFake: ['nextTick', 'setImmediate', 'setTimeout'],
       });
-      await expect(remind()).resolves.toEqual({ sent: true });
       sendMail.mockClear();
-      jest.setSystemTime(new Date(t2));
     });
 
     afterEach(() => {
@@ -1676,6 +1673,9 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     it.each(['avant SQL', 'zéro ligne', 'après SQL'])(
       'signale la trace incertaine sans renvoi (%s)',
       async (failure) => {
+        await expect(remind()).resolves.toEqual({ sent: true });
+        sendMail.mockClear();
+        jest.setSystemTime(new Date(t2));
         const before = await read();
         const write = jest.fn(async (execute: () => Promise<number>) => {
           if (failure === 'zéro ligne') return 0;
@@ -1699,29 +1699,65 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     );
 
-    it('conserve T3 quand l’écriture du rappel T2 aboutit ensuite', async () => {
-      const before = await read();
-      const started = gate();
-      const resume = gate();
-      const delayed = remind(
-        interceptUpdate(async (execute) => {
+    describe.each(['UTC', 'America/Toronto'])('en session SQL %s', (zone) => {
+      function remindInZone(beforeWrite?: () => Promise<void>) {
+        return db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+          expect(await tx.$queryRaw`SHOW TimeZone`).toEqual([{ TimeZone: zone }]);
+          const client = {
+            ...tx,
+            async $executeRaw(...args: Parameters<typeof tx.$executeRaw>) {
+              await beforeWrite?.();
+              return tx.$executeRaw(...args);
+            },
+          };
+          return remind(new InvoiceMailingService({ client } as PrismaService, numbering));
+        });
+      }
+
+      it.each(['2027-01-01T04:59:00.000Z', '2027-07-01T04:59:00.123Z'])(
+        'conserve le premier rappel accepté à %s, même après un refus',
+        async (instant) => {
+          const before = await read();
+          expect(before.lastReminderSentAt).toBeNull();
+          jest.setSystemTime(new Date(instant));
+          await expect(remindInZone()).resolves.toEqual({ sent: true });
+          const accepted = { ...before, lastReminderSentAt: instant };
+          expect(await read()).toEqual(accepted);
+
+          jest.setSystemTime(Date.parse(instant) + 60_000);
+          sendMail.mockRejectedValueOnce(smtpRejection());
+          await expect(remindInZone()).rejects.toMatchObject({
+            response: { code: 'INVOICE_REMINDER_REJECTED' },
+          });
+          expect(sendMail).toHaveBeenCalledTimes(2);
+          expect(await read()).toEqual(accepted);
+        },
+      );
+
+      it('conserve 01:05 HNE quand le rappel de 01:55 HAE est écrit après lui', async () => {
+        const before = await read();
+        const started = gate();
+        const resume = gate();
+        const latest = '2026-11-01T06:05:00.000Z';
+        jest.setSystemTime(new Date('2026-11-01T05:55:00Z'));
+        const delayed = remindInZone(async () => {
           started.open();
           await resume.waiting;
-          return execute();
-        }),
-      );
-      try {
-        await started.waiting;
-        expect(await read()).toEqual(before);
-        jest.setSystemTime(new Date(t3));
-        await expect(remind()).resolves.toEqual({ sent: true });
-        expect((await read()).lastReminderSentAt).toBe(t3);
-      } finally {
-        resume.open();
-        await delayed;
-      }
-      expect(sendMail).toHaveBeenCalledTimes(2);
-      expect(await read()).toEqual({ ...before, lastReminderSentAt: t3 });
+        });
+        try {
+          await started.waiting;
+          expect(await read()).toEqual(before);
+          jest.setSystemTime(new Date(latest));
+          await expect(remindInZone()).resolves.toEqual({ sent: true });
+          expect((await read()).lastReminderSentAt).toBe(latest);
+        } finally {
+          resume.open();
+          await delayed;
+        }
+        expect(sendMail).toHaveBeenCalledTimes(2);
+        expect(await read()).toEqual({ ...before, lastReminderSentAt: latest });
+      });
     });
   });
 
