@@ -2388,6 +2388,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     let traceWrittenBeforeRollback = false;
     const interrupted = db.$extends({
       query: {
+        async $queryRaw({ args, query }) {
+          if (!args.strings.join(' ').includes('SET "acceptedAttemptOrder" = nextval')) {
+            return query(args);
+          }
+          // La reprise relit la preuve durable, même si la session SQL a changé.
+          const [, saved] = await db.$transaction([
+            db.$executeRaw`SET LOCAL TIME ZONE 'America/Toronto'`,
+            query(args),
+          ]);
+          return saved;
+        },
         async $executeRaw({ args, query }) {
           const result = await query(args);
           if (args.strings.join(' ').includes('INSERT INTO "invoice_email_traces"')) {
@@ -2402,6 +2413,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     const acceptedRecipient = 'enveloppe-reprise@example.test';
     sendMail.mockResolvedValueOnce({ accepted: [acceptedRecipient] });
 
+    const beforeSend = Date.now();
     await expect(
       service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail, sender),
     ).rejects.toMatchObject({
@@ -2421,6 +2433,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       acceptedRecipients: [acceptedRecipient],
       acceptedSubject: firstEmail.subject,
     });
+    expect(accepted.acceptedAt!.getTime()).toBeGreaterThanOrEqual(beforeSend);
+    expect(accepted.acceptedAt!.getTime()).toBeLessThanOrEqual(Date.now());
     expect(typeof accepted.acceptedAttemptOrder).toBe('bigint');
     expect(sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2533,6 +2547,57 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
     expect(failedTrace.attemptedAt > successfulTrace.attemptedAt).toBe(true);
   });
+
+  it.each(['UTC', 'America/Toronto'])(
+    'conserve les instants du premier envoi, du renvoi et du refus en session SQL %s',
+    async (zone) => {
+      const first = new Date('2027-01-01T04:59:00Z');
+      const second = new Date('2027-07-01T14:10:20.123Z');
+      const rejected = new Date('2027-07-01T14:11:00Z');
+      jest.useFakeTimers({
+        now: first,
+        doNotFake: ['clearTimeout', 'nextTick', 'setImmediate', 'setTimeout'],
+      });
+      try {
+        // Une seule connexion, avec un fuseau limité à la transaction du test.
+        await db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+          const client = {
+            ...tx,
+            $transaction: <T>(run: (connection: typeof tx) => Promise<T>) => run(tx),
+          };
+          const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+          const trace = () => tx.invoiceEmailTrace.findUniqueOrThrow({ where: { invoiceId } });
+          sendMail
+            .mockResolvedValueOnce({ accepted: [firstEmail.to] })
+            .mockResolvedValueOnce({ accepted: [nextEmail.to] })
+            .mockRejectedValueOnce(smtpRejection());
+
+          await service.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail, sender);
+          expect(await trace()).toMatchObject({ attemptedAt: first, lastSuccessAt: first });
+
+          jest.setSystemTime(second);
+          await service.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail, sender);
+          const success = await trace();
+          expect(success).toMatchObject({ attemptedAt: second, lastSuccessAt: second });
+
+          jest.setSystemTime(rejected);
+          await expect(
+            service.sendInvoice(invoiceId, nextEmail, pdf, issuer, mail, sender),
+          ).rejects.toMatchObject({ message: INVOICE_EMAIL_ERROR });
+          expect(await trace()).toMatchObject({
+            attemptedAt: rejected,
+            lastSuccessAt: second,
+            lastSuccessOrder: success.attemptOrder,
+            lastSuccessTotalCents: 11498,
+          });
+          expect(sendMail).toHaveBeenCalledTimes(3);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it('conserve le second succès après un recul de l’heure civile puis un rejet', async () => {
     const firstSuccessAt = new Date('2030-01-10T15:00:00.000Z');

@@ -113,6 +113,12 @@ function resendDocument(invoice: MailingInvoice, issuer: IssuerProfile | null) {
   return { dueDate, issuedInvoice, version, civilDay };
 }
 
+// En SQL brut, Prisma transmet les Date en timestamptz. Les colonnes de la
+// trace et de sa preuve de reprise sont des timestamp sans fuseau, lus en UTC.
+function emailTimestamp(instant: Date) {
+  return Prisma.sql`${instant}::timestamptz AT TIME ZONE 'UTC'`;
+}
+
 interface EmailAttempt {
   attemptedAt: Date;
   attemptOrder: bigint;
@@ -611,7 +617,7 @@ export class InvoiceMailingService {
         UPDATE "invoice_email_reservations"
         SET "acceptedAttemptOrder" = nextval('invoice_email_attempt_order_seq'),
             "firstSendDueDate" = ${firstSendDueDate},
-            "acceptedAt" = ${acceptedAt},
+            "acceptedAt" = ${emailTimestamp(acceptedAt)},
             "acceptedRecipients" = ${acceptedRecipients},
             "acceptedSubject" = ${acceptedSubject}
         WHERE "invoiceId" = ${id} AND "token" = ${token}::uuid
@@ -781,7 +787,8 @@ export class InvoiceMailingService {
     tokenToRelease?: string,
   ): Promise<boolean> {
     const errorMessage = outcome === 'FAILED' ? INVOICE_EMAIL_ERROR : null;
-    const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptedAt : null;
+    const attemptTime = emailTimestamp(attemptedAt);
+    const lastSuccessAt = outcome === 'SUCCEEDED' ? attemptTime : null;
     const lastSuccessOrder = outcome === 'SUCCEEDED' ? attemptOrder : null;
     // Au premier envoi, le brouillon reste verrouillé jusqu’à sa finalisation.
     // En renvoi, retenir le montant réellement rendu, même si la fiche a changé.
@@ -801,7 +808,7 @@ export class InvoiceMailingService {
             ("invoiceId", "attemptedAt", "attemptOrder", "recipients", "subject", "outcome",
              "errorMessage", "lastSuccessAt", "lastSuccessOrder", "lastSuccessTotalCents")
           VALUES
-            (${id}, ${attemptedAt}, ${attemptOrder}, ${recipients}, ${subject},
+            (${id}, ${attemptTime}, ${attemptOrder}, ${recipients}, ${subject},
              ${outcome}::"InvoiceEmailOutcome", ${errorMessage}, ${lastSuccessAt}, ${lastSuccessOrder}, ${sentTotal})
           ON CONFLICT ("invoiceId") DO UPDATE SET
             "attemptedAt" = CASE WHEN ${isNewer} THEN EXCLUDED."attemptedAt" ELSE trace."attemptedAt" END,
