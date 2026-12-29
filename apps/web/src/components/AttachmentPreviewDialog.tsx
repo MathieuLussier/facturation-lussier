@@ -19,7 +19,7 @@ interface Size {
 }
 
 interface AttachmentPreviewDialogProps {
-  details?: ReactNode;
+  details?: ReactNode | ((ready: boolean) => ReactNode);
   fileName: string;
   load: () => Promise<Blob>;
   onClose: () => void;
@@ -54,6 +54,11 @@ export function AttachmentPreviewDialog({
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(fitZoom);
   const fail = useCallback(() => setFailed(true), []);
+  const [firstPageRendered, setFirstPageRendered] = useState(false);
+  const markFirstPageRendered = useCallback(() => {
+    setFirstPageRendered(true);
+    onFirstPageRendered?.();
+  }, [onFirstPageRendered]);
   const loaded = pdf || image?.size;
 
   useLayoutEffect(() => {
@@ -120,6 +125,8 @@ export function AttachmentPreviewDialog({
   }, [load]);
 
   const imageScale = image?.size ? attachmentScale(image.size, available, zoom) : 0;
+
+  const ready = !failed && (firstPageRendered || imageScale > 0);
 
   return createPortal(
     <dialog
@@ -190,7 +197,10 @@ export function AttachmentPreviewDialog({
                   variant="secondary"
                   size="sm"
                   aria-label="Page suivante"
-                  disabled={pageNumber === pdf.numPages}
+                  disabled={
+                    pageNumber === pdf.numPages ||
+                    (typeof details === 'function' && !firstPageRendered)
+                  }
                   onClick={() => {
                     viewport.current?.scrollTo(0, 0);
                     setPageNumber(pageNumber + 1);
@@ -228,7 +238,7 @@ export function AttachmentPreviewDialog({
                   pageNumber={pageNumber}
                   available={available}
                   zoom={zoom}
-                  onRendered={pageNumber === 1 ? onFirstPageRendered : undefined}
+                  onRendered={pageNumber === 1 ? markFirstPageRendered : undefined}
                   onError={fail}
                 />
               ) : image ? (
@@ -256,7 +266,7 @@ export function AttachmentPreviewDialog({
           </div>
           {details && (
             <div className="overflow-auto border-t border-border md:border-l md:border-t-0">
-              {details}
+              {typeof details === 'function' ? details(ready) : details}
             </div>
           )}
         </div>

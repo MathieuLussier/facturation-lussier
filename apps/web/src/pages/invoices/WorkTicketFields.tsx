@@ -183,7 +183,7 @@ export function WorkTicketFields({
           fileName={candidate.fileName}
           load={load}
           onClose={close}
-          details={
+          details={(ready) => (
             <section aria-label="Ligne de facture" className="space-y-3 break-words p-4 text-sm">
               <h3 className="font-semibold">{description}</h3>
               <p>
@@ -214,6 +214,7 @@ export function WorkTicketFields({
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
+                  disabled={!ready}
                   onClick={() => {
                     setAttachment(candidate.id);
                     close();
@@ -226,7 +227,7 @@ export function WorkTicketFields({
                 </Button>
               </div>
             </section>
-          }
+          )}
         />
       )}
       <div className="flex flex-wrap gap-2 sm:col-span-2">
