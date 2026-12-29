@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { expect, type APIResponse, type Page } from '@playwright/test';
 import { PrismaClient, type InvoiceStatus } from '@prisma/client';
 import PDFDocument from 'pdfkit';
@@ -142,7 +142,9 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
     await group.getByLabel('Numéro du bon').fill('0142');
   }
   await expect(select(1).getByRole('option', { name: foreign.fileName })).toHaveCount(0);
-  await select(1).selectOption({ label: fileA.name });
+  await select(1).selectOption(attachedA.id);
+  await expect(page.getByRole('dialog', { name: commonName }).getByRole('img', { name: 'Page 1 du PDF' })).toBeVisible();
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await expect(select(2).getByRole('option', { name: fileA.name })).toHaveJSProperty(
     'disabled',
     true,
@@ -172,6 +174,7 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
   await edit();
   const attachedB = await upload(fileB);
   await select(2).selectOption(attachedB.id);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await save();
 
   const beforeReorder = await load();
@@ -241,6 +244,7 @@ test('rouvre le bon 0142 propre à chaque camion du brouillon', async ({
   await edit();
   const photoAttachment = await upload(photoB);
   await select(2).selectOption(photoAttachment.id);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await save();
   await row('B').getByRole('button', { name: 'Voir le bon' }).click();
   const photoPreview = page.getByRole('dialog', { name: photoB.name });
@@ -381,7 +385,8 @@ test('avertit à la saisie et conserve deux carnets sur le même chantier', asyn
     await start.fill('07:00');
     await end.fill('15:00');
     await lunch.fill('31');
-    await piece.selectOption({ label: attachment.fileName });
+    await piece.selectOption(attachment.id);
+    await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
     const warning = page.getByRole('status').filter({ hasText: 'déjà été facturé' });
     let release!: () => void;
     const hold = new Promise<void>((resolve) => {
@@ -1205,6 +1210,7 @@ test('renseigne le taux initial sans perdre le bon enregistré ni celui en cours
   await openRateDraft(page, client);
   await edit();
   await ticket(0).selectOption(ids[0]!);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await page.locator('#work-number-0').fill('0142');
   await save();
   const before = await load();
@@ -1222,6 +1228,7 @@ test('renseigne le taux initial sans perdre le bon enregistré ni celui en cours
   await b.getByLabel('Date des travaux').fill('2026-12-14');
   await b.getByLabel('Numéro du bon').fill('0142');
   await ticket(1).selectOption(ids[1]!);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
 
   const add = page.getByRole('button', { name: '+ Ajouter un voyage en double' });
   const configure = page.getByRole('button', { name: 'Ajouter un taux de voyage en double' });
@@ -1614,6 +1621,7 @@ test('ajoute les journées en double sans multiplier les interventions ni les bo
   const ticket = (i: number) => page.getByLabel('Pièce jointe du bon').nth(i);
   for (const [i, id] of ids.entries()) {
     await ticket(i).selectOption(id);
+    await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
     await page.locator('#work-number-' + i).fill(number);
   }
   await page.locator('#line-price-1').fill('125');
@@ -1747,6 +1755,7 @@ async function openDaysWithMissingRate(
   }
   const linkTicket = async (index: number) => {
     await page.getByLabel('Pièce jointe du bon').nth(index).selectOption(ids[index]!);
+    await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
     await page.locator('#work-number-' + index).fill('0173');
   };
   await openRateDraft(page, client);
@@ -2112,6 +2121,7 @@ test('confirme seulement le taux du jeudi sans perdre les deux bons ni revaloris
   const tickets = page.getByLabel('Pièce jointe du bon');
   for (const [i, scan] of scans.entries()) {
     await tickets.nth(i).selectOption(scan.attachmentId);
+    await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
     await page.locator('#work-number-' + i).fill(scan.number);
   }
   await read<Project>(
@@ -2500,6 +2510,7 @@ test('applique le carburant hebdomadaire au seul brouillon courant, y compris de
     await confirm.click();
     await page.locator('#work-number-0').fill('N182');
     await page.getByLabel('Pièce jointe du bon').selectOption(attachment!.id);
+    await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
     await save();
     await page.reload();
     const saved = await load(draft.id);
@@ -2680,4 +2691,165 @@ test('corrige le carburant du jeudi sur la facture envoyée et préserve les deu
     0,
   );
   expect((await load()).lines).toEqual(saved.lines);
+});
+
+test('compare deux JPEG homonymes avant de choisir les bons du brouillon', async ({
+  authenticatedSession,
+  browser,
+}) => {
+  const { page, headers } = authenticatedSession;
+  const post = <T>(path: string, data: object) =>
+    read<T>(page.request.post('/api/' + path, { headers, data }));
+  const client = await post<Client>('clients', { companyName: 'Transport fictif ' + randomUUID() });
+  const project = await post<Project>('projects', { companyId: client.id, name: 'Deux scans' });
+  const workDate = '2027-01-04';
+  const trucks = [
+    { truck: 'CAM-A', number: '0142', startTime: '07:00', endTime: '15:00' },
+    { truck: 'CAM-B', number: '0143', startTime: '09:00', endTime: '16:00' },
+  ];
+  const create = () =>
+    post<Invoice>('invoices', {
+      clientId: client.id,
+      projectId: project.id,
+      lines: trucks.map(({ truck, startTime, endTime }, i) => ({
+        description: 'Transport ' + truck,
+        workTicket: { truck, workDate },
+        workPeriod: { startTime, endTime, lunchMinutes: 0 },
+        quantity: 8 - i,
+        unitPriceCents: 12000 + i * 100,
+      })),
+    });
+  const draft = await create();
+  const other = await create();
+  const endpoint = '/api/invoices/' + draft.id;
+  const load = (id = draft.id) =>
+    read<Invoice>(page.request.get('/api/invoices/' + id, { headers }));
+  const name = 'Numerisation-2027-01-04-0915.jpg';
+  const sha = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
+  const photo = await browser.newPage();
+  const scans = [];
+  for (const { truck, number, startTime, endTime } of trucks) {
+    await photo.setContent(`<article style="width:520px;padding:30px;font:32px sans-serif">
+      Bon ${number} · ${truck}<br>${workDate} · ${startTime} – ${endTime}</article>`);
+    const buffer = await photo.locator('article').screenshot({ type: 'jpeg' });
+    scans.push({ file: { name, mimeType: 'image/jpeg', buffer }, hash: sha(buffer) });
+  }
+  await photo.close();
+  const [a, b] = scans;
+  expect(a.hash).not.toBe(b.hash);
+  const upload = async (id: string, file: typeof a.file) =>
+    read<InvoiceAttachment[]>(
+      page.request.post('/api/invoices/' + id + '/attachments', {
+        headers,
+        multipart: { file },
+      }),
+    );
+  const [foreign] = await upload(other.id, a.file);
+  const [wrong] = await upload(draft.id, b.file);
+  const files = await upload(draft.id, a.file);
+  const right = files.find((file) => file.id !== wrong.id)!;
+  const before = await load();
+  const untouched = await load(other.id);
+  await page.goto('/invoices/' + draft.id);
+  await page.getByRole('button', { name: 'Modifier', exact: true }).click();
+  await page.locator('#inv-notes').fill('Saisie locale');
+  for (const [i, truck] of trucks.entries())
+    await page.locator('#work-number-' + i).fill(truck.number);
+  const select = page.getByLabel('Pièce jointe du bon');
+  const first = select.first();
+  await expect(first.locator('option').filter({ hasText: name })).toHaveCount(2);
+  await expect(first.locator(`option[value="${foreign.id}"]`)).toHaveCount(0);
+  const writes: string[] = [];
+  await page.route('**/api/invoices/**', (route) => {
+    const request = route.request();
+    if (request.method() !== 'GET')
+      writes.push(request.method() + ' ' + new URL(request.url()).pathname);
+    return route.continue();
+  });
+  const dialog = page.getByRole('dialog', { name });
+  const preview = async (hash: string, index: number) => {
+    const img = dialog.getByRole('img', { name });
+    await expect(img).toBeVisible();
+    expect(
+      await img.evaluate(async (node: HTMLImageElement) => {
+        const bytes = await (await fetch(node.src)).arrayBuffer();
+        return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join('');
+      }),
+    ).toBe(hash);
+    const details = dialog.getByRole('region', { name: 'Ligne de facture' });
+    for (const value of [workDate, ...Object.values(trucks[index])]) {
+      await expect(details).toContainText(value);
+    }
+    const imageBox = (await img.boundingBox())!;
+    const lineBox = (await details.boundingBox())!;
+    if (index === 0) expect(lineBox.x).toBeGreaterThanOrEqual(imageBox.x + imageBox.width - 1);
+    else expect(lineBox.y).toBeGreaterThanOrEqual(imageBox.y + imageBox.height - 1);
+  };
+  await first.selectOption(wrong.id);
+  await preview(b.hash, 0);
+  await page.keyboard.press('Escape');
+  await expect(first).toBeFocused();
+  await expect(first).toHaveValue('');
+  expect(await load()).toEqual(before);
+  expect(writes).toEqual([]);
+  await page.route(
+    '**/attachments/' + wrong.id + '/download',
+    (route) => route.fulfill({ status: 404 }),
+    { times: 1 },
+  );
+  await first.selectOption(wrong.id);
+  await expect(dialog.getByRole('alert')).toContainText('ne peut pas être affichée');
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await expect(first).toHaveValue('');
+  await first.selectOption(wrong.id);
+  await preview(b.hash, 0);
+  await dialog.getByLabel('Pièce à vérifier').selectOption(right.id);
+  await preview(a.hash, 0);
+  const choose = dialog.getByRole('button', { name: 'Choisir cette pièce' });
+  await choose.click();
+  await first.selectOption(wrong.id);
+  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await expect(first).toHaveValue(right.id);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await select.nth(1).selectOption(wrong.id);
+  await preview(b.hash, 1);
+  await choose.click();
+  await expect(page.locator('#inv-notes')).toHaveValue('Saisie locale');
+  expect(await load()).toEqual(before);
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Brouillon', exact: true })).toBeVisible();
+  expect(writes).toEqual(['PATCH ' + endpoint]);
+  await page.reload();
+  const saved = await load();
+  expect(saved.attachments).toEqual(before.attachments);
+  expect(saved.notes).toBe('Saisie locale');
+  expect(saved.lines).toEqual(
+    before.lines.map((line, i) => ({
+      ...line,
+      workTicket: {
+        ...line.workTicket,
+        number: trucks[i].number,
+        attachmentId: [right.id, wrong.id][i],
+      },
+    })),
+  );
+  for (const [i, line] of saved.lines.entries()) {
+    const response = await page.request.get(
+      endpoint + '/attachments/' + line.workTicket!.attachmentId + '/download',
+      { headers },
+    );
+    expect(sha(await response.body())).toBe(scans[i].hash);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('button', { name: 'Renommer', exact: true }).first().click();
+  await page.locator('[id^="att-name-"]').fill('Bon signé.jpg');
+  await page.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Voir la pièce jointe : Bon signé.jpg' }),
+  ).toBeVisible();
+  expect((await load()).lines).toEqual(saved.lines);
+  expect(await load(other.id)).toEqual(untouched);
 });

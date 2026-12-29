@@ -412,6 +412,7 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
     await expect(subtotal(page)).toHaveText('1 661,59 $');
   }
   await scan.selectOption(attachment.id);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await expect(manual).toHaveValue('751');
   await expect(subtotal(page)).toHaveText('1 661,59 $');
   const saved = await save(page, draft.id);
@@ -479,6 +480,7 @@ test('garde un quart de nuit et son bon après réouverture et correction des no
   await requireNewTotal();
   // Les deux scans portent le même nom de fichier.
   await scan.selectOption(replacement.id);
+  await page.getByRole('button', { name: 'Choisir cette pièce' }).click();
   await requireNewTotal();
   const replaced = await save(page, draft.id);
   expect(writes).toBe(1);

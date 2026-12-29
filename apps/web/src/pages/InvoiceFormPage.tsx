@@ -1020,12 +1020,16 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                     {l.workTicket.truck} · {l.workTicket.workDate}
                   </p>
                 )}
-                {canEditTickets && (
+                {canEditTickets && invoice && (
                   <WorkTicketFields
                     index={i}
                     projectId={projectId}
                     lineId={l.id}
                     ticket={l.workTicket}
+                    invoiceId={invoice.id}
+                    description={l.description}
+                    period={l.workPeriod}
+                    duration={workPeriods[i]?.duration}
                     attachments={attachments}
                     usedIds={usedAttachmentIds}
                     onChange={(workTicket) => {
