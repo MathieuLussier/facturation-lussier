@@ -64,7 +64,7 @@ function isNullableString(value: unknown): boolean {
   return value === null || typeof value === 'string';
 }
 
-function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
+export function hasInvoiceRecipientData(invoice: Partial<Invoice>): boolean {
   const { client, clientId, project, projectId, billingContact, billingContactId } = invoice;
   if (
     typeof clientId !== 'string' ||
