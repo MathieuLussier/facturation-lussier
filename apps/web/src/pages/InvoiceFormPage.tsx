@@ -176,7 +176,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [billingContactId, setBillingContactId] = useState('');
   const [chosenIssueDate, setIssueDate] = useState<string>();
   const [customDueDate, setCustomDueDate] = useState('');
-  const [dueTerm, setDueTerm] = useState(''); // '' | '30' | '45' | '60' | '90' | 'custom'
+  const [dueTerm, setDueTerm] = useState(isEdit ? '' : '30'); // '' | '30' | '45' | '60' | '90' | 'custom'
   const [dueChoiceChanged, setDueChoiceChanged] = useState(false);
   const [notes, setNotes] = useState('');
   const [fuelRates, setFuelRates] = useState<FuelRate[]>([]);
@@ -592,9 +592,9 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     setSubmitting(true);
     try {
       // À la réouverture, une date existante apparaît en mode personnalisé.
-      // Ne transmettre le choix du délai que si le champ a été utilisé.
+      // En modification, préserver le délai enregistré tant que le choix reste intact.
       const netDays = dueTerm && dueTerm !== 'custom' ? Number(dueTerm) : null;
-      const paymentTermDays = dueChoiceChanged ? netDays : undefined;
+      const paymentTermDays = !isEdit || dueChoiceChanged ? netDays : undefined;
       if (headerOnlyInvoice) {
         const original = headerOnlyInvoice;
         const inv = await updateInvoice(original.id, {

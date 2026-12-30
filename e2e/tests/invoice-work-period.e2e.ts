@@ -611,7 +611,7 @@ test('propose le dernier jour travaillé à la création et conserve la date cho
   expect(savedCustom.dueDate?.slice(0, 10)).toBe('2027-01-15');
 });
 
-test('recalcule Net 30 à chaque ajout et retrait de journée avant sauvegarde', async ({
+test('recalcule le Net 30 par défaut à chaque ajout et retrait de journée avant sauvegarde', async ({
   authenticatedSession,
 }) => {
   const { page, headers } = authenticatedSession;
@@ -619,7 +619,8 @@ test('recalcule Net 30 à chaque ajout et retrait de journée avant sauvegarde',
   const netClient = await newDraft(page, headers);
   await addWorkDays(page);
   const term = page.locator('#inv-dueTerm');
-  await term.selectOption('30');
+  await expect(term).toHaveValue('30');
+  await expect(term.locator('option:checked')).toHaveText('Net 30 jours');
   const due = page.getByText(/^Échéance le /);
   await expect(issueDate).toHaveValue('2026-12-01');
   await expect(due).toHaveText('Échéance le 2026-12-31');
@@ -630,7 +631,11 @@ test('recalcule Net 30 à chaque ajout et retrait de journée avant sauvegarde',
   await expect(issueDate).toHaveValue('2026-12-01');
   await expect(due).toHaveText('Échéance le 2026-12-31');
   await addWorkDays(page, { jeudi: '2026-12-03' });
+  const creation = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().endsWith('/api/invoices'),
+  );
   const net = await save(page);
+  expect((await creation).postDataJSON()).toMatchObject({ paymentTermDays: 30 });
   const savedNet = await reopenDraft(page, net.id, netClient);
   expect(savedNet.issueDate.slice(0, 10)).toBe('2026-12-03');
   expect(savedNet.dueDate?.slice(0, 10)).toBe('2027-01-02');
