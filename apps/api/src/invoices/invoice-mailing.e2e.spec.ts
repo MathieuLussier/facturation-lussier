@@ -492,6 +492,26 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
   });
 
+  it('partage un compteur par année entre réservations concurrentes alternées', async () => {
+    const lastNumber = async (year: number) =>
+      (await db.invoiceSequence.findUnique({ where: { year } }))?.lastNumber ?? 0;
+    const before = await Promise.all([lastNumber(2036), lastNumber(2037)]);
+    const dates = ['2036-12-31', '2037-01-01', '2036-12-31', '2037-01-01'];
+    const numbers = await Promise.all(
+      dates.map((day) =>
+        db.$transaction((tx) => numbering.reserveNumber(tx, new Date(day).toISOString())),
+      ),
+    );
+    expect(numbers.map((n) => n.sequenceYear)).toEqual([2036, 2037, 2036, 2037]);
+    expect(new Set(numbers.map((n) => n.reference)).size).toBe(4);
+    for (const [index, start] of before.entries()) {
+      const year = 2036 + index;
+      const ranks = numbers.filter((n) => n.sequenceYear === year).map((n) => n.sequenceNo);
+      expect(ranks.sort((a, b) => a - b)).toEqual([start + 1, start + 2]);
+      expect(await lastNumber(year)).toBe(start + 2);
+    }
+  });
+
   describe('Premier envoi du brouillon', () => {
     const beforeMidnight = '2026-12-09T04:59:00.000Z'; // 8 décembre à 23 h 59
     const afterMidnight = '2026-12-09T05:01:00.000Z';
@@ -518,6 +538,102 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
     afterEach(() => {
       jest.useRealTimers();
+    });
+
+    it('refuse l’ancien aperçu puis numérote selon la date corrigée, sans déplacer le travail', async () => {
+      const workDate = '2026-12-31';
+      const issueDate = '2027-01-01T00:00:00.000Z';
+      const project = await db.project.create({
+        data: {
+          name: 'Chantier fictif',
+          companyId: clientId,
+          invoices: { connect: { id: invoiceId } },
+        },
+      });
+      const line = {
+        description: 'Transport',
+        quantity: 1,
+        unitPriceCents: 10000,
+        workTicket: { truck: 'B', workDate },
+      };
+      const draft = await invoices.update(invoiceId, {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: workDate,
+        projectId: project.id,
+        lines: [line],
+      });
+      const send = (firstSendPreview: string) =>
+        mailing.sendInvoice(
+          invoiceId,
+          { ...emailFields, firstSendPreview },
+          realPdf,
+          issuer,
+          mail,
+          sender,
+        );
+      const old = await preview();
+      const allocate = jest.spyOn(numbering, 'reserveNumber');
+      try {
+        await invoices.update(invoiceId, {
+          expectedUpdatedAt: draft.updatedAt,
+          projectId: project.id,
+          lines: [{ ...line, id: draft.lines[0]!.id }],
+          issueDate,
+        });
+        await expect(send(old.version)).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'INVOICE_FIRST_SEND_PREVIEW_STALE' },
+        });
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(allocate).not.toHaveBeenCalled();
+        expect(await db.invoiceEmailReservation.count({ where: { invoiceId } })).toBe(0);
+
+        await send((await preview()).version);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        const sent = await read();
+        expect(sent).toMatchObject({
+          issueDate,
+          reference: expect.stringMatching(/^FAC-2027-\d+$/),
+          sequenceYear: 2027,
+          lines: [{ workTicket: { workDate } }],
+        });
+        const attachment = sendMail.mock.calls[0]![0].attachments[0];
+        expect(attachment.filename).toBe(`facture-${sent.reference}.pdf`);
+        expect(firstPageTextRows(attachment.content).flat()).toEqual(
+          expect.arrayContaining([
+            `FACTURE ${sent.reference}`,
+            "Date d'émission : 2027-01-01",
+            workDate,
+          ]),
+        );
+      } finally {
+        allocate.mockRestore();
+      }
+    });
+
+    it('rend le numéro après refus et tient compte de la nouvelle date au prochain envoi', async () => {
+      jest.setSystemTime(new Date('2027-01-02T17:00:00Z'));
+      const draft = await invoices.update(invoiceId, {
+        expectedUpdatedAt: (await read()).updatedAt,
+        issueDate: '2026-12-31',
+      });
+      const send = async () => {
+        const dto = { ...emailFields, firstSendPreview: (await preview()).version };
+        return mailing.sendInvoice(invoiceId, dto, realPdf, issuer, mail, sender);
+      };
+      sendMail.mockRejectedValueOnce(smtpRejection());
+      await expect(send()).rejects.toMatchObject({ status: 503 });
+      expect(
+        firstPageTextRows(sendMail.mock.calls[0]![0].attachments[0].content).flat(),
+      ).toContainEqual(expect.stringMatching(/^FACTURE FAC-2026-\d+$/));
+      expect(await read()).toMatchObject({ reference: null, reservedReference: null });
+      await invoices.update(invoiceId, {
+        expectedUpdatedAt: draft.updatedAt,
+        issueDate: '2027-01-01',
+      });
+      await send();
+      expect(await read()).toMatchObject({ sequenceYear: 2027, status: 'ENVOYEE' });
+      expect(sendMail).toHaveBeenCalledTimes(2);
     });
 
     it.each([
@@ -548,6 +664,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         const sent = await read();
         expect(sent).toMatchObject({
           status: 'ENVOYEE',
+          sequenceYear: 2026,
+          reference: expect.stringMatching(/^FAC-2026-\d+$/),
           dueDate: day + 'T00:00:00.000Z',
           emailTrace: { lastSuccessAt: new Date(instant).toISOString() },
         });
@@ -705,6 +823,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         ).rejects.toMatchObject({ status: 503 });
         const proof = await db.invoiceEmailReservation.findUniqueOrThrow({ where: { invoiceId } });
         expect(proof).toMatchObject({
+          sequenceYear: 2026,
           acceptedAt: new Date(acceptedAt),
           firstSendDueDate: new Date(projected),
         });
@@ -1933,7 +2052,8 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   });
 
   it('trace le rejet SMTP d’un brouillon, rend son numéro et préserve son échéance', async () => {
-    const year = new Date().getFullYear();
+    const draft = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+    const year = draft.issueDate.getUTCFullYear();
     const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
     const release = numbering.releaseNumber.bind(numbering);
     const spy = jest.spyOn(numbering, 'releaseNumber').mockImplementationOnce(async (number) => {
@@ -2126,9 +2246,9 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   it.each(['réponse sans acceptation', 'timeout'])(
     'conserve le brouillon et son numéro réservé si le résultat SMTP est inconnu (%s)',
     async (outcome) => {
-      const year = new Date().getFullYear();
-      const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
       const before = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+      const year = before.issueDate.getUTCFullYear();
+      const counterBefore = await db.invoiceSequence.findUnique({ where: { year } });
       if (outcome === 'timeout') {
         sendMail.mockRejectedValueOnce(
           Object.assign(new Error('Délai SMTP expiré'), {

@@ -346,7 +346,7 @@ export class InvoiceMailingService {
       let dueDate: Date | undefined;
       let civilDay: Date;
       if (first) {
-        prepared = await this.prepareFirstSend(invoice, token);
+        prepared = await this.prepareFirstSend(first.draft, token);
         civilDay = first.civilDay;
         issuedInvoice = { ...first.draft, ...prepared.reference, status: 'ENVOYEE' };
       } else {
@@ -583,7 +583,7 @@ export class InvoiceMailingService {
       let allocated: InvoiceNumber | undefined;
       let reference: PreparedReference;
       if (invoice.reference === null) {
-        allocated = await this.numbering.reserveNumber(tx);
+        allocated = await this.numbering.reserveNumber(tx, invoice.issueDate);
         reference = allocated;
       } else {
         reference = {
