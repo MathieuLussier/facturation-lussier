@@ -816,7 +816,7 @@ export class InvoicesService {
 
       const projectId = data.projectId ?? null;
       const tickets = await resolveWorkTickets(tx, id, current, projectId, lines);
-      if (current.status === 'BROUILLON' && projectId !== current.projectId && project?.archivedAt) {
+      if (projectId !== current.projectId && project?.archivedAt) {
         throw new ConflictException(ARCHIVED_PROJECT_INVOICE_ERROR);
       }
       const hasIssuedTrip = tickets.some((ticket) => ticket.doubleTripMinutes != null);
