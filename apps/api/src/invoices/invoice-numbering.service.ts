@@ -13,8 +13,11 @@ export interface InvoiceNumber {
 export class InvoiceNumberingService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async reserveNumber(tx: Prisma.TransactionClient): Promise<InvoiceNumber> {
-    const year = new Date().getFullYear();
+  async reserveNumber(tx: Prisma.TransactionClient, issueDate: string): Promise<InvoiceNumber> {
+    // FAC-AAAA suit la date civile d’émission affichée sur le PDF. L’ISO encode
+    // déjà ce jour, sans conversion dans le fuseau du serveur ou de Montréal.
+    const civilYear = issueDate.slice(0, 4);
+    const year = Number(civilYear);
     const [result] = await tx.$queryRaw<Array<{ lastNumber: number }>>`
       INSERT INTO invoice_sequences ("year", "lastNumber")
       VALUES (${year}, 1)
@@ -25,7 +28,7 @@ export class InvoiceNumberingService {
     return {
       sequenceYear: year,
       sequenceNo,
-      reference: `FAC-${year}-${String(sequenceNo).padStart(4, '0')}`,
+      reference: `FAC-${civilYear}-${String(sequenceNo).padStart(4, '0')}`,
     };
   }
 
