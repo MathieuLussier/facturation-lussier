@@ -96,6 +96,15 @@ function renderList(...responses: Promise<Response>[]) {
   return { reads, sends, templates };
 }
 
+it('bloque le composeur si une autre session a laissé un rappel à vérifier', async () => {
+  const pending = { ...a, pendingReminder: { id: 'tentative', startedAt: date } };
+  const { sends } = renderList(Promise.resolve(detail(pending, 'A')));
+  await open('A');
+  expect((await screen.findByRole('alert')).textContent).toContain('Rappel à vérifier');
+  expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  expect(sends).toEqual([]);
+});
+
 it('demande un renvoi corrigé depuis En retard en se fiant au détail relu', async () => {
   const corrected = { ...a, reminderRequiresResend: true };
   const { sends } = renderList(Promise.resolve(detail(corrected, 'A')));

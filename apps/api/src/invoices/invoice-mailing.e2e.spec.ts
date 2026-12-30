@@ -1849,12 +1849,80 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         });
         expect(sendMail).toHaveBeenCalledTimes(1);
         expect(write).toHaveBeenCalledTimes(1);
-        expect(await read()).toEqual({
+        const { pendingReminder, ...current } = await read();
+        expect(current).toEqual({
           ...before,
           lastReminderSentAt: failure === 'après SQL' ? t2 : before.lastReminderSentAt,
         });
+        if (failure === 'après SQL') {
+          // Le COMMIT a réussi : date et levée de la protection sont indissociables.
+          expect(pendingReminder).toBeUndefined();
+          return;
+        }
+        expect(pendingReminder).toEqual({ id: expect.any(String), startedAt: expect.any(String) });
+        await expect(remind()).rejects.toMatchObject({ status: 409 });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        await mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+        expect(await read()).toEqual(before);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(await db.invoiceReminderCheck.findUnique({ where: { id: pendingReminder!.id } }))
+          .toMatchObject({ invoiceId, verifiedById: sender.id, verifiedAt: expect.any(Date) });
+
+        jest.setSystemTime(new Date('2030-01-09T17:00:00.000Z'));
+        await expect(remind()).resolves.toEqual({ sent: true });
+        expect(sendMail).toHaveBeenCalledTimes(2);
+        expect(await read()).toEqual({ ...before, lastReminderSentAt: new Date().toISOString() });
       },
     );
+
+    it('n’appelle pas le transport si la protection ne peut pas être enregistrée', async () => {
+      const before = await read();
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async createMany() {
+              throw new Error('Écriture indisponible');
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+    });
+
+    it('bloque une seconde instance et la vérification pendant le transport', async () => {
+      const entered = gate();
+      const release = gate();
+      const other = new PrismaClient();
+      const second = new InvoiceMailingService({ client: other } as PrismaService, numbering);
+      sendMail.mockImplementationOnce(async () => {
+        entered.open();
+        await release.waiting;
+        return { accepted: [firstEmail.to] };
+      });
+      const pending = remind();
+      try {
+        await entered.waiting;
+        const { pendingReminder } = await read();
+        expect(pendingReminder).toBeDefined();
+        await expect(second.verifyReminder(invoiceId, pendingReminder!.id, sender.id))
+          .rejects.toMatchObject({ status: 409 });
+        await expect(remind(second)).rejects.toMatchObject({ status: 409 });
+        expect((await read()).pendingReminder).toEqual(pendingReminder);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+      } finally {
+        release.open();
+        await other.$disconnect();
+      }
+      await expect(pending).resolves.toEqual({ sent: true });
+      expect((await read()).pendingReminder).toBeUndefined();
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
 
     describe.each(['UTC', 'America/Toronto'])('en session SQL %s', (zone) => {
       function remindInZone(beforeWrite?: () => Promise<void>) {
@@ -1897,7 +1965,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         const started = gate();
         const resume = gate();
         const latest = '2026-11-01T06:05:00.000Z';
-        jest.setSystemTime(new Date('2026-11-01T05:55:00Z'));
+        jest.setSystemTime(new Date(latest));
         const delayed = remindInZone(async () => {
           started.open();
           await resume.waiting;
@@ -1905,13 +1973,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         try {
           await started.waiting;
           expect(await read()).toEqual(before);
-          jest.setSystemTime(new Date(latest));
-          await expect(remindInZone()).resolves.toEqual({ sent: true });
-          expect((await read()).lastReminderSentAt).toBe(latest);
+          // Le second transport est désormais exclu tant que le premier écrit.
+          await expect(remindInZone()).rejects.toMatchObject({ status: 409 });
+          expect(sendMail).toHaveBeenCalledTimes(1);
         } finally {
           resume.open();
-          await delayed;
+          await expect(delayed).resolves.toEqual({ sent: true });
         }
+        expect((await read()).lastReminderSentAt).toBe(latest);
+        // Une autre instance peut avoir une horloge antérieure au succès enregistré.
+        jest.setSystemTime(new Date('2026-11-01T05:55:00Z'));
+        await expect(remindInZone()).resolves.toEqual({ sent: true });
         expect(sendMail).toHaveBeenCalledTimes(2);
         expect(await read()).toEqual({ ...before, lastReminderSentAt: latest });
       });
@@ -1968,6 +2040,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         .mockRejectedValueOnce(
           Object.assign(new Error(simulatedSmtpError), { code: 'ESOCKET', responseCode: 550 }),
         );
+      let previous: string | undefined;
       for (let i = 0; i < 2; i++) {
         await expect(remind()).rejects.toMatchObject({
           status: 503,
@@ -1977,6 +2050,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
               'Acceptation du rappel par le relais non confirmée. Vérifiez avant de réessayer.',
           },
         });
+        const { pendingReminder, ...unchanged } = await read();
+        expect(unchanged).toEqual(resent);
+        expect(pendingReminder).toBeDefined();
+        if (previous) {
+          await expect(controller.verifyReminder(invoiceId, previous, sender))
+            .rejects.toMatchObject({ status: 409 });
+          expect((await read()).pendingReminder).toEqual(pendingReminder);
+        }
+        await expect(remind()).rejects.toMatchObject({ status: 409 });
+        previous = pendingReminder!.id;
+        await controller.verifyReminder(invoiceId, previous, sender);
         expect(await read()).toEqual(resent);
       }
       expect(sendMail).toHaveBeenCalledTimes(6);

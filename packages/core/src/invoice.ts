@@ -162,6 +162,8 @@ export interface Invoice extends InvoiceTotals {
   emailTrace?: InvoiceEmailTrace | null;
   /** Date ISO du dernier rappel manuel accepté par le transport. */
   lastReminderSentAt?: string | null;
+  /** Début d’une tentative, sans présumer son acceptation ni sa réception. */
+  pendingReminder?: { id: string; startedAt: string };
   /** Premier envoi sans acceptation ni refus SMTP confirmé. Présent sur la fiche. */
   emailNeedsVerification?: boolean;
   /** La réservation empêche tout nouvel envoi de ce brouillon. */

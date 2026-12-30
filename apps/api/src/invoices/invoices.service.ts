@@ -37,7 +37,7 @@ import * as fs from 'fs';
 import { accountingCsv } from '../common/csv';
 import { rateChanges, toRateChanges } from '../projects/double-trip-rates';
 import { PrismaService } from '../prisma/prisma.service';
-import { canCorrectFuel, INCLUDE_DETAIL, INCLUDE_FULL, toInvoice } from './invoice-mappers';
+import { canCorrectFuel, INCLUDE_DETAIL, INCLUDE_FULL, pendingReminder, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import type { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
@@ -340,7 +340,7 @@ export class InvoicesService {
         orderBy: { number: 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
-        include: { client: true },
+        include: { client: true, reminderChecks: pendingReminder },
       }),
       db.invoice.count({ where }),
     ]);

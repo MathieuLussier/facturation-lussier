@@ -91,7 +91,9 @@ export function InvoicesPage() {
 
     try {
       const invoice = await getInvoice(id, { cache: 'no-store', requireComplete: true });
-      if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
+      if (invoice.pendingReminder) {
+        finish({ state: 'error', id, message: 'Rappel à vérifier. Ouvrez la fiche de la facture.' });
+      } else if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
         finish({ state: 'error', id, message: 'Cette facture est déjà payée.' });
       } else if (invoice.status !== 'ENVOYEE' || invoice.totalCents <= 0) {
         finish({ state: 'error', id, message: 'Cette facture ne peut plus faire l’objet d’un rappel.' });
@@ -334,6 +336,7 @@ export function InvoicesPage() {
           mode="remind"
           invoice={reminder.invoice}
           onClose={closeReminder}
+          onSendFailed={refresh}
           onSent={() => notify('Rappel envoyé', 'success')}
         />
       ) : reminder && (

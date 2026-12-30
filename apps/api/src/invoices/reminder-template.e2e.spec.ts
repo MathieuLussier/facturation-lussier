@@ -102,6 +102,17 @@ it('réserve le modèle à l’admin et permet au membre de corriger un rappel i
           expect(await client.issuerProfile.findFirst()).toMatchObject(template);
           const saved = await client.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
           expect(saved).toEqual({ ...invoice, lastReminderSentAt: expect.any(Date) });
+
+          // Après interruption, les mêmes droits suffisent pour vérifier sans envoyer.
+          const attempt = await client.invoiceReminderCheck.create({
+            data: { id: randomUUID(), invoiceId: invoice.id },
+          });
+          const verify = `/invoices/${invoice.id}/reminders/${attempt.id}/verify`;
+          await api.post(verify).expect(401);
+          await api.post(verify).set('Authorization', member).expect(204);
+          await api.post(verify).set('Authorization', admin).expect(409);
+          expect(delivery).toHaveBeenCalledTimes(1);
+          expect(await client.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).toEqual(saved);
         } finally {
           await app.close();
         }

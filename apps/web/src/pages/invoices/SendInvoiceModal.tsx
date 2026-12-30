@@ -20,6 +20,7 @@ import {
   isFirstSendDraftStale,
   isFirstSendPreviewStale,
   isReminderTraceUnconfirmed,
+  reminderNeedsCheck,
   isResendPreviewStale,
   resendWarning,
 } from '../../lib/invoice-errors';
@@ -198,7 +199,8 @@ function Composer({
         ? (resendWarning(null, invoice.resendFinalizationPending) ?? REMINDER_REQUIRES_RESEND)
         : reminderError({ subject, body: message.text }, 'final');
   const acceptedReminder = mode === 'remind' && isReminderTraceUnconfirmed(error);
-  const reminderBlocked = mode === 'remind' && (acceptedReminder || count > 0 || !!reminderWarning);
+  const checkReminder = mode === 'remind' && (!!invoice.pendingReminder || reminderNeedsCheck(error));
+  const reminderBlocked = mode === 'remind' && (checkReminder || count > 0 || !!reminderWarning);
   const alertRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     // Après le clic en bas du composeur, l’alerte peut être hors du cadre défilant.
@@ -307,7 +309,7 @@ function Composer({
       }
       if (isFirstSendPreviewStale(err)) setFirstPreview(undefined);
       setError(err);
-      if (mode === 'send') onSendFailed?.();
+      if (mode === 'send' || reminderNeedsCheck(err)) onSendFailed?.();
     } finally {
       setSubmitting(false);
     }
@@ -408,7 +410,7 @@ function Composer({
               type="email"
               value={to}
               onChange={(e) => changeRecipient(e.target.value)}
-              readOnly={acceptedReminder}
+              readOnly={checkReminder}
               disabled={submitting}
               placeholder="destinataire@exemple.com"
               className="flex-1 bg-transparent text-sm text-fg placeholder:text-muted focus:outline-none disabled:opacity-50"
@@ -447,7 +449,7 @@ function Composer({
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              readOnly={acceptedReminder}
+              readOnly={checkReminder}
               disabled={submitting}
               className="flex-1 bg-transparent text-sm font-medium text-fg focus:outline-none disabled:opacity-50"
             />
@@ -467,7 +469,7 @@ function Composer({
               review: message.review === 'confirmed' ? 'required' : message.review,
             })
           }
-          readOnly={acceptedReminder}
+          readOnly={checkReminder}
           disabled={submitting}
           className="block w-full resize-y rounded-lg border border-border bg-surface px-3 py-2.5 text-sm leading-relaxed text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
         />
@@ -526,7 +528,7 @@ function Composer({
                     aria-label={`Joindre ${att.fileName}`}
                     checked={checked}
                     onChange={() => toggleAttachment(att.id)}
-                    disabled={submitting || acceptedReminder}
+                    disabled={submitting || checkReminder}
                     className="h-4 w-4 shrink-0 rounded border-border accent-brand"
                   />
                   {supportsAttachmentPreview(att.mimeType) ? (
@@ -586,9 +588,9 @@ function Composer({
         )}
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <Button variant="secondary" onClick={onClose} disabled={submitting}>
-            {acceptedReminder ? 'Fermer le rappel' : isDraftSend && count ? 'Revenir au brouillon' : 'Annuler'}
+            {checkReminder ? 'Fermer le rappel' : isDraftSend && count ? 'Revenir au brouillon' : 'Annuler'}
           </Button>
-          {!sendWarning && !acceptedReminder && (
+          {!sendWarning && !checkReminder && (
             <Button
               variant="primary"
               onClick={() => void submit()}

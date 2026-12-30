@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -160,6 +161,18 @@ export class InvoicesController {
   @HttpCode(HttpStatus.NO_CONTENT)
   finalizeResend(@Param('id') id: string): Promise<void> {
     return this.mailing.finalizeResend(id);
+  }
+
+  @Post(':id/reminders/:attemptId/verify')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  verifyReminder(
+    @Param('id') id: string,
+    @Param('attemptId', new ParseUUIDPipe({ version: '4' })) attemptId: string,
+    @CurrentUser() user: AuthUser,
+  ): Promise<void> {
+    return this.mailing.verifyReminder(id, attemptId, user.id);
   }
 
   @Post(':id/remind')

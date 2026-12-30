@@ -16,6 +16,13 @@ import * as nodemailer from 'nodemailer';
 import { MailService } from '../mail/mail.service';
 
 jest.mock('nodemailer');
+jest.mock('@prisma/client', () => ({
+  ...jest.requireActual('@prisma/client'),
+  PrismaClient: jest.fn(() => ({
+    $queryRaw: jest.fn().mockResolvedValue([{ acquired: true, pid: 123 }]),
+    $disconnect: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 
 const invoiceVersion = '2026-02-01T00:00:00.000Z';
 const sender = { id: 'u1', name: 'Membre fictif' };
@@ -116,6 +123,7 @@ function makePrisma() {
     invoiceLine,
     invoiceFuelRate: { findMany: jest.fn().mockResolvedValue([]) },
     invoiceAttachment,
+    invoiceReminderCheck: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     invoiceEmailReservation: {
       createMany: reserveEmail,
       findUnique: jest.fn().mockResolvedValue(null),

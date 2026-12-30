@@ -145,7 +145,7 @@ export function InvoiceActionsMenu({
           )}
           {invoice.status === 'ENVOYEE' && (
             <>
-              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled}>
+              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled || !!invoice.pendingReminder}>
                 Envoyer un rappel
               </MenuItem>
               <MenuItem onClick={run(onRecordPayment)} icon={BadgeCheck}>

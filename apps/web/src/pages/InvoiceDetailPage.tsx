@@ -26,6 +26,7 @@ import {
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
   finalizeInvoiceResend,
+  verifyInvoiceReminder,
   getInvoice,
   hasInvoiceRecipientData,
   unarchiveInvoice,
@@ -435,12 +436,32 @@ export function InvoiceDetailPage() {
       load();
     }
   };
+  const verifyReminder = async () => {
+    if (!invoice?.pendingReminder || invoice.id !== id || emailActionsDisabled) return;
+    const attempt = invoice.pendingReminder;
+    const verified = await confirm({
+      title: 'Autoriser un prochain rappel ?',
+      message: 'Confirmez que vous avez vérifié cette tentative et qu’aucun envoi n’est encore en cours. Cette action n’envoie rien et ne confirme pas la réception.',
+      confirmLabel: 'J’ai vérifié, autoriser la reprise',
+    });
+    if (!verified) return;
+    setBusy(true);
+    try {
+      await verifyInvoiceReminder(id, attempt.id);
+      notify('Vérification enregistrée. Aucun rappel envoyé.', 'success');
+    } catch {
+      notify('Reprise non confirmée. La tentative peut être en cours ou avoir changé. Vérifiez la fiche.', 'error');
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
   const openEmailComposer = (mode: 'send' | 'remind'): void => {
     if (
       emailActionsDisabled ||
       !canSend ||
       invoice.id !== id ||
-      (mode === 'remind' && invoice.status !== 'ENVOYEE')
+      (mode === 'remind' && (invoice.status !== 'ENVOYEE' || invoice.pendingReminder))
     ) {
       return;
     }
@@ -547,6 +568,22 @@ export function InvoiceDetailPage() {
             overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {invoice?.pendingReminder && invoice.id === id && (
+        <div className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <div role="alert">
+            <h2 className="font-semibold">Rappel à vérifier</h2>
+            <p className="text-sm">
+              Tentative commencée le {new Date(invoice.pendingReminder.startedAt).toLocaleString('fr-CA')}.
+              {' '}Un envoi peut être en cours ou avoir été accepté par le relais.
+              Vérifiez la tentative avec votre équipe avant d’autoriser un nouveau rappel.
+            </p>
+          </div>
+          <Button disabled={emailActionsDisabled} onClick={() => void verifyReminder()}>
+            Vérifier la tentative
+          </Button>
         </div>
       )}
 

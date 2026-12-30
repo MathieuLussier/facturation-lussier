@@ -50,6 +50,7 @@ export type InvoiceRow = DbInvoice & {
     | 'firstSendDueDate'
   > | null;
   statusHistory?: DbStatusHistory[];
+  reminderChecks?: { id: string; startedAt: Date }[];
 };
 
 /** `include` complet à joindre pour reconstruire une facture de détail. */
@@ -63,7 +64,13 @@ export const INCLUDE_FULL = {
   emailTrace: true,
 };
 
+export const pendingReminder = {
+  where: { verifiedAt: null },
+  select: { id: true, startedAt: true },
+};
+
 export const INCLUDE_DETAIL = {
+  reminderChecks: pendingReminder,
   ...INCLUDE_FULL,
   emailReservation: {
     select: {
@@ -226,6 +233,7 @@ export function reminderRequiresResend(totalCents: number, acceptedCents?: numbe
 
 /** Mappe une ligne Prisma (avec relations) vers le type `Invoice` partagé. */
 export function toInvoice(row: InvoiceRow): Invoice {
+  const [check] = row.reminderChecks ?? [];
   const reservation = row.status === 'BROUILLON' ? row.emailReservation : null;
   // sendInvoice peut finaliser une acceptation enregistrée sans repasser par SMTP.
   const emailSendBlocked =
@@ -267,6 +275,7 @@ export function toInvoice(row: InvoiceRow): Invoice {
     }),
     lines: (row.lines ?? []).map(toLine),
     attachments: row.attachments ? row.attachments.map(toAttachment) : undefined,
+    ...(check && { pendingReminder: { id: check.id, startedAt: check.startedAt.toISOString() } }),
     lastReminderSentAt: row.lastReminderSentAt?.toISOString() ?? null,
     emailTrace: row.emailTrace ? toEmailTrace(row.emailTrace) : row.emailTrace,
     ...(row.emailReservation?.resendDueDate && { resendFinalizationPending: true }),
