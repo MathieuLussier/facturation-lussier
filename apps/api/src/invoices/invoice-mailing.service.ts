@@ -114,7 +114,7 @@ function resendDocument(invoice: MailingInvoice, issuer: IssuerProfile | null) {
 }
 
 // En SQL brut, Prisma transmet les Date en timestamptz. Les colonnes de la
-// trace et de sa preuve de reprise sont des timestamp sans fuseau, lus en UTC.
+// trace, de la preuve de reprise et du rappel sont des timestamp sans fuseau, lus en UTC.
 function emailTimestamp(instant: Date) {
   return Prisma.sql`${instant}::timestamptz AT TIME ZONE 'UTC'`;
 }
@@ -927,7 +927,7 @@ export class InvoiceMailingService {
     try {
       const saved = await this.prisma.client.$executeRaw`
         UPDATE "invoices"
-        SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${acceptedAt})
+        SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${emailTimestamp(acceptedAt)})
         WHERE "id" = ${id}
       `;
       if (saved === 1) return { sent: true };
