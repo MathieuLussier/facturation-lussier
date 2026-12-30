@@ -22,6 +22,8 @@ export interface Client {
   neq: string | null;
   contactName: string | null;
   notes: string | null;
+  /** Délai proposé sur les nouvelles factures. Null pour utiliser le niveau suivant. */
+  paymentTermDays?: number | null;
   /** Date d'archivage (ISO) ; null si actif. */
   archivedAt: string | null;
   /** Calculé serveur : suppression définitive possible (aucune donnée rattachée). */
@@ -44,6 +46,8 @@ export interface CreateClientRequest {
   neq?: string | null;
   contactName?: string | null;
   notes?: string | null;
+  /** Délai proposé sur les nouvelles factures. Null pour utiliser le niveau suivant. */
+  paymentTermDays?: number | null;
 }
 
 export type UpdateClientRequest = Partial<CreateClientRequest>;

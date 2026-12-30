@@ -1,4 +1,4 @@
-import { MAX_INVOICE_INT } from '@facturation/core';
+import { MAX_INVOICE_INT, PAYMENT_TERM_DAYS } from '@facturation/core';
 import { Type } from 'class-transformer';
 import {
   Allow,
@@ -132,7 +132,7 @@ export class CreateInvoiceDto {
   dueDate?: string;
 
   @IsOptional()
-  @IsIn([30, 45, 60, 90])
+  @IsIn(PAYMENT_TERM_DAYS)
   paymentTermDays?: number | null;
 
   @IsOptional()

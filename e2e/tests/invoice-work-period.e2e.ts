@@ -1,3 +1,4 @@
+import { checkSettings, checkTerms, checkTermLoading, checkOverrides } from './invoice-payment-terms';
 import { randomUUID } from 'node:crypto';
 import { expect, type APIResponse, type Locator, type Page } from '@playwright/test';
 import type { Client, Invoice, Product, Project } from '@facturation/core';
@@ -639,4 +640,28 @@ test('recalcule le Net 30 par défaut à chaque ajout et retrait de journée ava
   const savedNet = await reopenDraft(page, net.id, netClient);
   expect(savedNet.issueDate.slice(0, 10)).toBe('2026-12-03');
   expect(savedNet.dueDate?.slice(0, 10)).toBe('2027-01-02');
+});
+
+test('configure et retire le délai dans les fiches sans remplacer les autres champs', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  await checkSettings(page, headers);
+});
+
+test('propose le délai du chantier puis du client et conserve le brouillon', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  await checkTerms(page, headers);
+});
+
+test('attend les relations du délai et traite les lectures incomplètes ou échouées', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  await checkTermLoading(page, headers);
+});
+
+test('préserve le délai explicite, la date manuelle et l’absence d’échéance', async ({
+  authenticatedSession: { page, headers },
+}) => {
+  await checkOverrides(page, headers);
 });

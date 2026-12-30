@@ -10,6 +10,7 @@ import {
   isValidPhone,
   isValidPostalCode,
 } from '../../lib/format';
+import { PaymentTermField } from './PaymentTermField';
 import { useToast } from '../../components/Toast';
 
 const SELECT_CLASS =
@@ -45,18 +46,21 @@ export function InfosTab({ client, onUpdated }: InfosTabProps) {
   const [formError, setFormError] = useState('');
   const [fields, setFields] = useState<EditFields>({ type: client.type });
 
+  const initialFields = (): EditFields => ({
+    type: client.type,
+    companyName: client.companyName,
+    email: client.email ?? '',
+    phone: formatPhone(client.phone ?? ''),
+    addressLine: client.addressLine ?? '',
+    city: client.city ?? '',
+    province: client.province ?? '',
+    postalCode: formatPostalCode(client.postalCode ?? ''),
+    notes: client.notes ?? '',
+    paymentTermDays: client.paymentTermDays ?? null,
+  });
+
   const openEdit = () => {
-    setFields({
-      type: client.type,
-      companyName: client.companyName,
-      email: client.email ?? '',
-      phone: formatPhone(client.phone ?? ''),
-      addressLine: client.addressLine ?? '',
-      city: client.city ?? '',
-      province: client.province ?? '',
-      postalCode: formatPostalCode(client.postalCode ?? ''),
-      notes: client.notes ?? '',
-    });
+    setFields(initialFields());
     setFormError('');
     setOpen(true);
   };
@@ -85,7 +89,12 @@ export function InfosTab({ client, onUpdated }: InfosTabProps) {
     setSubmitting(true);
     setFormError('');
     try {
-      const updated = await updateClient(client.id, fields);
+      // Comparer les valeurs affichées pour ne pas réécrire les coordonnées formatées.
+      const initial = initialFields();
+      const changes = Object.fromEntries(
+        Object.entries(fields).filter(([key, value]) => value !== initial[key as keyof EditFields]),
+      );
+      const updated = await updateClient(client.id, changes);
       onUpdated(updated);
       setOpen(false);
       notify('Client mis à jour', 'success');
@@ -120,6 +129,10 @@ export function InfosTab({ client, onUpdated }: InfosTabProps) {
             {row('Ville', client.city)}
             {row('Province', client.province)}
             {row('Code postal', client.postalCode)}
+            {row(
+              'Délai des nouvelles factures',
+              client.paymentTermDays ? `Net ${client.paymentTermDays} jours` : 'Net 30 par défaut',
+            )}
             {row('Notes', client.notes)}
           </dl>
           <Button variant="secondary" size="sm" onClick={openEdit}>
@@ -194,7 +207,8 @@ export function InfosTab({ client, onUpdated }: InfosTabProps) {
               }
               const onChange = (e: ChangeEvent<HTMLInputElement>): void => {
                 if (f.key === 'phone') change('phone', formatPhone(e.target.value));
-                else if (f.key === 'postalCode') change('postalCode', formatPostalCode(e.target.value));
+                else if (f.key === 'postalCode')
+                  change('postalCode', formatPostalCode(e.target.value));
                 else change(f.key, e.target.value);
               };
               return (
@@ -210,6 +224,12 @@ export function InfosTab({ client, onUpdated }: InfosTabProps) {
               );
             })}
           </div>
+          <PaymentTermField
+            value={fields.paymentTermDays ?? null}
+            onChange={(paymentTermDays) => setFields({ ...fields, paymentTermDays })}
+            fallback="Net 30 par défaut"
+            disabled={submitting}
+          />
           <div className="flex flex-col gap-1">
             <label htmlFor="info-notes" className="text-sm font-medium text-fg">
               Notes

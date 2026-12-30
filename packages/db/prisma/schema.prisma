@@ -112,6 +112,7 @@ model Client {
   neq         String?
   contactName String?
   notes       String?
+  paymentTermDays Int?
   archivedAt  DateTime?
   createdById String?
   createdBy   User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
@@ -399,6 +400,7 @@ model Project {
   name            String
   status          ProjectStatus @default(ACTIF)
   notes           String?
+  paymentTermDays Int?
   hourlyRateCents Int?
   doubleTripEnabled Boolean @default(false)
   doubleTripRateBps Int?

@@ -3,6 +3,9 @@ import type { Contact } from './contact';
 import { crossesMontrealClockChange } from './invoice-dates';
 import { doubleTripRateOn, type DoubleTripSchedule, type Project } from './project';
 
+/** Délais Net proposés pour une facture et dans les fiches client et chantier. */
+export const PAYMENT_TERM_DAYS = [30, 45, 60, 90] as const;
+
 export type InvoiceStatus = 'BROUILLON' | 'ENVOYEE' | 'PAYEE' | 'ANNULEE';
 
 export interface InvoiceStatusHistoryEntry {

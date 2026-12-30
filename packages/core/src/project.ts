@@ -12,6 +12,8 @@ export interface Project {
   name: string;
   status: ProjectStatus;
   notes: string | null;
+  /** Délai proposé sur les nouvelles factures. Null pour utiliser le niveau suivant. */
+  paymentTermDays?: number | null;
   /** Taux horaire contractuel en cents. Null si aucun taux n'est configuré. */
   hourlyRateCents: number | null;
   doubleTripEnabled: boolean;
@@ -34,6 +36,8 @@ export interface CreateProjectRequest {
   name: string;
   status?: ProjectStatus;
   notes?: string | null;
+  /** Délai proposé sur les nouvelles factures. Null pour utiliser le niveau suivant. */
+  paymentTermDays?: number | null;
   hourlyRateCents?: number | null;
   doubleTripEnabled?: boolean;
   doubleTripRateBps?: number | null;
