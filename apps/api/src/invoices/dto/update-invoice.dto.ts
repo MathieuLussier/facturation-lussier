@@ -1,3 +1,4 @@
+import { PAYMENT_TERM_DAYS } from '@facturation/core';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
@@ -88,7 +89,7 @@ export class UpdateInvoiceDto {
   dueDate?: string;
 
   @IsOptional()
-  @IsIn([30, 45, 60, 90])
+  @IsIn(PAYMENT_TERM_DAYS)
   paymentTermDays?: number | null;
 
   @IsOptional()

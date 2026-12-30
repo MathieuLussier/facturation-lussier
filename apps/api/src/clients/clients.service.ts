@@ -64,6 +64,7 @@ function toClient(row: ClientRow): Client {
     neq: row.neq,
     contactName: row.contactName,
     notes: row.notes,
+    paymentTermDays: row.paymentTermDays,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,

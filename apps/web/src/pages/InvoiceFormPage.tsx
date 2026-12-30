@@ -9,6 +9,7 @@ import {
   priceFuel,
   savedFuel,
   MAX_INVOICE_INT,
+  PAYMENT_TERM_DAYS,
   INVOICE_OVERFLOW,
   ISSUED_FUEL_ERROR,
   type FuelRate,
@@ -119,12 +120,21 @@ function formatPreviewCents(cents: number | null | undefined): string {
 /** Délais de paiement proposés ('' = aucune échéance, 'custom' = date manuelle). */
 const PAYMENT_TERMS: { value: string; label: string }[] = [
   { value: '', label: 'Aucune échéance' },
-  { value: '30', label: 'Net 30 jours' },
-  { value: '45', label: 'Net 45 jours' },
-  { value: '60', label: 'Net 60 jours' },
-  { value: '90', label: 'Net 90 jours' },
+  ...PAYMENT_TERM_DAYS.map((days) => ({ value: String(days), label: `Net ${days} jours` })),
   { value: 'custom', label: 'Date personnalisée' },
 ];
+
+// Seul null est un réglage absent. Une réponse incomplète ne vaut pas Net 30.
+function paymentProposal(client?: Client, project?: Project) {
+  if (!client || !project || client.archivedAt || project.archivedAt ||
+      project.companyId !== client.id) return null;
+  const valid = (days: number | null | undefined) =>
+    days === null || PAYMENT_TERM_DAYS.some((value) => value === days);
+  if (!valid(client.paymentTermDays) || !valid(project.paymentTermDays)) return null;
+  if (project.paymentTermDays) return { days: project.paymentTermDays, source: 'du chantier' };
+  if (client.paymentTermDays) return { days: client.paymentTermDays, source: 'du client' };
+  return { days: 30, source: 'par défaut' };
+}
 
 /** Date du jour au format YYYY-MM-DD (local, sans décalage de fuseau). */
 function todayYmd(): string {
@@ -176,7 +186,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const [billingContactId, setBillingContactId] = useState('');
   const [chosenIssueDate, setIssueDate] = useState<string>();
   const [customDueDate, setCustomDueDate] = useState('');
-  const [dueTerm, setDueTerm] = useState(isEdit ? '' : '30'); // '' | '30' | '45' | '60' | '90' | 'custom'
+  const [chosenTerm, setDueTerm] = useState('');
   const [dueChoiceChanged, setDueChoiceChanged] = useState(false);
   const [notes, setNotes] = useState('');
   const [fuelRates, setFuelRates] = useState<FuelRate[]>([]);
@@ -284,13 +294,18 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     return date && date > latest ? date : latest;
   }, '');
   const issueDate = chosenIssueDate ?? (isEdit ? '' : lastWorkDate);
+  // Dériver la proposition des deux sélections courantes, sans recopier un ancien délai.
+  const proposing = !isEdit && !dueChoiceChanged;
+  const proposal = proposing ? paymentProposal(selectedClient, selectedProject) : null;
+  const dueTerm = proposal ? String(proposal.days) : chosenTerm;
   const dueDate = dueTerm === 'custom' ? customDueDate : dueTerm ? addDays(issueDate, Number(dueTerm)) : '';
   const usedAttachmentIds = new Set(
     lines.flatMap((line) => line.workTicket?.attachmentId ? [line.workTicket.attachmentId] : []),
   );
   const canEditLines = invoiceReady && Boolean(selectedClient && selectedProject);
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
-  const canSubmit = canEditLines || Boolean(selectedClient && headerOnlyInvoice);
+  const canSubmit =
+    (canEditLines || Boolean(selectedClient && headerOnlyInvoice)) && (!proposing || !!proposal);
   const displayedLines = (
     headerOnlyInvoice?.lines.map((line) => savedLineDraft(line)) ?? lines
   ).map((line) => (!line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line));
@@ -791,7 +806,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               </label>
               <select
                 id="inv-dueTerm"
-                value={dueTerm}
+                value={proposing && !proposal ? 'pending' : dueTerm}
                 onChange={(e) => {
                   if (e.target.value === 'custom') setCustomDueDate(dueDate);
                   setDueTerm(e.target.value);
@@ -799,12 +814,36 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
                 disabled={submitting || !invoiceReady || hasIssuedTrip}
                 className={SELECT_CLASS}
               >
+                {proposing && !proposal && (
+                  <option value="pending" disabled>
+                    {selectedProject ? 'Délai indisponible' : 'Choisir un client et un chantier'}
+                  </option>
+                )}
                 {PAYMENT_TERMS.map((t) => (
                   <option key={t.value} value={t.value}>
                     {t.label}
                   </option>
                 ))}
               </select>
+              {proposal && (
+                <div className="text-xs text-muted">
+                  <span aria-live="polite">Délai {proposal.source} · Net {proposal.days} jours</span>{' '}
+                  <button
+                    type="button"
+                    className="text-brand underline"
+                    disabled={submitting}
+                    onClick={() => {
+                      setDueTerm(dueTerm);
+                      setDueChoiceChanged(true);
+                    }}
+                  >
+                    Fixer pour cette facture
+                  </button>
+                </div>
+              )}
+              {!isEdit && dueChoiceChanged && (
+                <span className="text-xs text-muted">Choix propre à cette facture</span>
+              )}
               {dueTerm === 'custom' && (
                 <input
                   id="inv-dueDate"

@@ -11,7 +11,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import { MAX_PROJECT_HOURLY_RATE_CENTS } from '@facturation/core';
+import { MAX_PROJECT_HOURLY_RATE_CENTS, PAYMENT_TERM_DAYS } from '@facturation/core';
 
 export class CreateProjectDto {
   @IsString()
@@ -26,6 +26,10 @@ export class CreateProjectDto {
   @IsOptional()
   @IsIn(['ACTIF', 'TERMINE'], { message: 'Le statut doit être ACTIF ou TERMINE' })
   status?: 'ACTIF' | 'TERMINE';
+
+  @IsOptional()
+  @IsIn(PAYMENT_TERM_DAYS)
+  paymentTermDays?: number | null;
 
   @IsOptional()
   @IsString()

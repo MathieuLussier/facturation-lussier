@@ -46,6 +46,7 @@ export {
 export type { Project, ProjectStatus, CreateProjectRequest, UpdateProjectRequest } from './project';
 
 export {
+  PAYMENT_TERM_DAYS,
   PAYMENT_METHODS,
   GST_RATE,
   QST_RATE,

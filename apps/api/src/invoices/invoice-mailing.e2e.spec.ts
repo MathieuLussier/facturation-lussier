@@ -540,6 +540,44 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       jest.useRealTimers();
     });
 
+    it.each([
+      [45, '2027-01-15', '2027-01-22'],
+      [null, '2027-01-15', '2027-01-15'],
+      [null, null, null],
+    ] as const)('conserve le choix du brouillon (Net %s, date %s) malgré les réglages', async (
+      paymentTermDays, date, expected,
+    ) => {
+      const draftDate = date ? new Date(date) : null;
+      await db.invoice.update({
+        where: { id: invoiceId },
+        data: { paymentTermDays, dueDate: draftDate },
+      });
+      await db.client.update({ where: { id: clientId }, data: { paymentTermDays: 90 } });
+      const { buffer, version } = await preview();
+      const due = expected ? new Date(expected).toISOString() : null;
+      expect(pdfDue(buffer)).toBe(expected ? 'Échéance : ' + expected : undefined);
+      expect(await read()).toMatchObject({
+        dueDate: draftDate?.toISOString() ?? null,
+        firstSendDueDate: due,
+      });
+      await mailing.sendInvoice(
+        invoiceId,
+        { ...emailFields, firstSendPreview: version, expectedFirstSendDueDate: due },
+        realPdf,
+        issuer,
+        mail,
+        sender,
+      );
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(pdfDue()).toBe(pdfDue(buffer));
+      await db.client.update({ where: { id: clientId }, data: { paymentTermDays: null } });
+      expect(await read()).toMatchObject({
+        status: 'ENVOYEE',
+        issueDate: '2026-12-01T00:00:00.000Z',
+        dueDate: due,
+      });
+    });
+
     it('refuse l’ancien aperçu puis numérote selon la date corrigée, sans déplacer le travail', async () => {
       const workDate = '2026-12-31';
       const issueDate = '2027-01-01T00:00:00.000Z';

@@ -20,6 +20,7 @@ import {
   updateProject,
 } from '../../lib/projects';
 import { centsToInput } from '../../lib/invoices';
+import { PaymentTermField } from './PaymentTermField';
 import { useToast } from '../../components/Toast';
 import { useConfirm } from '../../components/Confirm';
 import { ProjectBillingContacts } from './ProjectBillingContacts';
@@ -28,6 +29,7 @@ interface ProjectFields {
   name: string;
   status: ProjectStatus;
   notes: string;
+  paymentTermDays: number | null;
   hourlyRate: string;
   doubleTripEnabled: boolean;
   doubleTripRate: string;
@@ -39,6 +41,7 @@ const EMPTY_PROJECT: ProjectFields = {
   name: '',
   status: 'ACTIF',
   notes: '',
+  paymentTermDays: null,
   hourlyRate: '',
   doubleTripEnabled: false,
   doubleTripRate: '',
@@ -117,6 +120,7 @@ export function ProjectsTab({
       name: p.name,
       status: p.status,
       notes: p.notes ?? '',
+      paymentTermDays: p.paymentTermDays ?? null,
       hourlyRate: p.hourlyRateCents === null ? '' : centsToInput(p.hourlyRateCents),
       doubleTripEnabled: p.doubleTripEnabled,
       doubleTripRate: rate == null ? '' : String(rate / 100).replace('.', ','),
@@ -166,6 +170,9 @@ export function ProjectsTab({
         name: fields.name.trim(),
         status: fields.status,
         notes: trim(fields.notes),
+        ...(fields.paymentTermDays !== (editingProject?.paymentTermDays ?? null) && {
+          paymentTermDays: fields.paymentTermDays,
+        }),
         ...(hourlyRateCents !== editingProject?.hourlyRateCents ? { hourlyRateCents } : {}),
         ...(fields.doubleTripEnabled !== editingProject?.doubleTripEnabled && {
           doubleTripEnabled: fields.doubleTripEnabled,
@@ -177,13 +184,16 @@ export function ProjectsTab({
         billingContactIds: fields.billingContacts.map(({ id }) => id),
       };
       if (editingProject) {
-        const { companyId: _cid, billingContactIds, ...updatePayload } = payload;
+        const { companyId: _cid, billingContactIds, name, status, notes, ...updatePayload } = payload;
         const originalIds = editingProject.billingContacts.map(({ id }) => id);
         const contactsChanged =
           originalIds.length !== billingContactIds.length ||
           originalIds.some((id) => !billingContactIds.includes(id));
         await updateProject(editingProject.id, {
           ...updatePayload,
+          ...(fields.name !== editingProject.name && { name }),
+          ...(status !== editingProject.status && { status }),
+          ...(fields.notes !== (editingProject.notes ?? '') && { notes }),
           ...(changingRate && { doubleTripEffectiveFrom: fields.effectiveFrom }),
           ...((updatePayload.doubleTripEnabled !== undefined ||
             updatePayload.doubleTripRateBps !== undefined) && {
@@ -277,6 +287,9 @@ export function ProjectsTab({
                     <Badge tone={statusTone(p.status)}>{STATUS_LABEL[p.status]}</Badge>
                     {p.archivedAt && <Badge tone="warning">Archivé</Badge>}
                   </div>
+                  <p className="text-muted">
+                    {p.paymentTermDays ? `Net ${p.paymentTermDays} jours` : 'Délai du client'}
+                  </p>
                   {p.billingContacts.length > 0 && (
                     <p className="truncate text-muted">
                       {p.billingContacts.map((c) => c.name).join(', ')}
@@ -376,6 +389,12 @@ export function ProjectsTab({
               disabled={submitting}
             />
           )}
+          <PaymentTermField
+            value={fields.paymentTermDays}
+            onChange={(paymentTermDays) => setFields({ ...fields, paymentTermDays })}
+            fallback="Utiliser le délai du client"
+            disabled={submitting}
+          />
           <div className="flex flex-col gap-1">
             <label htmlFor="project-status" className="text-sm font-medium text-fg">
               Statut

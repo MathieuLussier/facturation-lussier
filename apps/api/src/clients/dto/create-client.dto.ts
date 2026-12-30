@@ -8,7 +8,7 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
-import type { ClientType } from '@facturation/core';
+import { PAYMENT_TERM_DAYS, type ClientType } from '@facturation/core';
 
 export class CreateClientDto {
   @IsOptional()
@@ -69,6 +69,10 @@ export class CreateClientDto {
   @IsString()
   @MaxLength(255)
   contactName?: string;
+
+  @IsOptional()
+  @IsIn(PAYMENT_TERM_DAYS)
+  paymentTermDays?: number | null;
 
   @IsOptional()
   @IsString()
