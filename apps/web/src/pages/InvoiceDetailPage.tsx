@@ -1,4 +1,4 @@
-import { Fragment, type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { Fragment, type ChangeEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Card } from '@facturation/ui';
 import {
@@ -27,11 +27,13 @@ import {
   fetchInvoicePdfBlob,
   finalizeInvoiceResend,
   getInvoice,
+  hasInvoiceRecipientData,
   unarchiveInvoice,
   recordInvoicePayment,
   uploadInvoiceAttachment,
 } from '../lib/invoices';
 import { ArrowLeft, Eye, Loader2, Paperclip, Pencil, Printer, ScanLine, Send } from 'lucide-react';
+import { invoiceRecipientOptions } from '../lib/invoice-recipient';
 import { invoiceLoadError } from '../lib/invoice-errors';
 import { invoiceSendWarning } from '../lib/invoice-view';
 import { showInvoicePdf } from '../lib/invoice-pdf';
@@ -118,7 +120,8 @@ export function InvoiceDetailPage() {
   );
 
   // Copie locale éditable : statut/pièces jointes/archivage sont mis à jour en place.
-  useEffect(() => {
+  // Appliquer la relecture avant de réafficher les avis de la fiche.
+  useLayoutEffect(() => {
     if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
     setInvoice(invoiceData.invoice);
     // Seule une relecture lancée après le signalement peut rendre la fiche à jour.
@@ -445,6 +448,14 @@ export function InvoiceDetailPage() {
   };
   const overdue = !!invoice && isInvoiceOverdue(invoice, quebecCivilDay(new Date()));
   const ribbon = invoice ? ribbonFor(invoice, overdue) : null;
+  const missingRecipient =
+    !loading && !error && !loadingEdit && !staleInvoice && !invoiceToEdit &&
+    invoice?.status === 'BROUILLON' &&
+    invoice.id === id && invoiceData?.invoice.id === id &&
+    invoiceData.attempt === refreshAttempt &&
+    Boolean(invoice.clientId && invoice.projectId) &&
+    hasInvoiceRecipientData(invoice) &&
+    invoiceRecipientOptions(invoice).length === 0;
   const client = invoice?.client;
   const cityLine = client
     ? [client.city, client.province, client.postalCode].filter(Boolean).join(' ')
@@ -582,6 +593,12 @@ export function InvoiceDetailPage() {
             Actualiser la facture
           </Button>
         </div>
+      )}
+
+      {missingRecipient && (
+        <p role="status" className="rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-sm text-fg">
+          Aucune adresse courriel valide à proposer. Vous pourrez en saisir une au moment de l’envoi.
+        </p>
       )}
 
       {invoice && (

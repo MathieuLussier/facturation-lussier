@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Client, Contact, Invoice, Project } from '@facturation/core';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../components/Confirm';
 import { ToastProvider } from '../components/Toast';
@@ -181,10 +181,11 @@ function CurrentPath() {
   return <output aria-label="Adresse">{useLocation().pathname}</output>;
 }
 
-function renderInvoice() {
+function renderInvoice(nextId?: string) {
   render(
     <MemoryRouter initialEntries={[invoicePath]}>
       <CurrentPath />
+      {nextId && <Link to={`/invoices/${nextId}`}>Facture suivante</Link>}
       <ToastProvider>
         <ConfirmProvider>
           <Routes>
@@ -206,6 +207,100 @@ const draft: Invoice = {
   billingContact: undefined,
   lines: [initialLine],
 };
+
+const recipientNotice = /Aucune adresse courriel valide à proposer/;
+const noRecipient: Invoice = {
+  ...draft,
+  client: { ...client, email: null },
+  project: { ...project, billingContacts: [] },
+};
+
+it.each<[string, Invoice]>([
+  ['sans coordonnées', noRecipient],
+  ['adresses invalides', {
+    ...noRecipient,
+    client: { ...client, email: 'invalide' },
+    project: { ...project, billingContacts: [{ ...contact, email: 'invalide' }] },
+  }],
+  ['contact archivé', {
+    ...noRecipient,
+    billingContactId: contact.id,
+    billingContact: { ...contact, archivedAt: timestamp },
+  }],
+])('signale un brouillon sans destinataire (%s)', async (_, data) => {
+  mockInvoiceApi(data);
+  renderInvoice();
+  expect((await screen.findByText(recipientNotice)).classList.contains('bg-warning-soft')).toBe(true);
+  expect(screen.getByText(attachmentName)).toBeDefined();
+});
+
+it.each<[string, Partial<Invoice>]>([
+  ['facture envoyée', { status: 'ENVOYEE' }],
+  ['client absent', { client: undefined }],
+  ['chantier non choisi', { projectId: null, project: undefined }],
+  ['ancien chantier', { projectId: 'autre' }],
+  ['contacts non chargés', { project: { ...project, billingContacts: undefined! } }],
+  ['contact explicite manquant', { billingContactId: contact.id }],
+  ['contact explicite valide', { billingContactId: contact.id, billingContact: contact }],
+  ['repli client', { client }],
+  ['deux choix', { project: { ...project, billingContacts: [contact, newContact] } }],
+  ['doublon', { project: { ...project, billingContacts: [contact, { ...newContact, email: contact.email }] } }],
+])('ne signale pas de destinataire manquant (%s)', async (_, data) => {
+  mockInvoiceApi({ ...noRecipient, ...data });
+  renderInvoice();
+  await screen.findByText(attachmentName);
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+});
+
+it('masque l’avis pendant les lectures et tant que la fiche est périmée', async () => {
+  const { deferNextRead } = mockInvoiceApi(noRecipient);
+  const initial = deferNextRead();
+  renderInvoice();
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+  await initial(Response.json(noRecipient));
+  expect(await screen.findByText(recipientNotice)).toBeDefined();
+  const edit = deferNextRead();
+  fireEvent.click(screen.getByRole('button', { name: 'Modifier' }));
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+  await edit(Response.json({ ...noRecipient, project: undefined }));
+  const refresh = await screen.findByRole('button', { name: 'Actualiser la facture' });
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+  const retry = deferNextRead();
+  fireEvent.click(refresh);
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+  await retry(Response.json({ ...noRecipient, client }));
+  await screen.findByText(client.email!);
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+});
+
+it('retire l’avis dès le passage à une autre facture', async () => {
+  const { fakeFetch } = mockInvoiceApi(noRecipient);
+  renderInvoice('autre');
+  await screen.findByText(recipientNotice);
+  let resolve!: (response: Response) => void;
+  fakeFetch.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done; }));
+  fireEvent.click(screen.getByText('Facture suivante'));
+  await screen.findByText('Chargement…');
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+  await act(async () => resolve(Response.json({ ...draft, id: 'autre' })));
+  await screen.findByText(client.email!);
+  expect(screen.queryByText(recipientNotice)).toBeNull();
+});
+
+it('recalcule l’avis avec le chantier enregistré', async () => {
+  const other = { ...project, id: 'autre', name: 'Autre chantier', billingContacts: [] };
+  const initial = { ...draft, client: noRecipient.client };
+  const { finishSave } = mockInvoiceApi(initial, [project, other]);
+  renderInvoice();
+  fireEvent.click(await screen.findByRole('button', { name: 'Modifier' }));
+  await screen.findByRole('option', { name: other.name });
+  fireEvent.change(screen.getByLabelText('Projet'), { target: { value: other.id } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+  await finishSave(Response.json({
+    ...initial, updatedAt: savedTimestamp, projectId: other.id, project: other,
+  }));
+  expect(await screen.findByText(recipientNotice)).toBeDefined();
+});
 
 async function openComposer() {
   fireEvent.click(await screen.findByRole('button', { name: 'Envoyer par courriel' }));
