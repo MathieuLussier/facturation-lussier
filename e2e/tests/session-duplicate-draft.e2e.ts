@@ -89,6 +89,11 @@ test('deux préparations indépendantes, successives puis concurrentes, préserv
         const draft: Invoice = await result.json();
         expect(draft.lines).toHaveLength(concurrent ? 0 : 2);
         const endpoint = '/api/invoices/' + draft.id;
+        const send = page.getByRole('button', { name: 'Envoyer par courriel' });
+        if (concurrent) {
+          await expect(send).toBeDisabled();
+          await expect(page.getByText(/Ajoutez au moins une ligne à la facture/)).toBeVisible();
+        }
         const files: InvoiceAttachment[] = [];
         for (const [i, content] of scans.entries()) {
           const chooser = page.waitForEvent('filechooser');
@@ -109,6 +114,13 @@ test('deux préparations indépendantes, successives puis concurrentes, préserv
             headers,
           });
           expect(await copy.body()).toEqual(buffer);
+        }
+        if (concurrent) {
+          await expect(send).toBeDisabled();
+          const menu = page.getByRole('button', { name: 'Action', exact: true });
+          await menu.click();
+          await expect(page.getByRole('menuitem', { name: 'Envoyer par courriel' })).toBeDisabled();
+          await menu.click();
         }
         const before = await read(draft.id);
         await page.getByRole('button', { name: 'Modifier', exact: true }).click();
@@ -143,6 +155,7 @@ test('deux préparations indépendantes, successives puis concurrentes, préserv
         ? ([left, right, x, y] as const)
         : ([right, left, y, x] as const);
       const saved: Invoice = await accepted.json();
+      await expect(winner.page.getByRole('button', { name: 'Envoyer par courriel' })).toBeEnabled();
       expect(saved).toMatchObject({
         id: winner.before.id,
         subtotalCents: 180000,

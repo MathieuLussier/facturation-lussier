@@ -4,6 +4,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { Invoice, InvoiceWorkTicket } from '@facturation/core';
+import sharp from 'sharp';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthService } from '../auth/auth.service';
@@ -11,6 +12,8 @@ import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { writeUpload } from '../uploads/upload-storage';
 import { attachmentAbsPath } from './attachments/attachment-storage';
+import { InvoiceNumberingService } from './invoice-numbering.service';
+import { InvoicePdfService } from './invoice-pdf.service';
 
 const period = { startTime: '07:00', endTime: '15:00', lunchMinutes: 30 };
 const hourly = {
@@ -28,12 +31,14 @@ describe('Deux brouillons du même chantier (API et PostgreSQL)', () => {
   let clientId: string;
   let projectId: string;
   const files: string[] = [];
+  const message = { to: 'test@example.test', subject: 'Facture fictive' };
+  const sendInvoiceEmail = jest.fn().mockResolvedValue([message.to]);
   const api = () => request(app.getHttpServer());
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MailService)
-      .useValue({ sendInvoiceEmail: jest.fn() })
+      .useValue({ resolveRecipient: (to: string) => to, sendInvoiceEmail })
       .compile();
     app = module.createNestApplication();
     app.useGlobalPipes(
@@ -56,6 +61,7 @@ describe('Deux brouillons du même chantier (API et PostgreSQL)', () => {
   const project = async () =>
     (await db.project.create({ data: { companyId: clientId, name: randomUUID() } })).id;
   beforeEach(async () => {
+    sendInvoiceEmail.mockClear();
     projectId = await project();
   });
   afterAll(async () => {
@@ -117,6 +123,79 @@ describe('Deux brouillons du même chantier (API et PostgreSQL)', () => {
         .send({ projectId: site, lines: items, expectedUpdatedAt: version, notes: 'À conserver' });
     return { before, lines, save, paths, id };
   }
+
+  it.each([false, true])(
+    'ne peut pas émettre un brouillon sans ligne (scan = %s)',
+    async (scan) => {
+      const { id, save } = await prepare([]);
+      const path = '/invoices/' + id;
+      if (scan) {
+        const png = await sharp({
+          create: { width: 80, height: 50, channels: 3, background: 'white' },
+        })
+          .png()
+          .toBuffer();
+        await api()
+          .post(path + '/attachments')
+          .set({ authorization })
+          .attach('file', png, 'bon.png')
+          .expect(201);
+        const file = await db.invoiceAttachment.findFirstOrThrow({ where: { invoiceId: id } });
+        files.push(attachmentAbsPath(file.storedName));
+      }
+      const before = await read(id);
+      expect(before.lines).toHaveLength(0);
+      expect(before.attachments).toHaveLength(scan ? 1 : 0);
+      const generate = jest.spyOn(app.get(InvoicePdfService), 'generate');
+      const number = jest.spyOn(app.get(InvoiceNumberingService), 'reserveNumber');
+      try {
+        const preview = await api()
+          .get(path + '/first-send-pdf')
+          .set({ authorization })
+          .expect(409);
+        const attempt = await api()
+          .post(path + '/send')
+          .set({ authorization })
+          .send({ ...message, expectedFirstSendUpdatedAt: before.updatedAt, resend: scan })
+          .expect(409);
+        for (const result of [preview, attempt]) {
+          expect(result.body.code).toBe('INVOICE_EMPTY_DRAFT');
+        }
+        expect(generate).not.toHaveBeenCalled();
+        expect(number).not.toHaveBeenCalled();
+        expect(sendInvoiceEmail).not.toHaveBeenCalled();
+        expect(
+          await db.invoiceEmailReservation.findUnique({ where: { invoiceId: id } }),
+        ).toBeNull();
+        expect(await read(id)).toEqual(before);
+      } finally {
+        generate.mockRestore();
+        number.mockRestore();
+      }
+      await save([hourly], before.updatedAt).expect(200);
+    },
+  );
+
+  it('permet le premier envoi après ajout d’une ligne, même à zéro dollar', async () => {
+    const { id, save } = await prepare([]);
+    await save([{ description: 'Transport offert', quantity: 1, unitPriceCents: 0 }]).expect(200);
+    const path = '/invoices/' + id;
+    const preview = await api()
+      .get(path + '/first-send-pdf')
+      .set({ authorization })
+      .expect(200);
+    await api()
+      .post(path + '/send')
+      .set({ authorization })
+      .send({ ...message, firstSendPreview: preview.headers['x-first-send-preview'] })
+      .expect(201);
+    expect(sendInvoiceEmail).toHaveBeenCalledTimes(1);
+    expect(await read(id)).toMatchObject({
+      totalCents: 0,
+      status: 'ENVOYEE',
+      reference: expect.stringMatching(/^FAC-/),
+    });
+  });
 
   it('réserve le départ vide au chantier et refuse les pièces étrangères dès la création', async () => {
     const a = await prepare(['A']);

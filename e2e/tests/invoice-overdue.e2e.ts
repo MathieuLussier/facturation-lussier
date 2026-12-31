@@ -43,6 +43,9 @@ test('vérifie les actions de statut et de rappel dans la liste et le détail', 
   const dueToday = invoice(2, { dueDate: todayInQuebec });
   const draft = invoice(3, {
     status: 'BROUILLON',
+    lines: [
+      { id: 'transport', description: 'Transport', quantity: 1, unitPriceCents: 10000, amountCents: 10000 },
+    ],
     deletable: true,
     reference: null,
     sequenceYear: null,

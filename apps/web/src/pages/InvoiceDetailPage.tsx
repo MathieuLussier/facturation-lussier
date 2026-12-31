@@ -312,7 +312,8 @@ export function InvoiceDetailPage() {
     staleInvoice !== null &&
     refreshAttempt > staleInvoice.attempt &&
     (loading || (!error && invoiceData?.attempt !== refreshAttempt));
-  const emailActionsDisabled = busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice);
+  const emptyDraft = invoice?.status === 'BROUILLON' && invoice.lines.length === 0;
+  const emailActionsDisabled = emptyDraft || busy || loadingEdit || Boolean(invoiceToEdit || staleInvoice);
   const refreshInvoice = (): void => setRefreshAttempt((attempt) => attempt + 1);
 
   const closeEditing = (invoiceId: string): void => {
@@ -538,6 +539,12 @@ export function InvoiceDetailPage() {
           )}
         </div>
       </div>
+
+      {emptyDraft && (
+        <p role="status" className="text-sm text-muted">
+          Ajoutez au moins une ligne à la facture avant de l’envoyer.
+        </p>
+      )}
 
       {/* Pipeline de statut (droite) */}
       {invoice && (
