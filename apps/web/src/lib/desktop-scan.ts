@@ -47,19 +47,93 @@ export function isDesktopScanAvailable(): boolean {
   );
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
+function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new Blob([bytes], { type: mimeType });
+  return bytes;
 }
 
-/** Reconstitue un File à partir d'un résultat de numérisation. */
-export function desktopScanResultToFile(result: DesktopScanResult): File {
-  const blob = base64ToBlob(result.base64, result.mimeType);
-  return new File([blob], result.fileName, { type: result.mimeType });
+// Comme dans le pont desktop, accepter la page brute à 300 ppp avant compression.
+// 12 Mpx suffisent même au format légal à 300 ppp et bornent chaque surface à 48 Mo.
+const MAX_BMP_BYTES = 40 * 1024 * 1024;
+const MAX_BMP_PIXELS = 12_000_000;
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const TOO_LARGE = 'Numérisation trop grande. Réduis la résolution et relance la numérisation.';
+const INVALID_BMP = 'BMP illisible ou non pris en charge. Relance la numérisation ou annule.';
+
+async function bmpToPng(bytes: Uint8Array<ArrayBuffer>): Promise<Blob> {
+  // Contrôler le BITMAPINFOHEADER avant de confier les pixels à Chromium.
+  const header = new DataView(bytes.buffer);
+  if (bytes.length < 54 || header.getUint16(0) !== 0x424d || header.getUint32(14, true) < 40) {
+    throw new Error(INVALID_BMP);
+  }
+  const width = header.getInt32(18, true);
+  const height = Math.abs(header.getInt32(22, true));
+  const depth = header.getUint16(28, true);
+  const offset = header.getUint32(10, true);
+  const stride = Math.ceil((width * depth) / 32) * 4;
+  if (width > 10_000 || height > 10_000 || width * height > MAX_BMP_PIXELS) {
+    throw new Error(TOO_LARGE);
+  }
+  if (
+    width <= 0 ||
+    !height ||
+    header.getUint32(2, true) !== bytes.length ||
+    header.getUint16(26, true) !== 1 ||
+    ![1, 4, 8, 16, 24, 32].includes(depth) ||
+    header.getUint32(30, true) !== 0 ||
+    offset < 14 + header.getUint32(14, true) ||
+    offset + stride * height > bytes.length
+  ) {
+    throw new Error(INVALID_BMP);
+  }
+
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/bmp' })).catch(() => {
+    throw new Error(INVALID_BMP);
+  });
+  try {
+    if (bitmap.width !== width || bitmap.height !== height) throw new Error();
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error();
+    context.drawImage(bitmap, 0, 0);
+    const png = await canvas.convertToBlob({ type: 'image/png' });
+    if (!png.size || png.type !== 'image/png') throw new Error();
+    return png;
+  } catch {
+    throw new Error('Conversion en PNG impossible. Relance la numérisation ou annule.');
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** Un seul fichier pour l'aperçu et l'envoi. Seul le repli BMP est réencodé. */
+export async function desktopScanResultToFile(result: DesktopScanResult): Promise<File> {
+  const { base64, mimeType, fileName } = result;
+  const bmp = mimeType === 'image/bmp';
+  if (bmp !== /\.bmp$/i.test(fileName)) throw new Error(INVALID_BMP);
+  const limit = bmp ? MAX_BMP_BYTES : MAX_ATTACHMENT_BYTES;
+  if (base64.length > 4 * Math.ceil(limit / 3)) throw new Error(TOO_LARGE);
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = decodeBase64(base64);
+  } catch {
+    throw new Error('Numérisation illisible. Relance la numérisation ou annule.');
+  }
+  if (bytes.length > limit) throw new Error(TOO_LARGE);
+  if (!bmp) {
+    // Un pilote peut renvoyer des octets BMP malgré le nom JPEG demandé.
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) throw new Error(INVALID_BMP);
+    return new File([bytes], fileName, { type: mimeType });
+  }
+  const png = await bmpToPng(bytes);
+  if (png.size > MAX_ATTACHMENT_BYTES) {
+    throw new Error('Le PNG dépasse 15 Mio. Réduis la résolution et relance la numérisation.');
+  }
+  return new File([png], fileName.replace(/\.bmp$/i, '.png'), { type: png.type });
 }
 
 /** Liste les scanners disponibles (app de bureau). */

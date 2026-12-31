@@ -6,7 +6,6 @@ import {
   desktopScanResultToFile,
   listScanDevices,
   scanViaDesktop,
-  type DesktopScanResult,
   type ScanColorMode,
   type ScanDevice,
   type ScanSource,
@@ -45,14 +44,27 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
   const [source, setSource] = useState<ScanSource>('flatbed');
   const [scanning, setScanning] = useState(false);
   const [attaching, setAttaching] = useState(false);
-  const [result, setResult] = useState<DesktopScanResult | null>(null);
+  const [result, setResult] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string>();
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open || !result?.type.startsWith('image/')) {
+      setPreview(undefined);
+      return;
+    }
+    const url = URL.createObjectURL(result);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [open, result]);
 
   // Charge la liste des scanners à l'ouverture.
   useEffect(() => {
+    setResult(null);
+    setError('');
     if (!open) return;
     let active = true;
     setLoadingDevices(true);
-    setResult(null);
     void (async () => {
       try {
         const list = await listScanDevices();
@@ -74,6 +86,7 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
 
   const runScan = async (): Promise<void> => {
     setScanning(true);
+    setError('');
     setResult(null);
     try {
       const scan = await scanViaDesktop({
@@ -82,9 +95,9 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
         colorMode,
         source,
       });
-      setResult(scan);
+      setResult(await desktopScanResultToFile(scan));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Erreur lors de la numérisation.', 'error');
+      setError(err instanceof Error ? err.message : 'Erreur lors de la numérisation.');
     } finally {
       setScanning(false);
     }
@@ -94,8 +107,7 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
     if (!result) return;
     setAttaching(true);
     try {
-      const file = desktopScanResultToFile(result);
-      const list = await uploadInvoiceAttachment(invoiceId, file);
+      const list = await uploadInvoiceAttachment(invoiceId, result);
       onAttached(list);
       notify('Document numérisé joint à la facture', 'success');
       onClose();
@@ -105,8 +117,6 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
       setAttaching(false);
     }
   };
-
-  const isImage = result?.mimeType.startsWith('image/') ?? false;
 
   return (
     <Modal open={open} onClose={() => !busy && onClose()} title="Numériser un document" size="2xl">
@@ -212,16 +222,18 @@ export function ScanDialog({ invoiceId, open, onClose, onAttached }: ScanDialogP
                 <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
                 <span className="text-sm">Numérisation en cours…</span>
               </div>
-            ) : result && isImage ? (
+            ) : error ? (
+              <p role="alert" className="text-sm text-danger">{error}</p>
+            ) : result && preview ? (
               <img
-                src={`data:${result.mimeType};base64,${result.base64}`}
+                src={preview}
                 alt="Aperçu de la numérisation"
                 className="max-h-[28rem] w-auto rounded-md object-contain shadow-sm"
               />
             ) : result ? (
               <div className="flex flex-col items-center gap-2 text-muted">
                 <Check className="h-6 w-6 text-success" aria-hidden="true" />
-                <span className="text-sm">Document prêt : {result.fileName}</span>
+                <span className="text-sm">Document prêt : {result.name}</span>
               </div>
             ) : (
               <span className="text-sm text-muted">

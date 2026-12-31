@@ -1,7 +1,9 @@
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { expect, type APIResponse, type Page } from '@playwright/test';
+import { expect, type APIResponse, type Locator, type Page } from '@playwright/test';
 import type { Client, Invoice, Project } from '@facturation/core';
 import { testWithAuthenticatedSession } from './helpers';
+import { provideScan } from './scan-fixture';
 
 const test = testWithAuthenticatedSession();
 
@@ -13,13 +15,20 @@ async function read<T>(response: APIResponse): Promise<T> {
 async function setup(page: Page, headers: { Authorization: string }) {
   const post = async <T>(path: string, data: object) =>
     read<T>(await page.request.post('/api/' + path, { headers, data }));
-  const client = await post<Client>('clients', { companyName: 'Fictif ' + randomUUID() });
   const createDraft = async (name: string) => {
+    const client = await post<Client>('clients', { companyName: 'Fictif ' + randomUUID() });
     const project = await post<Project>('projects', { companyId: client.id, name });
     return post<Invoice>('invoices', {
       clientId: client.id,
       projectId: project.id,
-      lines: [{ description: 'Transport', quantity: 1, unitPriceCents: 100 }],
+      lines: [
+        {
+          description: 'Transport',
+          quantity: 1,
+          unitPriceCents: 100,
+          workTicket: { truck: 'A', workDate: '2026-12-14' },
+        },
+      ],
     });
   };
   const load = async (id: string) =>
@@ -131,3 +140,134 @@ test('le pont de bureau transmet les options et permet d’annuler après aperç
   expect((await load(draft.id)).attachments).toEqual([]);
   expect(uploads).toEqual([]);
 });
+
+async function checkImage(image: Locator, source: Awaited<ReturnType<typeof provideScan>>) {
+  await expect(image).toBeVisible({ timeout: 15_000 });
+  const rendered = await image.evaluate(async (img: HTMLImageElement) => {
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    const { naturalWidth: width, naturalHeight: height } = img;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+    const blob = await (await fetch(img.src)).blob();
+    return {
+      width,
+      height,
+      type: blob.type,
+      size: blob.size,
+      pixels: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels))),
+    };
+  });
+  expect(rendered.width).toBe(source.width);
+  expect(rendered.height).toBe(source.height);
+  expect(rendered.type).toBe(source.original ? 'image/jpeg' : 'image/png');
+  // Inclut les glyphes et leurs positions, les couleurs, la ligne et le bas de page.
+  if (!source.original) expect(rendered.pixels).toEqual(source.pixels);
+  return rendered;
+}
+
+for (const sample of ['petit', 'lettre', 'jpeg'] as const) {
+  test(`scanner de bureau — ${sample} : confirme et rouvre une seule pièce sur A`, async ({
+    authenticatedSession: { page, headers },
+  }) => {
+    const { createDraft, load, uploads } = await setup(page, headers);
+    const draft = await createDraft('Cible');
+    const other = await createDraft('Témoin');
+    test.setTimeout(60_000);
+    const source = await provideScan(page, sample);
+    const openDraft = async () => {
+      await page
+        .getByRole('navigation')
+        .first()
+        .getByRole('link', { name: 'Factures', exact: true })
+        .click();
+      await page.getByRole('cell', { name: draft.client!.companyName, exact: true }).click();
+      await expect(page).toHaveURL('/invoices/' + draft.id);
+    };
+    await openDraft();
+    const scanner = page.getByRole('button', { name: 'Scanner', exact: true });
+    await scanner.click();
+    const dialog = page.getByRole('dialog');
+    const scan = dialog.getByRole('button', { name: 'Numériser', exact: true });
+    const join = dialog.getByRole('button', { name: 'Joindre à la facture' });
+    const preview = dialog.getByAltText('Aperçu de la numérisation');
+    await expect(dialog.getByLabel('Résolution')).toHaveValue('300');
+    await expect(dialog.getByLabel('Couleur')).toHaveValue('color');
+    if (sample === 'petit') {
+      await scan.click();
+      await checkImage(preview, source);
+      await dialog.getByRole('button', { name: 'Annuler' }).click();
+      expect((await load(draft.id)).attachments).toEqual([]);
+      await scanner.click();
+      for (const [bad, message] of [
+        ['tronqué', 'BMP illisible'],
+        ['déguisé', 'BMP illisible'],
+        ['dimensions', 'Numérisation trop grande'],
+        ['bruit', 'Le PNG dépasse 15 Mio'],
+        ['panne', 'Conversion en PNG impossible'],
+      ] as const) {
+        await provideScan(page, bad);
+        await scan.click();
+        await expect(dialog.getByRole('alert')).toContainText(message, { timeout: 25_000 });
+        if (bad === 'bruit') {
+          const size = await page.evaluate(() => Reflect.get(window, 'encodedSize'));
+          expect(size).toBeGreaterThan(15 * 1024 * 1024);
+          console.log('PNG bruit', size);
+        }
+        await expect(join).toBeDisabled();
+        await expect(scan).toBeEnabled();
+        await expect(dialog.getByRole('button', { name: 'Annuler' })).toBeEnabled();
+        expect(uploads).toEqual([]);
+        expect((await load(draft.id)).attachments).toEqual([]);
+      }
+      await provideScan(page, sample);
+    }
+    await scan.click();
+    const before = await checkImage(preview, source);
+    const endpoint = '/api/invoices/' + draft.id + '/attachments';
+    expect(uploads).toEqual([]);
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith(endpoint) && r.request().method() === 'POST',
+    );
+    await join.click();
+    expect((await response).status()).toBe(201);
+    await expect(dialog).toBeHidden();
+
+    await openDraft();
+    const name = sample === 'jpeg' ? 'bon.jpg' : 'bon.png';
+    const saved = await load(draft.id);
+    expect(saved.attachments).toEqual([
+      expect.objectContaining({
+        invoiceId: draft.id,
+        fileName: name,
+        mimeType: before.type,
+        sizeBytes: before.size,
+      }),
+    ]);
+    expect(saved.lines).toEqual(draft.lines);
+    const witness = await load(other.id);
+    expect(witness.attachments).toEqual([]);
+    expect(witness.lines).toEqual(other.lines);
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Télécharger', exact: true }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(name);
+    const bytes = await readFile(await file.path());
+    console.log('Pièce', sample, before.width, before.height, bytes.length);
+    expect(bytes.length).toBe(before.size);
+    expect(bytes.length).toBeLessThanOrEqual(15 * 1024 * 1024);
+    if (source.original) {
+      expect(bytes.subarray(0, 3).toString('hex')).toBe('ffd8ff');
+      expect(bytes.toString('base64')).toBe(source.original);
+    } else {
+      expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    }
+    await page.getByRole('button', { name: 'Voir la pièce jointe : ' + name }).click();
+    expect(await checkImage(dialog.getByAltText(name), source)).toEqual(before);
+    await dialog.getByRole('button', { name: 'Fermer l’aperçu' }).click();
+    expect(uploads).toEqual([endpoint]);
+  });
+}
