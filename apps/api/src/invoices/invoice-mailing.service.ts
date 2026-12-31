@@ -46,6 +46,14 @@ function firstSendDocument(
   issuer: IssuerProfile | null,
   pending?: InvoiceEmailReservation | null,
 ) {
+  // L’envoi relit les lignes sous verrou avant de réserver le premier envoi.
+  if (invoice.lines.length === 0) {
+    throw new ConflictException({
+      statusCode: 409,
+      code: 'INVOICE_EMPTY_DRAFT',
+      message: 'Ajoutez au moins une ligne à la facture avant de l’envoyer.',
+    });
+  }
   const civilDay = quebecCivilDay(new Date());
   const dueDate = pending
     ? (pending.firstSendDueDate?.toISOString() ?? invoice.dueDate)

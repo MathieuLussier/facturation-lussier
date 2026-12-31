@@ -90,6 +90,7 @@ export class ApiError extends Error {
     public readonly status: number,
     message: string,
     public readonly code?: string,
+    public readonly existingDraftId?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -175,8 +176,16 @@ async function readJson<T>(response: Response): Promise<T> {
     // Privilégie le message renvoyé par le serveur (NestJS) si présent.
     let message = httpErrorMessage(response.status);
     let code: string | undefined;
+    let existingDraftId: string | undefined;
     try {
-      const body = (await response.json()) as { message?: string | string[]; code?: unknown };
+      const body = (await response.json()) as {
+        message?: string | string[];
+        code?: unknown;
+        existingDraftId?: unknown;
+      };
+      if (typeof body.existingDraftId === 'string' && /^[a-zA-Z0-9_-]+$/.test(body.existingDraftId)) {
+        existingDraftId = body.existingDraftId;
+      }
       if (typeof body.code === 'string') code = body.code;
       if (Array.isArray(body.message)) {
         message = body.message.join(', ');
@@ -186,7 +195,7 @@ async function readJson<T>(response: Response): Promise<T> {
     } catch {
       /* pas de corps JSON exploitable */
     }
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message, code, existingDraftId);
   }
 
   // 204 No Content

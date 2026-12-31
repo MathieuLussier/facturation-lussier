@@ -2,7 +2,6 @@ import { MAX_INVOICE_INT, PAYMENT_TERM_DAYS } from '@facturation/core';
 import { Type } from 'class-transformer';
 import {
   Allow,
-  ArrayMinSize,
   IsArray,
   IsIn,
   IsInt,
@@ -141,7 +140,6 @@ export class CreateInvoiceDto {
   notes?: string;
 
   @IsArray()
-  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceLineDto)
   lines!: CreateInvoiceLineDto[];

@@ -195,6 +195,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   );
   const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
   const [error, setError] = useState('');
+  const [existingDraftId, setExistingDraftId] = useState<string>();
+  const duplicateAlert = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error && existingDraftId) duplicateAlert.current?.focus();
+  }, [error, existingDraftId]);
   const [showWorkPeriodErrors, setShowWorkPeriodErrors] = useState(false);
   const [workWeek, setWorkWeek] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -253,7 +258,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         setLines(
           inv.lines.length > 0
             ? inv.lines.map((line) => savedLineDraft(line, inv.status === 'ENVOYEE'))
-            : [{ ...EMPTY_LINE }],
+            : [EMPTY_LINE],
         );
       } catch (err) {
         if (active) setError(invoiceLoadError(err));
@@ -306,6 +311,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
   const headerOnlyInvoice = projectId === '' && invoice?.projectId === null ? invoice : null;
   const canSubmit =
     (canEditLines || Boolean(selectedClient && headerOnlyInvoice)) && (!proposing || !!proposal);
+  const canStartEmpty = !isEdit && selectedProject && lines.length === 1 && lines[0] === EMPTY_LINE;
   const displayedLines = (
     headerOnlyInvoice?.lines.map((line) => savedLineDraft(line)) ?? lines
   ).map((line) => (!line.isHourly && line.workPeriod ? { ...line, workPeriod: null } : line));
@@ -542,6 +548,8 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
     e.preventDefault();
     if (!canSubmit || !selectedClient || (isEdit && !invoice)) return;
     setError('');
+    setExistingDraftId(undefined);
+    const startEmpty = canStartEmpty && (e.nativeEvent as SubmitEvent).submitter?.id === 'start-empty';
     setShowWorkPeriodErrors(true);
     if ('error' in fuel) return;
     if (totals && (!Number.isSafeInteger(totals.totalCents) || totals.totalCents > MAX_INVOICE_INT)) {
@@ -549,7 +557,7 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       return;
     }
     const invoiceLines: NonNullable<UpdateInvoiceRequest['lines']> = [];
-    if (!headerOnlyInvoice) {
+    if (!headerOnlyInvoice && !startEmpty) {
       if (lines.some((l) => !l.description.trim())) {
         setError('Chaque ligne doit avoir une description.');
         return;
@@ -651,6 +659,13 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
         : await createInvoice(payload);
       finishSave(inv);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === 'DUPLICATE_DRAFT') {
+        setError(
+          'Enregistrement refusé. Ces interventions et leurs bons figurent déjà dans un autre brouillon. Votre saisie reste dans ce formulaire.',
+        );
+        setExistingDraftId(err.existingDraftId);
+        return;
+      }
       if (err instanceof ApiError && err.code === 'DOUBLE_TRIP_RATE_CHANGED' && selectedProject) {
         // Relire uniquement le chantier. Les lignes, les bons et la version restent ceux du formulaire.
         try {
@@ -703,8 +718,18 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
       )}
 
       {error && (
-        <div role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
+        <div ref={duplicateAlert} tabIndex={-1} role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
           {error}
+          {existingDraftId && (
+            <Link
+              to={`/invoices/${existingDraftId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 block font-medium underline"
+            >
+              Ouvrir le brouillon existant dans un nouvel onglet
+            </Link>
+          )}
         </div>
       )}
 
@@ -1191,6 +1216,11 @@ export function InvoiceForm({ id: routeId, embedded }: InvoiceFormProps) {
               ? 'Création…'
               : 'Créer la facture'}
         </Button>
+        {canStartEmpty && (
+          <Button id="start-empty" className="ml-3" type="submit" variant="secondary" disabled={submitting || !canSubmit}>
+            Créer un brouillon pour numériser les bons
+          </Button>
+        )}
       </form>
       {fuelDialog && canAddDays && (
         <FuelDialog

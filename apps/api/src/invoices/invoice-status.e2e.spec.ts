@@ -70,6 +70,9 @@ describe('Actions de facture (PostgreSQL)', () => {
         reference: status === 'BROUILLON' ? null : `FAC-2026-${randomUUID()}`,
         paidAt: status === 'PAYEE' ? paidAt : null,
         paymentMethod: status === 'PAYEE' ? 'CHEQUE' : null,
+        lines: {
+          create: { description: 'Transport', quantity: 1, unitPriceCents: 10000, amountCents: 10000 },
+        },
         subtotalCents: 10000,
         gstCents: 500,
         qstCents: 998,
