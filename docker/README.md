@@ -118,6 +118,14 @@ En dev, `dc up --watch` synchronise les sources API et web. Après un changement
 Pour rejouer le test de sauvegarde et de restauration sur deux projets séparés,
 suivre la [recette sur piles jetables](essai-restauration.md).
 
+## Rappels à vérifier et stockage privé
+
+Chaque instance de l’API doit accéder comme utilisateur `node` au **même volume local privé** `storage` sous Linux, avec des verrous `flock` effectifs. L’image installe `util-linux`. Les fichiers vides de `storage/reminder-locks` identifient les tentatives protégées. Ils restent séparés des pièces jointes de `storage/attachments` et du contenu web. Ne pas les publier, les remplacer ni les purger à la main.
+
+Avant une capture ou une restauration, arrêter toutes les instances qui écrivent et s’assurer qu’aucune remise ne reste active. Conserver PostgreSQL, `storage` complet et `uploads` dans **le même lot**. Restaurer ce lot hors ligne en préservant l’accès privé de `node` (répertoire des témoins `0700`, fichiers `0600`). Le verrou du noyau ne se sauvegarde pas. Contrôler les droits SQL applicatifs après une restauration sans ACL et la présence du fichier de chaque tentative ouverte avant de redémarrer. Ne jamais faire fonctionner deux copies indépendantes sur les mêmes rappels.
+
+Une tentative ouverte reste à vérifier manuellement dans la fiche, même après restauration. Si son témoin manque, la reprise reste bloquée. Rétablir le volume d’origine cohérent avec la base. Si ce lot est perdu ou si des remises ont pu avoir lieu après la capture, maintenir les rappels suspendus jusqu’à vérification humaine de ces écarts. Restaurer un état antérieur ne permet pas de déduire ce qu’a accepté le relais.
+
 ## Charger la démonstration dans l’application de staging
 
 Après intégration des PR #51 et #52, démarrer la pile staging puis exécuter les commandes suivantes dans la même copie du dépôt, avec le même fichier privé et le même projet Compose. Si un nom de projet est précisé avec `-p`, utiliser cette option dans **les deux** fonctions `dc` et `staging_tools`.
