@@ -28,7 +28,7 @@ export interface ScanOptions {
 }
 
 // Une page Lettre couleur à 300 ppp tient dans 25,3 Mo. Borner avant lecture et IPC.
-const MAX_BMP_BYTES = 40 * 1024 * 1024;
+const MAX_SCAN_BYTES = 40 * 1024 * 1024;
 
 const ESCL_PREFIX = 'escl:';
 
@@ -88,8 +88,8 @@ export async function performScan(opts: ScanOptions = {}): Promise<ScanResult> {
   const ext = extOf(scanned) || '.jpg';
   const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
   try {
-    if (ext === '.bmp' && (await fs.stat(scanned)).size > MAX_BMP_BYTES) {
-      throw new Error('BMP de plus de 40 Mio. Réduis la résolution et relance la numérisation.');
+    if ((await fs.stat(scanned)).size > MAX_SCAN_BYTES) {
+      throw new Error('Numérisation de plus de 40 Mio. Réduis la résolution et relance la numérisation.');
     }
     const buffer = await fs.readFile(scanned);
     return {
