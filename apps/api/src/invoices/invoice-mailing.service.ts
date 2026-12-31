@@ -34,9 +34,9 @@ import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering
 import { INCLUDE_FULL, reminderRequiresResend, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
 import {
-  protectReminder,
   reminderBlocked,
   verifyReminderCheck,
+  withProtectedReminder,
   withReminderLock,
 } from './reminder-check';
 import { firstSendDueDate } from './first-send-due-date';
@@ -907,8 +907,35 @@ export class InvoiceMailingService {
     if (error) throw new BadRequestException(error);
     const buffer = await pdf.generate(invoice, issuer);
 
+    return withProtectedReminder(this.prisma.client, id, (attemptId) =>
+      this.submitReminder(
+        id,
+        attemptId,
+        lockPid,
+        dto.expectedReminderTotalCents,
+        invoice.totalCents,
+        () =>
+          mail.sendInvoiceEmail({
+            to,
+            subject: dto.subject,
+            body,
+            pdfBuffer: buffer,
+            attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+            extraAttachments,
+          }),
+      ),
+    );
+  }
+
+  private async submitReminder(
+    id: string,
+    attemptId: string,
+    lockPid: number,
+    expectedTotal: number | undefined,
+    preparedTotal: number,
+    deliver: () => Promise<string[]>,
+  ): Promise<{ sent: boolean }> {
     const db = this.prisma.client;
-    const attemptId = await protectReminder(db, id);
     const release = () =>
       db.invoiceReminderCheck.deleteMany({ where: { id: attemptId, invoiceId: id, verifiedAt: null } });
 
@@ -927,20 +954,13 @@ export class InvoiceMailingService {
           )
       `;
       if (!current) throw reminderBlocked();
-      assertReminderEligible(current, dto.expectedReminderTotalCents, invoice.totalCents);
+      assertReminderEligible(current, expectedTotal, preparedTotal);
     } catch (error) {
       await release();
       throw error;
     }
     try {
-      await mail.sendInvoiceEmail({
-        to,
-        subject: dto.subject,
-        body,
-        pdfBuffer: buffer,
-        attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
-        extraAttachments,
-      });
+      await deliver();
     } catch (error) {
       if (error instanceof InvoiceEmailUnconfirmedException) {
         throw new ServiceUnavailableException({

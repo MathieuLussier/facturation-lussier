@@ -55,7 +55,7 @@ export function getInvoiceStats(): Promise<InvoiceStats> {
 }
 
 export function listInvoices(params: ListInvoicesParams = {}): Promise<Paginated<Invoice>> {
-  return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`);
+  return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`, { cache: 'no-store' });
 }
 
 const invoiceStatuses: readonly InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];

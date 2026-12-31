@@ -63,7 +63,13 @@ async function mockInvoiceApi(
       });
     }
     if (path === `/api${invoicePath}` && route.request().method() === 'GET') {
-      return route.fulfill({ json: invoice });
+      return route.fulfill({
+        json: {
+          editable: true,
+          client: { id: invoice.clientId, companyName: 'Client fictif', email: null },
+          ...invoice,
+        },
+      });
     }
     if (path === `/api${invoicePath}/send` && route.request().method() === 'POST') {
       const outcome = outcomes.shift();
@@ -451,6 +457,56 @@ test('relit le dernier rappel sans remplacer la trace de facture', async ({ page
   await expect(trace.locator('time').last()).toHaveAttribute('datetime', reminderTime);
   expect(requests).toBe(2);
 });
+
+for (const cause of ['réponse perdue', 'refus non libéré', 'relecture impossible']) {
+  test(`bloque le rappel jusqu’à la relecture de la garde (${cause})`, async ({ page }) => {
+    const invoice = await mockInvoiceApi(page, [], {
+      ...draft,
+      status: 'ENVOYEE',
+      reference: 'FAC-2026-0001',
+      lastReminderSentAt: successTime,
+    });
+    let posts = 0;
+    await page.route(`**/api${invoicePath}/remind`, (route) => {
+      posts++;
+      invoice().pendingReminder = { id: 'tentative-2', startedAt: failureTime };
+      return cause === 'refus non libéré'
+        ? route.fulfill({ status: 503, json: { code: 'INVOICE_REMINDER_REJECTED' } })
+        : route.abort('failed');
+    });
+    const actions = page.getByRole('button', { name: 'Action', exact: true });
+    const remind = page.getByRole('menuitem', { name: 'Envoyer un rappel' });
+    await actions.click();
+    await remind.click();
+    const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+    await dialog.getByLabel('À', { exact: true }).fill('fiction@example.test');
+    await dialog.locator('#send-body').fill('Message relu');
+    if (cause === 'relecture impossible') {
+      await page.route(`**/api${invoicePath}`, (route) => route.abort(), { times: 1 });
+    }
+    const read = page.waitForRequest(`**/api${invoicePath}`);
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    await send.click();
+    expect((await read).method()).toBe('GET');
+    await expect(dialog.getByRole('alert')).toContainText(
+      cause === 'refus non libéré' ? 'Le relais a refusé' : 'Connexion réseau indisponible',
+    );
+    await expect(send).toHaveCount(0);
+    await expect(dialog.locator('#send-body')).not.toBeEditable();
+    await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Rappel à vérifier' })).toBeVisible();
+    await actions.click();
+    await expect(remind).toBeDisabled();
+    await page.keyboard.press('Escape');
+    if (cause === 'relecture impossible') {
+      await page.getByRole('button', { name: 'Actualiser la facture' }).click();
+    }
+    await expect(page.getByRole('button', { name: 'Vérifier la tentative' })).toBeVisible();
+    await expect(page.getByText('Dernier rappel envoyé').locator('..').locator('time'))
+      .toHaveAttribute('datetime', successTime);
+    expect(posts).toBe(1);
+  });
+}
 
 for (const { code, message, accepted } of [
   {

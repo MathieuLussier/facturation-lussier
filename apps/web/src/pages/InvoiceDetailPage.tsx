@@ -81,6 +81,8 @@ export function InvoiceDetailPage() {
     load: () => Promise<Blob>;
   } | null>(null);
   const [staleSince, setStaleSince] = useState<{ id: string; attempt: number } | null>(null);
+  const [reminderCheckId, setReminderCheckId] = useState<string | null>(null);
+  const checkingReminder = !!id && id === reminderCheckId;
   const [refreshAttempt, setRefreshAttempt] = useState(0);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const editLoad = useRef<AbortController | null>(null);
@@ -109,7 +111,8 @@ export function InvoiceDetailPage() {
           invoice: await getInvoice(id, {
             signal,
             cache: 'no-store',
-            requireComplete: staleSince?.id === id && refreshAttempt > staleSince.attempt,
+            requireComplete:
+              checkingReminder || (staleSince?.id === id && refreshAttempt > staleSince.attempt),
           }),
           attempt: refreshAttempt,
         };
@@ -125,6 +128,7 @@ export function InvoiceDetailPage() {
   useLayoutEffect(() => {
     if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
     setInvoice(invoiceData.invoice);
+    setReminderCheckId((current) => (current === id ? null : current));
     // Seule une relecture lancée après le signalement peut rendre la fiche à jour.
     setStaleSince((current) =>
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
@@ -461,7 +465,7 @@ export function InvoiceDetailPage() {
       emailActionsDisabled ||
       !canSend ||
       invoice.id !== id ||
-      (mode === 'remind' && (invoice.status !== 'ENVOYEE' || invoice.pendingReminder))
+      (mode === 'remind' && (checkingReminder || invoice.status !== 'ENVOYEE' || invoice.pendingReminder))
     ) {
       return;
     }
@@ -540,6 +544,7 @@ export function InvoiceDetailPage() {
                 onChange={(e) => void handleScanFile(e)}
               />
               <InvoiceActionsMenu
+                reminderUnavailable={checkingReminder}
                 invoice={invoice}
                 canSend={canSend && !invoice.resendFinalizationPending}
                 busy={busy || loadingEdit}
@@ -571,7 +576,17 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
-      {invoice?.pendingReminder && invoice.id === id && (
+      {checkingReminder && (
+        <div className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <div role="alert">
+            <h2 className="font-semibold">Rappel à vérifier</h2>
+            <p>Les rappels sont bloqués jusqu’à la relecture de la facture.</p>
+          </div>
+          <Button disabled={loading} onClick={refreshInvoice}>Actualiser la facture</Button>
+        </div>
+      )}
+
+      {!checkingReminder && invoice?.pendingReminder && invoice.id === id && (
         <div className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
           <div role="alert">
             <h2 className="font-semibold">Rappel à vérifier</h2>
@@ -881,7 +896,12 @@ export function InvoiceDetailPage() {
               mode={sendModal.mode}
               invoice={invoice}
               onClose={() => setSendModal((s) => ({ ...s, open: false }))}
-              onSendFailed={load}
+              reminderUnavailable={checkingReminder}
+              onSendFailed={() => {
+                if (sendModal.mode === 'send') return load();
+                setReminderCheckId(invoice.id);
+                refreshInvoice();
+              }}
               onSent={() => {
                 notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
                 void load();

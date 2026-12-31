@@ -105,6 +105,35 @@ it('bloque le composeur si une autre session a laissé un rappel à vérifier', 
   expect(sends).toEqual([]);
 });
 
+it('garde le rappel bloqué pendant et après une relecture de liste en échec', async () => {
+  renderList(Promise.resolve(detail(a, 'A')));
+  await open('A');
+  const send = await screen.findByRole('button', { name: 'Envoyer' });
+  let finish!: (response: Response) => void;
+  const list = new Promise<Response>((resolve) => { finish = resolve; });
+  const pending = { ...a, pendingReminder: { id: 'tentative', startedAt: date } };
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new TypeError('Réponse perdue'))
+    .mockReturnValueOnce(list)
+    .mockResolvedValueOnce(Response.json({ items: [pending, b] }));
+  vi.stubGlobal('fetch', fetch);
+  fireEvent.click(send);
+  await screen.findByText(/Connexion réseau indisponible/);
+  expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  await act(async () => finish(new Response(null, { status: 503 })));
+  expect(screen.queryByRole('button', { name: 'Envoyer' })).toBeNull();
+  fireEvent.click(button('Fermer le rappel'));
+  fireEvent.click(button('Actualiser la liste'));
+  const invoiceRow = await screen.findByRole('row', { name: /FAC-A/ });
+  expect(within(invoiceRow).getByText('Rappel à vérifier')).toBeDefined();
+  expect(within(invoiceRow).queryByRole('button', { name: 'Rappel' })).toBeNull();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/invoices/A/remind',
+    '/api/invoices?pageSize=500',
+    '/api/invoices?pageSize=500',
+  ]);
+});
+
 it('demande un renvoi corrigé depuis En retard en se fiant au détail relu', async () => {
   const corrected = { ...a, reminderRequiresResend: true };
   const { sends } = renderList(Promise.resolve(detail(corrected, 'A')));

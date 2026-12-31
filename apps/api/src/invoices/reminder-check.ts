@@ -1,6 +1,7 @@
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { lockReminderWitness } from './reminder-witness';
 
 export function reminderBlocked() {
   return new ConflictException({
@@ -16,10 +17,13 @@ function lockKey(id: string) {
 
 /**
  * Une session PostgreSQL dédiée, sans transaction ouverte pendant le rendu ou le SMTP.
- * Ne jamais rendre un verrou de session au pool partagé. La déconnexion (y compris
- * à la mort du processus) rend la vérification possible, sans lever le blocage durable.
+ * Ne jamais rendre un verrou de session au pool partagé. Une déconnexion ne prouve
+ * pas que le transport est terminé. Le témoin de la tentative reste indépendant.
  */
-export async function withReminderLock<T>(id: string, run: (pid: number) => Promise<T>): Promise<T> {
+export async function withReminderLock<T>(
+  id: string,
+  run: (pid: number) => Promise<T>,
+): Promise<T> {
   const url = new URL(process.env.DATABASE_URL!);
   url.searchParams.set('connection_limit', '1');
   url.searchParams.set('max_idle_connection_lifetime', '0');
@@ -37,23 +41,49 @@ export async function withReminderLock<T>(id: string, run: (pid: number) => Prom
   }
 }
 
-export async function protectReminder(db: PrismaClient, invoiceId: string): Promise<string> {
+function notAttempted() {
+  return new ServiceUnavailableException({
+    statusCode: 503,
+    code: 'INVOICE_REMINDER_NOT_ATTEMPTED',
+    message: 'Protection du rappel indisponible. Aucun rappel envoyé.',
+  });
+}
+
+export async function withProtectedReminder<T>(
+  db: Prisma.TransactionClient,
+  invoiceId: string,
+  deliver: (attemptId: string) => Promise<T>,
+): Promise<T> {
   const id = randomUUID();
+  const unlock = await lockReminderWitness(id, true).catch(() => {
+    throw notAttempted();
+  });
+  let closed = false;
   try {
-    // Autocommit avant remise. L’index unique partiel protège aussi après un crash.
-    const { count } = await db.invoiceReminderCheck.createMany({
-      data: [{ id, invoiceId }],
-      skipDuplicates: true,
-    });
-    if (count === 1) return id;
-  } catch {
-    throw new ServiceUnavailableException({
-      statusCode: 503,
-      code: 'INVOICE_REMINDER_NOT_ATTEMPTED',
-      message: 'Protection du rappel indisponible. Aucun rappel envoyé.',
-    });
+    // Le témoin est déjà verrouillé lorsque la ligne devient visible aux autres API.
+    const { count } = await db.invoiceReminderCheck
+      .createMany({
+        data: [{ id, invoiceId }],
+        skipDuplicates: true,
+      })
+      .catch(() => {
+        throw notAttempted();
+      });
+    if (count !== 1) throw reminderBlocked();
+    const result = await deliver(id);
+    closed = true;
+    return result;
+  } finally {
+    if (!closed) {
+      // Refus, erreur SQL ou résultat incertain : conserver le témoin sauf si
+      // la base confirme que cette tentative n’a plus besoin de vérification.
+      const row = await db.invoiceReminderCheck
+        .findUnique({ where: { id }, select: { id: true } })
+        .catch(() => undefined);
+      closed = row === null;
+    }
+    await unlock(closed);
   }
-  throw reminderBlocked();
 }
 
 export async function verifyReminderCheck(
@@ -62,12 +92,20 @@ export async function verifyReminderCheck(
   attemptId: string,
   actorId: string,
 ): Promise<void> {
-  // Le test du verrou et la clôture de CETTE tentative sont une seule instruction.
-  const verified = await db.$executeRaw`
-    UPDATE "invoice_reminder_checks"
-    SET "verifiedAt" = clock_timestamp(), "verifiedById" = ${actorId}
-    WHERE "id" = ${attemptId}::uuid AND "invoiceId" = ${invoiceId}
-      AND "verifiedAt" IS NULL AND pg_try_advisory_xact_lock(${lockKey(invoiceId)})
-  `;
-  if (verified !== 1) throw reminderBlocked();
+  const unlock = await lockReminderWitness(attemptId, false).catch(() => {
+    throw reminderBlocked();
+  });
+  let verified = false;
+  try {
+    const count = await db.$executeRaw`
+      UPDATE "invoice_reminder_checks"
+      SET "verifiedAt" = clock_timestamp(), "verifiedById" = ${actorId}
+      WHERE "id" = ${attemptId}::uuid AND "invoiceId" = ${invoiceId}
+        AND "verifiedAt" IS NULL AND pg_try_advisory_xact_lock(${lockKey(invoiceId)})
+    `;
+    verified = count === 1;
+    if (!verified) throw reminderBlocked();
+  } finally {
+    await unlock(verified);
+  }
 }

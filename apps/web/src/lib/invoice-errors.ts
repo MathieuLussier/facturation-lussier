@@ -97,6 +97,11 @@ export function reminderNeedsCheck(error: unknown): boolean {
   ));
 }
 
+// Une réponse perdue ou un refus suivi d’un échec SQL peut laisser la garde ouverte.
+export function reminderNeedsReread(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status >= 500 || reminderNeedsCheck(error);
+}
+
 export function invoiceSendError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
     return 'Connexion réseau indisponible. Rétablissez-la et vérifiez l’état de l’envoi avant de réessayer.';

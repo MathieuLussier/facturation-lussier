@@ -21,6 +21,7 @@ import {
   isFirstSendPreviewStale,
   isReminderTraceUnconfirmed,
   reminderNeedsCheck,
+  reminderNeedsReread,
   isResendPreviewStale,
   resendWarning,
 } from '../../lib/invoice-errors';
@@ -43,6 +44,7 @@ interface SendInvoiceModalProps {
   /** Appelé après un envoi réussi (le parent recharge la facture). */
   onSent: () => void;
   /** Actualise le détail lorsqu'un envoi intégré échoue. */
+  reminderUnavailable?: boolean;
   onSendFailed?: () => void;
 }
 
@@ -121,6 +123,7 @@ function Composer({
   mode,
   onSent,
   onSendFailed,
+  reminderUnavailable,
   reminder,
 }: SendInvoiceModalProps & { reminder?: ReturnType<typeof renderReminder> }) {
   const resend = useRef(invoice.status === 'ENVOYEE');
@@ -199,7 +202,8 @@ function Composer({
         ? (resendWarning(null, invoice.resendFinalizationPending) ?? REMINDER_REQUIRES_RESEND)
         : reminderError({ subject, body: message.text }, 'final');
   const acceptedReminder = mode === 'remind' && isReminderTraceUnconfirmed(error);
-  const checkReminder = mode === 'remind' && (!!invoice.pendingReminder || reminderNeedsCheck(error));
+  const checkReminder =
+    mode === 'remind' && (reminderUnavailable || !!invoice.pendingReminder || reminderNeedsCheck(error));
   const reminderBlocked = mode === 'remind' && (checkReminder || count > 0 || !!reminderWarning);
   const alertRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
@@ -309,7 +313,7 @@ function Composer({
       }
       if (isFirstSendPreviewStale(err)) setFirstPreview(undefined);
       setError(err);
-      if (mode === 'send' || reminderNeedsCheck(err)) onSendFailed?.();
+      if (mode === 'send' || reminderNeedsReread(err)) onSendFailed?.();
     } finally {
       setSubmitting(false);
     }
@@ -350,6 +354,10 @@ function Composer({
           >
             {alertMessage}
           </p>
+        )}
+
+        {checkReminder && !reminderNeedsCheck(error) && (
+          <p role="status">Rappel à vérifier. Consultez la facture avant toute nouvelle tentative.</p>
         )}
 
         {waitingForDraft && (

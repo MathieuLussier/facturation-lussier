@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { firstPageTextRows } from './test/pdf-text';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -1895,6 +1898,45 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       expect(await read()).toEqual(before);
     });
 
+    it('conserve le refus certain et la garde si sa libération SQL échoue', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear().mockRejectedValueOnce(smtpRejection());
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async deleteMany() {
+              throw new Error('Libération indisponible');
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_REJECTED' },
+      });
+      const { pendingReminder, ...unchanged } = await read();
+      expect(unchanged).toEqual(t1);
+      expect(pendingReminder).toBeDefined();
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      await mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+      expect(await read()).toEqual(t1);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
+    it('ne recrée pas un témoin absent pour autoriser la reprise', async () => {
+      const attempt = await db.invoiceReminderCheck.create({
+        data: { id: randomUUID(), invoiceId },
+      });
+      const before = await read();
+      await expect(mailing.verifyReminder(invoiceId, attempt.id, sender.id))
+        .rejects.toMatchObject({ status: 409 });
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+    });
+
     it('bloque une seconde instance et la vérification pendant le transport', async () => {
       const entered = gate();
       const release = gate();
@@ -1923,6 +1965,61 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       expect((await read()).pendingReminder).toBeUndefined();
       expect(sendMail).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['acceptation', 'arrêt brutal'])(
+      'protège le transport dans un autre processus après perte de la session SQL (%s)',
+      async (end) => {
+        jest.useRealTimers();
+        await remind();
+        const t1 = await read();
+        sendMail.mockClear();
+        const child = fork(require.resolve('../../test/reminder-process'), [invoiceId], {
+          execArgv: ['--require', require.resolve('tsx/cjs')],
+        });
+        const exit = once(child, 'exit');
+        try {
+          expect(await Promise.race([once(child, 'message'), exit])).toEqual(['transport']);
+          const { pendingReminder } = await read();
+          const verify = () => mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+          // Cibler uniquement le verrou de cette facture fictive dans la base de test.
+          expect(await db.$queryRaw`
+            SELECT pg_terminate_backend(l.pid, 5000) AS killed
+            FROM pg_locks l JOIN pg_stat_activity a ON l.pid = a.pid
+            WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+              AND a.datname = current_database() AND a.usename = current_user
+              AND (l.classid::bigint << 32 | l.objid::bigint)
+                  = hashtextextended(${'invoice-reminder:' + invoiceId}, 0)
+          `).toEqual([{ killed: true }]);
+          await expect(verify()).rejects.toMatchObject({ status: 409 });
+          await expect(remind()).rejects.toMatchObject({ status: 409 });
+          expect(await read()).toEqual({ ...t1, pendingReminder });
+          expect(sendMail).not.toHaveBeenCalled();
+
+          if (end === 'arrêt brutal') {
+            child.kill('SIGKILL');
+            expect(await exit).toEqual([null, 'SIGKILL']);
+            await expect(remind()).rejects.toMatchObject({ status: 409 });
+            await verify();
+            expect(await read()).toEqual(t1);
+          } else {
+            const resume = Date.now();
+            child.send('accepter');
+            expect(await exit).toEqual([0, null]);
+            const after = await read();
+            expect(Date.parse(after.lastReminderSentAt!)).toBeGreaterThanOrEqual(resume);
+            expect(after).toEqual({ ...t1, lastReminderSentAt: after.lastReminderSentAt });
+            await expect(verify()).rejects.toMatchObject({ status: 409 });
+          }
+          expect(sendMail).not.toHaveBeenCalled();
+          await expect(remind()).resolves.toEqual({ sent: true });
+          expect(sendMail).toHaveBeenCalledTimes(1);
+        } finally {
+          if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+          await exit;
+        }
+      },
+      15000,
+    );
 
     describe.each(['UTC', 'America/Toronto'])('en session SQL %s', (zone) => {
       function remindInZone(beforeWrite?: () => Promise<void>) {
