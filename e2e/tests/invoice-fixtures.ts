@@ -21,7 +21,9 @@ export const draftInvoice: Invoice = {
   gstCents: 500,
   qstCents: 997,
   totalCents: 11497,
-  lines: [],
+  lines: [
+    { id: 'transport', description: 'Transport', quantity: 1, unitPriceCents: 10000, amountCents: 10000 },
+  ],
   createdAt: date,
   updatedAt: date,
   editable: true,
