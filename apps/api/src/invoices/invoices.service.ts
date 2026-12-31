@@ -42,6 +42,7 @@ import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoic
 import type { BilledWorkTicketsQuery } from './dto/billed-work-tickets.query';
 import type { AttachWorkTicketDto } from './dto/attach-work-ticket.dto';
 import { lockWorkAttachments, resolveWorkTickets } from './invoice-work-tickets';
+import { rejectDuplicateDraft } from './duplicate-draft';
 import { startOfTodayUtc } from './invoice-dates';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -459,7 +460,9 @@ export class InvoicesService {
   }
 
   async create(data: CreateInvoiceRequest, createdById: string): Promise<Invoice> {
-    return this.prisma.client.$transaction((tx) => this.createDraft(tx, data, createdById));
+    return this.prisma.client.$transaction((tx) => this.createDraft(tx, data, createdById), {
+      isolationLevel: 'ReadCommitted',
+    });
   }
 
   private async createDraft(
@@ -467,6 +470,10 @@ export class InvoicesService {
     data: CreateInvoiceRequest,
     createdById: string,
   ): Promise<Invoice> {
+    // Un chantier permet de numériser les bons avant de saisir les interventions.
+    if (!data.projectId && !data.lines.length) {
+      throw new BadRequestException('Une facture sans chantier nécessite au moins une ligne.');
+    }
     let clientId = data.clientId;
     const project = data.projectId ? await lockPricingProject(db, data.projectId) : null;
     if (project) {
@@ -527,6 +534,7 @@ export class InvoicesService {
       include: INCLUDE_DETAIL,
     });
 
+    await rejectDuplicateDraft(db, row);
     return toInvoice(row);
   }
 
@@ -834,7 +842,7 @@ export class InvoicesService {
           : undefined;
       const totals = pricedTotals(pricedLines);
       await tx.invoiceLine.deleteMany({ where: { invoiceId: id } });
-      return tx.invoice.update({
+      const saved = await tx.invoice.update({
         where: { id },
         data: {
           clientId,
@@ -855,7 +863,9 @@ export class InvoicesService {
         },
         include: INCLUDE_DETAIL,
       });
-    });
+      await rejectDuplicateDraft(tx, saved);
+      return saved;
+    }, { isolationLevel: 'ReadCommitted' });
 
     return toInvoice(row);
   }

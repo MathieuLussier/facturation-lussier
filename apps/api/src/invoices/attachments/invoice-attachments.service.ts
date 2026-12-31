@@ -72,12 +72,13 @@ export class InvoiceAttachmentsService {
 
   async remove(invoiceId: string, attId: string): Promise<InvoiceAttachment[]> {
     const att = await this.findOwned(invoiceId, attId);
+    // Attendre le verrou de sauvegarde avant de retirer la preuve du disque.
+    await this.prisma.client.invoiceAttachment.delete({ where: { id: att.id } });
     try {
       fs.unlinkSync(attachmentAbsPath(att.storedName));
     } catch {
       /* fichier déjà absent : on ignore */
     }
-    await this.prisma.client.invoiceAttachment.delete({ where: { id: att.id } });
     return this.list(invoiceId);
   }
 
