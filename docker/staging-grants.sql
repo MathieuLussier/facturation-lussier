@@ -8,6 +8,14 @@ GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation
 GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_demo_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_demo_app;
 GRANT SELECT, INSERT, UPDATE ON invoice_email_traces TO facturation_demo_app;
+-- Le brouillon remplace ses taux. Après envoi, seul le pourcentage est modifiable.
+GRANT SELECT ("invoiceId", "workDate", "rateBps"),
+      INSERT ("invoiceId", "workDate", "rateBps"), UPDATE ("rateBps"), DELETE
+  ON public.invoice_fuel_rates TO facturation_demo_app;
+-- Un changement daté s’ajoute à l’historique du chantier.
+GRANT SELECT ("projectId", "effectiveFrom", "rateBps"),
+      INSERT ("projectId", "effectiveFrom", "rateBps")
+  ON public.double_trip_rate_changes TO facturation_demo_app;
 GRANT SELECT, INSERT ON public.invoice_status_history TO facturation_demo_app;
 GRANT SELECT, INSERT, DELETE ON invoice_email_reservations TO facturation_demo_app;
 GRANT UPDATE (
