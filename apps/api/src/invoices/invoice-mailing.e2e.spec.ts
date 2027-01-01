@@ -2101,7 +2101,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       expect(sendMail).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['acceptation', 'arrêt brutal'])(
+    it.each(['acceptation', 'arrêt brutal', 'fin pendant le rendu concurrent'])(
       'protège le transport dans un autre processus après perte de la session SQL (%s)',
       async (end) => {
         jest.useRealTimers();
@@ -2126,7 +2126,25 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
                   = hashtextextended(${'invoice-reminder:' + invoiceId}, 0)
           `).toEqual([{ killed: true }]);
           await expect(verify()).rejects.toMatchObject({ status: 409 });
-          await expect(remind()).rejects.toMatchObject({ status: 409 });
+          if (end === 'fin pendant le rendu concurrent') {
+            // Si B entre dans le rendu, laisser A terminer et supprimer sa garde
+            // avant que B tente l’insertion unique. B doit être bloqué bien avant.
+            const generate = jest.fn(async () => {
+              child.send('accepter');
+              expect(await exit).toEqual([0, null]);
+              return Buffer.from('PDF concurrent');
+            });
+            const concurrentPdf = { generate } as unknown as InvoicePdfService;
+            await expect(
+              mailing.sendReminder(invoiceId, firstEmail, concurrentPdf, issuer, mail),
+            ).rejects.toMatchObject({
+              status: 409,
+              response: { code: 'INVOICE_REMINDER_BLOCKED' },
+            });
+            expect(generate).not.toHaveBeenCalled();
+          } else {
+            await expect(remind()).rejects.toMatchObject({ status: 409 });
+          }
           expect(await read()).toEqual({ ...t1, pendingReminder });
           expect(sendMail).not.toHaveBeenCalled();
 

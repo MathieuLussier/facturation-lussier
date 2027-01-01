@@ -30,11 +30,17 @@ export async function withReminderLock<T>(
   url.searchParams.set('max_connection_lifetime', '0');
   const session = new PrismaClient({ datasourceUrl: url.href });
   try {
-    const [lock] = await session.$queryRaw<{ acquired: boolean; pid: number }[]>`
+    // Une autre API peut avoir perdu sa session pendant la remise. Lire sa garde
+    // dès la prise du verrou, avant qu’elle puisse disparaître pendant le rendu.
+    const [lock] = await session.$queryRaw<{ acquired: boolean; pending: boolean; pid: number }[]>`
       SELECT pg_backend_pid() AS pid, pg_try_advisory_lock(${lockKey(id)}) AS acquired,
+             EXISTS (
+               SELECT 1 FROM "invoice_reminder_checks"
+               WHERE "invoiceId" = ${id} AND "verifiedAt" IS NULL
+             ) AS pending,
              set_config('idle_session_timeout', '0', false)
     `;
-    if (!lock.acquired) throw reminderBlocked();
+    if (!lock.acquired || lock.pending) throw reminderBlocked();
     return await run(lock.pid);
   } finally {
     await session.$disconnect();
