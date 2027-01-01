@@ -72,6 +72,9 @@ jobs:
           npm run -w @facturation/db db:deploy
           npm run -w @facturation/db db:seed
 
+      - name: Vérifier les droits des taux sous les deux rôles API
+        run: PATH="$(pg_config --bindir):$PATH" bash scripts/test-rate-grants.sh
+
       - name: Lint
         run: npm run lint
 
