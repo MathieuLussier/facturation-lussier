@@ -126,6 +126,8 @@ Avant une capture ou une restauration, arrêter toutes les instances qui écrive
 
 Une tentative ouverte reste à vérifier manuellement dans la fiche, même après restauration. Si son témoin manque, la reprise reste bloquée. Rétablir le volume d’origine cohérent avec la base. Si ce lot est perdu ou si des remises ont pu avoir lieu après la capture, maintenir les rappels suspendus jusqu’à vérification humaine de ces écarts. Restaurer un état antérieur ne permet pas de déduire ce qu’a accepté le relais.
 
+**Retour à une ancienne API.** Avant de la démarrer, arrêter les instances qui remettent des courriels, vérifier la fin des transports et bloquer effectivement les sorties SMTP sur toutes les instances. Une ancienne version ignore les protections ouvertes. Conserver la table et les témoins correspondants. Reprendre les rappels uniquement avec une version qui applique le blocage, après contrôle des [droits et de la reprise manuelle](recette-rappels.md). Rejouer d’anciens scripts de droits ne révoque pas les autorisations ajoutées.
+
 ## Charger la démonstration dans l’application de staging
 
 Après intégration des PR #51 et #52, démarrer la pile staging puis exécuter les commandes suivantes dans la même copie du dépôt, avec le même fichier privé et le même projet Compose. Si un nom de projet est précisé avec `-p`, utiliser cette option dans **les deux** fonctions `dc` et `staging_tools`.

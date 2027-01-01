@@ -93,3 +93,71 @@ BEGIN
     END;
   END LOOP;
 END $$;
+
+-- Garde des rappels. Garder les contrôles des réservations indépendants.
+DO $$
+DECLARE
+  checks regclass := 'public.invoice_reminder_checks';
+  api_role text;
+  col record;
+  denied text;
+BEGIN
+  CASE current_database()
+    WHEN 'facturation_production' THEN api_role := 'facturation_prod_app';
+    WHEN 'facturation_demo' THEN api_role := 'facturation_demo_app';
+    ELSE RAISE EXCEPTION 'Base de test inattendue';
+  END CASE;
+  IF current_user <> api_role OR session_user <> api_role
+    OR (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = checks)
+       <> replace(api_role, '_app', '_migrate')
+    OR NOT has_table_privilege(checks, 'SELECT')
+    OR NOT has_table_privilege(checks, 'DELETE')
+    OR has_table_privilege(checks, 'INSERT, UPDATE, TRUNCATE, TRIGGER, DELETE WITH GRANT OPTION')
+    OR has_any_column_privilege(checks,
+        'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
+  THEN
+    RAISE EXCEPTION 'Propriétaire, session ou droits inattendus sur les rappels pour %', current_user;
+  END IF;
+
+  FOR col IN SELECT attname, attnum FROM pg_attribute
+    WHERE attrelid = checks AND attnum > 0 AND NOT attisdropped
+  LOOP
+    IF has_column_privilege(checks, col.attnum, 'INSERT') <> (col.attname IN ('id', 'invoiceId'))
+       OR has_column_privilege(checks, col.attnum, 'UPDATE') <> (col.attname IN ('verifiedAt', 'verifiedById'))
+    THEN
+      RAISE EXCEPTION 'Droits inattendus sur %.%', checks, col.attname;
+    END IF;
+  END LOOP;
+  IF current_database() = 'facturation_demo' THEN
+    IF has_table_privilege('facturation_demo_seed', checks, 'DELETE, TRUNCATE, TRIGGER')
+       OR has_any_column_privilege('facturation_demo_seed', checks, 'SELECT, INSERT, UPDATE, REFERENCES')
+    THEN
+      RAISE EXCEPTION 'Accès seed inattendu sur les rappels';
+    END IF;
+  END IF;
+
+  INSERT INTO public.invoice_reminder_checks (id, "invoiceId")
+    SELECT id, "invoiceId" FROM public.invoice_reminder_checks WHERE false ON CONFLICT DO NOTHING;
+  UPDATE public.invoice_reminder_checks
+    SET "verifiedAt" = clock_timestamp(), "verifiedById" = 'verification-fictive'
+    WHERE false AND "verifiedAt" IS NULL;
+  DELETE FROM public.invoice_reminder_checks WHERE false AND "verifiedAt" IS NULL;
+
+  -- Exiger 42501 même sur une écriture qui ne toucherait aucune ligne.
+  FOREACH denied IN ARRAY ARRAY[
+    'INSERT INTO public.invoice_reminder_checks ("startedAt") SELECT now() WHERE false',
+    'INSERT INTO public.invoice_reminder_checks ("verifiedAt") SELECT now() WHERE false',
+    'INSERT INTO public.invoice_reminder_checks ("verifiedById") SELECT NULL WHERE false',
+    'UPDATE public.invoice_reminder_checks SET id = id WHERE false',
+    'UPDATE public.invoice_reminder_checks SET "invoiceId" = "invoiceId" WHERE false',
+    'UPDATE public.invoice_reminder_checks SET "startedAt" = "startedAt" WHERE false',
+    'TRUNCATE public.invoice_reminder_checks'
+  ] LOOP
+    BEGIN
+      EXECUTE denied;
+      RAISE EXCEPTION 'Commande autorisée à tort : %', denied;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE '% : refus 42501 attendu pour %', current_user, denied;
+    END;
+  END LOOP;
+END $$;
