@@ -1879,10 +1879,13 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
 
     it('n’appelle pas le transport si la protection ne peut pas être enregistrée', async () => {
       const before = await read();
+      let attemptId = '';
       const client = db.$extends({
         query: {
           invoiceReminderCheck: {
-            async createMany() {
+            async createMany({ args }) {
+              const data = Array.isArray(args.data) ? args.data[0] : args.data;
+              attemptId = data.id;
               throw new Error('Écriture indisponible');
             },
           },
@@ -1892,6 +1895,82 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       await expect(remind(service)).rejects.toMatchObject({
         status: 503,
         response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+      // Ici seul le test sait que la création simulée ne sera jamais validée.
+      expect(attemptId).toBeTruthy();
+      await rm(`storage/reminder-locks/${attemptId}`);
+    });
+
+    it('permet de vérifier une garde validée après l’erreur client et une lecture négative', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear();
+      const writer = new PrismaClient();
+      let attemptId = '';
+      try {
+        // Le client perd la réponse, mais PostgreSQL ne valide la création
+        // qu’après le retour du service et la lecture sur une autre session.
+        await writer.$transaction(async (tx) => {
+          const client = db.$extends({
+            query: {
+              invoiceReminderCheck: {
+                async createMany({ args }) {
+                  const data = Array.isArray(args.data) ? args.data[0] : args.data;
+                  attemptId = data.id;
+                  await tx.invoiceReminderCheck.createMany(args);
+                  throw new Error('Connexion interrompue avant confirmation');
+                },
+              },
+            },
+          });
+          const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+          await expect(remind(service)).rejects.toMatchObject({
+            status: 503,
+            response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+          });
+          expect(await db.invoiceReminderCheck.findUnique({ where: { id: attemptId } })).toBeNull();
+          expect(sendMail).not.toHaveBeenCalled();
+        });
+      } finally {
+        await writer.$disconnect();
+      }
+
+      const { pendingReminder, ...unchanged } = await read();
+      expect(unchanged).toEqual(t1);
+      expect(pendingReminder?.id).toBe(attemptId);
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      await mailing.verifyReminder(invoiceId, attemptId, sender.id);
+      expect(await read()).toEqual(t1);
+      expect(sendMail).not.toHaveBeenCalled();
+      await expect(readFile(`storage/reminder-locks/${attemptId}`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('nettoie le témoin si PostgreSQL refuse la clé étrangère de la garde', async () => {
+      const before = await read();
+      let attemptId = '';
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async createMany({ args, query }) {
+              const data = Array.isArray(args.data) ? args.data[0] : args.data;
+              attemptId = data.id;
+              return query({ ...args, data: [{ ...data, invoiceId: randomUUID() }] });
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+      });
+      expect(attemptId).toBeTruthy();
+      await expect(readFile(`storage/reminder-locks/${attemptId}`)).rejects.toMatchObject({
+        code: 'ENOENT',
       });
       expect(sendMail).not.toHaveBeenCalled();
       expect(await read()).toEqual(before);

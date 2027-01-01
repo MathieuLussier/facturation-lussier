@@ -58,7 +58,8 @@ export async function withProtectedReminder<T>(
   const unlock = await lockReminderWitness(id, true).catch(() => {
     throw notAttempted();
   });
-  let closed = false;
+  let created = false;
+  let removeWitness = false;
   try {
     // Le témoin est déjà verrouillé lorsque la ligne devient visible aux autres API.
     const { count } = await db.invoiceReminderCheck
@@ -66,23 +67,32 @@ export async function withProtectedReminder<T>(
         data: [{ id, invoiceId }],
         skipDuplicates: true,
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        // Une violation de clé étrangère confirme le rejet de l’insertion.
+        // En cas de perte de connexion, même une lecture négative peut
+        // précéder le commit. Libérer le verrou en gardant alors le témoin.
+        removeWitness =
+          error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
         throw notAttempted();
       });
-    if (count !== 1) throw reminderBlocked();
+    if (count !== 1) {
+      removeWitness = count === 0; // Doublon ignoré par PostgreSQL.
+      throw reminderBlocked();
+    }
+    created = true;
     const result = await deliver(id);
-    closed = true;
+    removeWitness = true;
     return result;
   } finally {
-    if (!closed) {
+    if (created && !removeWitness) {
       // Refus, erreur SQL ou résultat incertain : conserver le témoin sauf si
       // la base confirme que cette tentative n’a plus besoin de vérification.
       const row = await db.invoiceReminderCheck
         .findUnique({ where: { id }, select: { id: true } })
         .catch(() => undefined);
-      closed = row === null;
+      removeWitness = row === null;
     }
-    await unlock(closed);
+    await unlock(removeWitness);
   }
 }
 
