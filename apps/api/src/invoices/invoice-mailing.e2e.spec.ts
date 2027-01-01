@@ -64,6 +64,14 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   } as unknown as InvoicePdfService;
   const issuer = { get: jest.fn().mockResolvedValue(null) } as unknown as IssuerService;
   const sendMail = jest.fn();
+  const line = { description: 'Transport', quantity: 1, unitPriceCents: 10000 };
+  const transport = {
+    lines: { create: { ...line, amountCents: 10000 } },
+    subtotalCents: 10000,
+    gstCents: 500,
+    qstCents: 998,
+    totalCents: 11498,
+  };
   let mail: MailService;
   let clientId: string;
   let invoiceId: string;
@@ -98,14 +106,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     });
     clientId = client.id;
     const invoice = await db.invoice.create({
-      data: {
-        clientId,
-        dueDate,
-        subtotalCents: 10000,
-        gstCents: 500,
-        qstCents: 998,
-        totalCents: 11498,
-      },
+      data: { clientId, dueDate, ...transport },
     });
     invoiceId = invoice.id;
     firstEmail = { ...emailFields, expectedFirstSendUpdatedAt: invoice.updatedAt.toISOString() };
@@ -124,7 +125,6 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
     const firstPool = new PrismaClient();
     afterAll(() => firstPool.$disconnect());
 
-    const line = { description: 'Transport', quantity: 1, unitPriceCents: 10000 };
     const contents = Buffer.from('Bon fictif');
     const read = () => invoices.findById(invoiceId, { includeStatusHistory: true });
     const issue = () => mailing.sendInvoice(invoiceId, firstEmail, pdf, issuer, mail, sender);
@@ -145,7 +145,6 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         where: { id: invoiceId },
         data: {
           notes: 'Note initiale',
-          lines: { create: { ...line, amountCents: 10000 } },
           attachments: {
             create: {
               storedName,
@@ -2628,7 +2627,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
   it('garde la référence du premier brouillon quand une seconde facture est envoyée', async () => {
     const controller = new InvoicesController(invoices, mailing, issuer, pdf, mail);
     const second = await db.invoice.create({
-      data: { clientId, subtotalCents: 10000, gstCents: 500, qstCents: 998, totalCents: 11498 },
+      data: { clientId, ...transport },
     });
     try {
       sendMail.mockResolvedValueOnce({ accepted: [] });
@@ -3138,7 +3137,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       reservation,
     );
 
-    const other = await db.invoice.create({ data: { clientId } });
+    const other = await db.invoice.create({ data: { clientId, ...transport } });
     try {
       sendMail.mockResolvedValueOnce({ accepted: [firstEmail.to] });
       const dto = { ...firstEmail, expectedFirstSendUpdatedAt: other.updatedAt.toISOString() };
