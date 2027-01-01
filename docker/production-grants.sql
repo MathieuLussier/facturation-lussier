@@ -7,6 +7,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.auth_sessions TO facturation_prod
 GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation_prod_app;
 GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_prod_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_prod_app;
+GRANT UPDATE ("fuelAmountCents") ON public.invoice_lines TO facturation_prod_app;
 GRANT SELECT, INSERT, UPDATE ON invoice_email_traces TO facturation_prod_app;
 -- Le brouillon remplace ses taux. Après envoi, seul le pourcentage est modifiable.
 GRANT SELECT ("invoiceId", "workDate", "rateBps"),

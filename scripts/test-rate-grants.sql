@@ -3,6 +3,7 @@
 DO $$
 DECLARE
   fuel regclass := 'public.invoice_fuel_rates';
+  lines regclass := 'public.invoice_lines';
   trips regclass := 'public.double_trip_rate_changes';
   target regclass;
   col record;
@@ -52,9 +53,32 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Après émission, correctFuel ne recalcule que la surcharge des lignes du jour.
+  IF (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = lines) <> prefix || '_migrate'
+     OR has_table_privilege(lines, 'UPDATE, TRUNCATE, TRIGGER, DELETE WITH GRANT OPTION')
+     OR has_any_column_privilege(lines,
+         'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
+     OR EXISTS (
+       SELECT FROM pg_attribute
+       WHERE attrelid = lines AND attnum > 0 AND NOT attisdropped
+         AND has_column_privilege(lines, attnum, 'UPDATE') <> (attname = 'fuelAmountCents')
+     )
+  THEN
+    RAISE EXCEPTION 'Droits inattendus sur les lignes de facture pour %', current_user;
+  END IF;
+  IF prefix = 'facturation_demo' THEN
+    IF has_table_privilege('facturation_demo_seed', lines, 'DELETE, TRUNCATE, TRIGGER')
+       OR has_any_column_privilege('facturation_demo_seed', lines,
+           'UPDATE, REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')
+    THEN
+      RAISE EXCEPTION 'Droits seed inattendus sur les lignes de facture';
+    END IF;
+  END IF;
+
   -- Vérifier les colonnes requises même si le schéma évolue, sans écrire de données.
   INSERT INTO public.invoice_fuel_rates ("invoiceId", "workDate", "rateBps")
     SELECT "invoiceId", "workDate", "rateBps" FROM public.invoice_fuel_rates WHERE false;
+  UPDATE public.invoice_lines SET "fuelAmountCents" = 3000 WHERE false;
   UPDATE public.invoice_fuel_rates SET "rateBps" = "rateBps" WHERE false;
   DELETE FROM public.invoice_fuel_rates WHERE false;
   INSERT INTO public.double_trip_rate_changes ("projectId", "effectiveFrom", "rateBps")
@@ -62,6 +86,11 @@ BEGIN
 
   -- Ne valider que les refus de permission (42501), jamais une erreur de données.
   FOREACH denied IN ARRAY ARRAY[
+    'UPDATE public.invoice_lines SET "workAttachmentId" = "workAttachmentId" WHERE false',
+    'UPDATE public.invoice_lines SET "amountCents" = "amountCents" WHERE false',
+    'UPDATE public.invoice_lines SET "workDate" = "workDate" WHERE false',
+    'TRUNCATE public.invoice_lines',
+    'ALTER TABLE public.invoice_lines ADD COLUMN forbidden integer',
     'UPDATE public.invoice_fuel_rates SET "invoiceId" = "invoiceId" WHERE false',
     'UPDATE public.invoice_fuel_rates SET "workDate" = "workDate" WHERE false',
     'UPDATE public.double_trip_rate_changes SET "projectId" = "projectId" WHERE false',
