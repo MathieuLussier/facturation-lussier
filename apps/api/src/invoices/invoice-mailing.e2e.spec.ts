@@ -1877,6 +1877,63 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
       },
     );
 
+    it('préserve la vérification humaine quand la finalisation SQL reprend après une déconnexion', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear();
+      jest.setSystemTime(new Date(t2));
+
+      const audit = () =>
+        db.invoiceReminderCheck.findMany({
+          where: { invoiceId },
+          select: { id: true, verifiedAt: true, verifiedById: true },
+        });
+      let lateWrite: Promise<number> | undefined;
+      const verified = await db.$transaction(async (tx) => {
+        // Bloquer l’UPDATE de la facture sans empêcher l’insertion de la garde (clé étrangère).
+        const [blocker] = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pg_backend_pid() AS pid FROM "invoices" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE
+        `;
+        let blocked = false;
+        const service = interceptUpdate(async (execute) => {
+          // Seul le client perd la réponse. PostgreSQL poursuit la requête réelle.
+          lateWrite = Promise.resolve(execute());
+          for (let i = 0; i < 100; i++) {
+            const waiting = await db.$queryRaw<{ pid: number }[]>`
+              SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database() AND usename = current_user
+                AND wait_event_type = 'Lock' AND ${blocker.pid} = ANY(pg_blocking_pids(pid))
+                AND query LIKE '%SET "lastReminderSentAt"%'
+            `;
+            if (waiting.length === 1) {
+              blocked = true;
+              break;
+            }
+          }
+          throw new Error('Connexion interrompue');
+        });
+
+        await expect(remind(service)).rejects.toMatchObject({
+          status: 503,
+          response: { code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED' },
+        });
+        expect(blocked).toBe(true);
+        const { pendingReminder, ...unchanged } = await read();
+        expect(unchanged).toEqual(t1);
+        const id = pendingReminder!.id;
+        await mailing.verifyReminder(invoiceId, id, sender.id);
+        const proof = await audit();
+        expect(proof).toEqual([{ id, verifiedAt: expect.any(Date), verifiedById: sender.id }]);
+        return proof;
+      });
+
+      const deleted = await lateWrite;
+      expect(await audit()).toEqual(verified);
+      expect(deleted).toBe(0);
+      expect(await read()).toEqual({ ...t1, lastReminderSentAt: t2 });
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
     it('n’appelle pas le transport si la protection ne peut pas être enregistrée', async () => {
       const before = await read();
       let attemptId = '';

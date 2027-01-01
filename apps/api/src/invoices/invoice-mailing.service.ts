@@ -1005,7 +1005,8 @@ export class InvoiceMailingService {
             AND c."id" = ${attemptId}::uuid AND c."verifiedAt" IS NULL
           RETURNING c."id"
         )
-        DELETE FROM "invoice_reminder_checks" WHERE "id" IN (SELECT "id" FROM saved)
+        DELETE FROM "invoice_reminder_checks"
+        WHERE "id" IN (SELECT "id" FROM saved) AND "verifiedAt" IS NULL
       `;
       if (saved === 1) return { sent: true };
     } catch {
