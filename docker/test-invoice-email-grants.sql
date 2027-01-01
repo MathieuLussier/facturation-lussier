@@ -7,7 +7,8 @@ DECLARE
   api_role text;
   allowed_columns text[] := ARRAY[
     'reference', 'sequenceYear', 'sequenceNo',
-    'acceptedAttemptOrder', 'acceptedAt', 'acceptedRecipients', 'acceptedSubject', 'firstSendDueDate'
+    'acceptedAttemptOrder', 'acceptedAt', 'acceptedRecipients', 'acceptedSubject', 'firstSendDueDate',
+    'resendTotalCents', 'resendPreviousDueDate', 'resendTermDays', 'resendDueDate'
   ];
   updatable_columns text[];
   denied text;
@@ -65,10 +66,22 @@ BEGIN
   WHERE false
   RETURNING "acceptedAttemptOrder", "firstSendDueDate" INTO proof;
 
+  -- Preuve du renvoi corrigé, avant classement et publication de la trace.
+  UPDATE public.invoice_email_reservations
+  SET "acceptedAt" = CURRENT_TIMESTAMP,
+      "acceptedRecipients" = ARRAY['fiction@example.test'],
+      "acceptedSubject" = 'Facture corrigée',
+      "resendTotalCents" = 83817,
+      "resendPreviousDueDate" = '2027-01-30'::timestamp,
+      "resendTermDays" = 30,
+      "resendDueDate" = '2027-01-31'::timestamp
+  WHERE false
+  RETURNING "resendTotalCents", "resendPreviousDueDate", "resendTermDays", "resendDueDate" INTO proof;
+
   FOREACH denied IN ARRAY ARRAY[
     'UPDATE public.invoice_email_reservations SET "invoiceId" = "invoiceId" WHERE false',
     'UPDATE public.invoice_email_reservations SET token = token WHERE false',
-    'UPDATE public.invoice_email_reservations SET "resendDueDate" = "resendDueDate" WHERE false',
+    'UPDATE public.invoice_email_reservations SET "createdAt" = "createdAt" WHERE false',
     'TRUNCATE public.invoice_email_reservations',
     'ALTER TABLE public.invoice_email_reservations ADD COLUMN forbidden integer'
   ] LOOP

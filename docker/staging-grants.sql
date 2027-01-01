@@ -21,7 +21,8 @@ GRANT SELECT, INSERT ON public.invoice_status_history TO facturation_demo_app;
 GRANT SELECT, INSERT, DELETE ON invoice_email_reservations TO facturation_demo_app;
 GRANT UPDATE (
   reference, "sequenceYear", "sequenceNo",
-  "acceptedAttemptOrder", "acceptedAt", "acceptedRecipients", "acceptedSubject", "firstSendDueDate"
+  "acceptedAttemptOrder", "acceptedAt", "acceptedRecipients", "acceptedSubject", "firstSendDueDate",
+  "resendTotalCents", "resendPreviousDueDate", "resendTermDays", "resendDueDate"
 ) ON public.invoice_email_reservations TO facturation_demo_app;
 GRANT USAGE ON SEQUENCE invoice_email_attempt_order_seq TO facturation_demo_app;
 
