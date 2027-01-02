@@ -157,9 +157,14 @@ describe('Invitations — API et transport simulé', () => {
     expect(sendMail.mock.calls[2][0].to.address).toBe(email);
     expect(await db.userInvitation.count({ where: { email } })).toBe(1);
     await accept(second).expect(410);
+    expect(await db.user.count({ where: { email } })).toBe(0);
     await accept(third).expect(204);
     await accept(third).expect(410);
-    expect((await db.user.findUniqueOrThrow({ where: { email } })).role).toBe('MEMBER');
+    expect(await db.user.findMany({ where: { email }, select: { role: true } })).toEqual([
+      { role: 'MEMBER' },
+    ]);
+    expect(await db.userInvitation.count({ where: { email } })).toBe(0);
+    expect(sendMail).toHaveBeenCalledTimes(3);
   });
 
   it('sépare les deux liens et laisse le compte actif intact', async () => {
@@ -267,10 +272,19 @@ describe('Invitations — API et transport simulé', () => {
   it('invalide le lien après création directe, même après suppression du compte', async () => {
     await invite(email, 'ADMIN').expect(204);
     const token = link();
+    expect((await list()).body).toContainEqual(
+      expect.objectContaining({ email, role: 'ADMIN', status: 'PENDING' }),
+    );
     const account = await create(email).expect(201);
+    expect(await db.user.findMany({ where: { email }, select: { id: true, role: true } })).toEqual([
+      { id: account.body.id, role: 'MEMBER' },
+    ]);
+    expect(await db.userInvitation.count({ where: { email } })).toBe(0);
     await accept(token).expect(410);
     await api.delete(`/users/${account.body.id}`).set('Authorization', admin).expect(204);
     await accept(token).expect(410);
+    expect(await db.user.count({ where: { email } })).toBe(0);
+    expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
   it('garde le renvoi valide malgré un refus tardif du premier envoi', async () => {
