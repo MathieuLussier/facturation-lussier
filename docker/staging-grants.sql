@@ -4,6 +4,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   users, refresh_tokens, clients, contacts, projects, invoices, invoice_attachments, products
   TO facturation_demo_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.auth_sessions TO facturation_demo_app;
+-- Prisma lit et insère les six champs. Le renvoi conserve l’identité et le rôle.
+GRANT SELECT (id, email, role, "tokenHash", confirmed, "expiresAt"),
+      INSERT (id, email, role, "tokenHash", confirmed, "expiresAt"),
+      UPDATE ("tokenHash", confirmed, "expiresAt"), DELETE
+  ON public.user_invitations TO facturation_demo_app;
 GRANT SELECT, INSERT, UPDATE ON issuer_profile, invoice_sequences TO facturation_demo_app;
 GRANT SELECT, INSERT, UPDATE ON public.purchases TO facturation_demo_app;
 GRANT SELECT, INSERT, DELETE ON invoice_lines, "_ProjectBillingContacts" TO facturation_demo_app;

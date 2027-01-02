@@ -32,7 +32,7 @@ check_profile() (
   done
   sql -U "${prefix}_migrate" -d "$db" -f "docker/$profile-grants.sql"
   sql -U "${prefix}_app" -d "$db" -f scripts/test-rate-grants.sql \
-    -f docker/test-invoice-email-grants.sql
+    -f docker/test-invoice-email-grants.sql -f docker/test-invitation-grants.sql
 )
 
 check_profile staging facturation_demo facturation_demo
