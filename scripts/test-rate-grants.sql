@@ -8,6 +8,7 @@ DECLARE
   target regclass;
   col record;
   required text[];
+  line_updates text[] := ARRAY['fuelAmountCents', 'workAttachmentId'];
   denied text;
   prefix text;
 BEGIN
@@ -53,15 +54,18 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Après émission, correctFuel ne recalcule que la surcharge des lignes du jour.
+  -- Après émission : correction du carburant (#244) et association du bon signé (#247).
   IF (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = lines) <> prefix || '_migrate'
+     OR NOT has_table_privilege(lines, 'SELECT')
+     OR NOT has_table_privilege(lines, 'INSERT')
+     OR NOT has_table_privilege(lines, 'DELETE')
      OR has_table_privilege(lines, 'UPDATE, TRUNCATE, TRIGGER, DELETE WITH GRANT OPTION')
      OR has_any_column_privilege(lines,
          'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')
      OR EXISTS (
        SELECT FROM pg_attribute
        WHERE attrelid = lines AND attnum > 0 AND NOT attisdropped
-         AND has_column_privilege(lines, attnum, 'UPDATE') <> (attname = 'fuelAmountCents')
+         AND has_column_privilege(lines, attnum, 'UPDATE') <> (attname = ANY(line_updates))
      )
   THEN
     RAISE EXCEPTION 'Droits inattendus sur les lignes de facture pour %', current_user;
@@ -79,16 +83,22 @@ BEGIN
   INSERT INTO public.invoice_fuel_rates ("invoiceId", "workDate", "rateBps")
     SELECT "invoiceId", "workDate", "rateBps" FROM public.invoice_fuel_rates WHERE false;
   UPDATE public.invoice_lines SET "fuelAmountCents" = 3000 WHERE false;
+  UPDATE public.invoice_lines SET "workAttachmentId" = 'bon-fictif'
+    WHERE false AND id = 'ligne-fictive' AND "invoiceId" = 'facture-fictive'
+      AND "workTruck" <> '' AND "workDate" IS NOT NULL AND "workAttachmentId" IS NULL;
   UPDATE public.invoice_fuel_rates SET "rateBps" = "rateBps" WHERE false;
   DELETE FROM public.invoice_fuel_rates WHERE false;
   INSERT INTO public.double_trip_rate_changes ("projectId", "effectiveFrom", "rateBps")
     SELECT "projectId", "effectiveFrom", "rateBps" FROM public.double_trip_rate_changes WHERE false;
 
   -- Ne valider que les refus de permission (42501), jamais une erreur de données.
-  FOREACH denied IN ARRAY ARRAY[
-    'UPDATE public.invoice_lines SET "workAttachmentId" = "workAttachmentId" WHERE false',
-    'UPDATE public.invoice_lines SET "amountCents" = "amountCents" WHERE false',
-    'UPDATE public.invoice_lines SET "workDate" = "workDate" WHERE false',
+  FOREACH denied IN ARRAY ARRAY(
+    SELECT format('UPDATE public.invoice_lines SET %1$I = %1$I WHERE false', attname)
+    FROM pg_attribute
+    WHERE attrelid = lines AND attnum > 0 AND NOT attisdropped
+      AND attname <> ALL(line_updates)
+  ) || ARRAY[
+    'UPDATE public.invoice_status_history SET "invoiceId" = "invoiceId" WHERE false',
     'TRUNCATE public.invoice_lines',
     'ALTER TABLE public.invoice_lines ADD COLUMN forbidden integer',
     'UPDATE public.invoice_fuel_rates SET "invoiceId" = "invoiceId" WHERE false',
