@@ -6,7 +6,7 @@ DECLARE
   reservation_table regclass := 'public.invoice_email_reservations'::regclass;
   api_role text;
   allowed_columns text[] := ARRAY[
-    'reference', 'sequenceYear', 'sequenceNo',
+    'reference', 'sequenceYear', 'sequenceNo', 'needsVerification',
     'acceptedAttemptOrder', 'acceptedAt', 'acceptedRecipients', 'acceptedSubject', 'firstSendDueDate',
     'resendTotalCents', 'resendPreviousDueDate', 'resendTermDays', 'resendDueDate'
   ];
@@ -55,6 +55,13 @@ BEGIN
       RAISE EXCEPTION 'Le rôle seed possède un accès aux réservations';
     END IF;
   END IF;
+
+  -- Premier envoi indéterminé (#252) : markForVerification ne publie aucune acceptation.
+  UPDATE public.invoice_email_reservations
+  SET "needsVerification" = true
+  WHERE false AND "invoiceId" = 'facture-fictive'
+    AND token = '00000000-0000-0000-0000-000000000000' AND "acceptedAttemptOrder" IS NULL
+  RETURNING "needsVerification" INTO proof;
 
   -- Même écriture de preuve que persistAcceptance, sans toucher de ligne.
   UPDATE public.invoice_email_reservations
