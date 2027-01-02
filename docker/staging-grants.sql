@@ -27,6 +27,9 @@ GRANT UPDATE (
 -- Le serveur date le début. Seule la vérification peut être renseignée ensuite.
 GRANT SELECT, DELETE, INSERT (id, "invoiceId"), UPDATE ("verifiedAt", "verifiedById")
   ON public.invoice_reminder_checks TO facturation_demo_app;
+-- Prisma lit la clé et fournit aussi readAt lors du marquage.
+GRANT SELECT ("userId", "invoiceId", kind), INSERT ("userId", "invoiceId", kind, "readAt")
+  ON public.invoice_notification_reads TO facturation_demo_app;
 GRANT USAGE ON SEQUENCE invoice_email_attempt_order_seq TO facturation_demo_app;
 
 GRANT SELECT, INSERT ON issuer_profile, clients, projects, invoices, invoice_lines, invoice_sequences
