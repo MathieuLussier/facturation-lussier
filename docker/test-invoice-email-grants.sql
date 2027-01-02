@@ -168,3 +168,68 @@ BEGIN
     END;
   END LOOP;
 END $$;
+
+-- Lectures de la cloche : Prisma insère readAt sans le relire.
+DO $$
+DECLARE
+  reads regclass := 'public.invoice_notification_reads';
+  api_role text;
+  col record;
+  key_column boolean;
+  denied text;
+BEGIN
+  CASE current_database()
+    WHEN 'facturation_production' THEN api_role := 'facturation_prod_app';
+    WHEN 'facturation_demo' THEN api_role := 'facturation_demo_app';
+    ELSE RAISE EXCEPTION 'Base de test inattendue';
+  END CASE;
+  IF current_user <> api_role OR session_user <> api_role
+    OR (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = reads)
+       <> replace(api_role, '_app', '_migrate')
+    OR has_table_privilege(reads, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+    OR has_any_column_privilege(reads,
+        'UPDATE, REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')
+  THEN
+    RAISE EXCEPTION 'Session, propriétaire ou droits inattendus sur les lectures pour %', current_user;
+  END IF;
+
+  FOR col IN SELECT attname, attnum FROM pg_attribute
+    WHERE attrelid = reads AND attnum > 0 AND NOT attisdropped
+  LOOP
+    key_column := col.attname IN ('userId', 'invoiceId', 'kind');
+    IF has_column_privilege(reads, col.attnum, 'SELECT') <> key_column
+       OR has_column_privilege(reads, col.attnum, 'INSERT') <> (key_column OR col.attname = 'readAt')
+    THEN
+      RAISE EXCEPTION 'Droits inattendus sur %.%', reads, col.attname;
+    END IF;
+  END LOOP;
+  IF current_database() = 'facturation_demo' THEN
+    IF has_table_privilege('facturation_demo_seed', reads, 'DELETE, TRUNCATE, TRIGGER')
+       OR has_any_column_privilege('facturation_demo_seed', reads, 'SELECT, INSERT, UPDATE, REFERENCES')
+    THEN
+      RAISE EXCEPTION 'Accès seed inattendu sur les lectures';
+    END IF;
+  END IF;
+
+  INSERT INTO public.invoice_notification_reads ("userId", "invoiceId", kind, "readAt")
+    SELECT "userId", "invoiceId", kind, now() FROM public.invoice_notification_reads WHERE false
+    ON CONFLICT DO NOTHING;
+
+  FOREACH denied IN ARRAY ARRAY[
+    'SELECT "readAt" FROM public.invoice_notification_reads WHERE false',
+    'UPDATE public.invoice_notification_reads SET "userId" = "userId" WHERE false',
+    'UPDATE public.invoice_notification_reads SET "invoiceId" = "invoiceId" WHERE false',
+    'UPDATE public.invoice_notification_reads SET kind = kind WHERE false',
+    'UPDATE public.invoice_notification_reads SET "readAt" = now() WHERE false',
+    'DELETE FROM public.invoice_notification_reads WHERE false',
+    'TRUNCATE public.invoice_notification_reads',
+    'ALTER TABLE public.invoice_notification_reads ADD COLUMN forbidden integer'
+  ] LOOP
+    BEGIN
+      EXECUTE denied;
+      RAISE EXCEPTION 'Commande autorisée à tort : %', denied;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE '% : refus 42501 attendu pour %', current_user, denied;
+    END;
+  END LOOP;
+END $$;
