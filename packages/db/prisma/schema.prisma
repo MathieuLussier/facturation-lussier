@@ -208,6 +208,7 @@ model Invoice {
   fuelRates     InvoiceFuelRate[]
   attachments   InvoiceAttachment[]
   lastReminderSentAt DateTime?
+  reminderChecks InvoiceReminderCheck[]
   emailTrace    InvoiceEmailTrace?
   emailReservation InvoiceEmailReservation?
   notificationReads InvoiceNotificationRead[]
@@ -221,6 +222,18 @@ model Invoice {
   @@index([projectId])
   @@index([archivedAt])
   @@map("invoices")
+}
+
+// Index unique partiel sur invoiceId pour les tentatives ouvertes (voir migration).
+model InvoiceReminderCheck {
+  id           String    @id @db.Uuid
+  invoiceId    String
+  invoice      Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  startedAt    DateTime  @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
+  verifiedAt   DateTime? @db.Timestamptz(3)
+  verifiedById String?
+
+  @@map("invoice_reminder_checks")
 }
 
 model InvoiceStatusHistory {

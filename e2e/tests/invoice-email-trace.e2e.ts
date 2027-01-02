@@ -65,7 +65,13 @@ async function mockInvoiceApi(
       });
     }
     if (path === `/api${invoicePath}` && route.request().method() === 'GET') {
-      return route.fulfill({ json: invoice });
+      return route.fulfill({
+        json: {
+          editable: true,
+          client: { id: invoice.clientId, companyName: 'Client fictif', email: null },
+          ...invoice,
+        },
+      });
     }
     if (path === `/api${invoicePath}/send` && route.request().method() === 'POST') {
       const outcome = outcomes.shift();
@@ -454,6 +460,56 @@ test('relit le dernier rappel sans remplacer la trace de facture', async ({ page
   expect(requests).toBe(2);
 });
 
+for (const cause of ['réponse perdue', 'refus non libéré', 'relecture impossible']) {
+  test(`bloque le rappel jusqu’à la relecture de la garde (${cause})`, async ({ page }) => {
+    const invoice = await mockInvoiceApi(page, [], {
+      ...draft,
+      status: 'ENVOYEE',
+      reference: 'FAC-2026-0001',
+      lastReminderSentAt: successTime,
+    });
+    let posts = 0;
+    await page.route(`**/api${invoicePath}/remind`, (route) => {
+      posts++;
+      invoice().pendingReminder = { id: 'tentative-2', startedAt: failureTime };
+      return cause === 'refus non libéré'
+        ? route.fulfill({ status: 503, json: { code: 'INVOICE_REMINDER_REJECTED' } })
+        : route.abort('failed');
+    });
+    const actions = page.getByRole('button', { name: 'Action', exact: true });
+    const remind = page.getByRole('menuitem', { name: 'Envoyer un rappel' });
+    await actions.click();
+    await remind.click();
+    const dialog = page.getByRole('dialog', { name: 'Composer le rappel' });
+    await dialog.getByLabel('À', { exact: true }).fill('fiction@example.test');
+    await dialog.locator('#send-body').fill('Message relu');
+    if (cause === 'relecture impossible') {
+      await page.route(`**/api${invoicePath}`, (route) => route.abort(), { times: 1 });
+    }
+    const read = page.waitForRequest(`**/api${invoicePath}`);
+    const send = dialog.getByRole('button', { name: 'Envoyer', exact: true });
+    await send.click();
+    expect((await read).method()).toBe('GET');
+    await expect(dialog.getByRole('alert')).toContainText(
+      cause === 'refus non libéré' ? 'Le relais a refusé' : 'Connexion réseau indisponible',
+    );
+    await expect(send).toHaveCount(0);
+    await expect(dialog.locator('#send-body')).not.toBeEditable();
+    await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Rappel à vérifier' })).toBeVisible();
+    await actions.click();
+    await expect(remind).toBeDisabled();
+    await page.keyboard.press('Escape');
+    if (cause === 'relecture impossible') {
+      await page.getByRole('button', { name: 'Actualiser la facture' }).click();
+    }
+    await expect(page.getByRole('button', { name: 'Vérifier la tentative' })).toBeVisible();
+    await expect(page.getByText('Dernier rappel envoyé').locator('..').locator('time'))
+      .toHaveAttribute('datetime', successTime);
+    expect(posts).toBe(1);
+  });
+}
+
 for (const { code, message, accepted } of [
   {
     code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED',
@@ -501,8 +557,9 @@ for (const { code, message, accepted } of [
     await expect(subject).toHaveValue('Rappel fictif');
     await expect(body).toHaveValue('Message relu');
     await expect(attachment).not.toBeChecked();
-    if (accepted) {
-      await expect(dialog.getByText('Récapitulatif du rappel accepté')).toBeVisible();
+    if (accepted || code === 'INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED') {
+      await expect(dialog.getByText('Récapitulatif du rappel accepté')).toHaveCount(accepted ? 1 : 0);
+      if (accepted) await expect(dialog.getByText('Récapitulatif du rappel accepté')).toBeVisible();
       await expect(send).toHaveCount(0);
       for (const field of [to, subject, body]) await expect(field).not.toBeEditable();
       await expect(attachment).toBeDisabled();
@@ -516,3 +573,66 @@ for (const { code, message, accepted } of [
     expect(requests).toBe(1);
   });
 }
+
+test('la vérification du rappel survit au rechargement et ne déclenche aucun envoi', async ({ page }) => {
+  const pendingReminder = { id: 'tentative-2', startedAt: failureTime };
+  const invoice = await mockInvoiceApi(page, [], {
+    ...draft,
+    reference: 'FAC-2026-0001',
+    status: 'ENVOYEE',
+    lastReminderSentAt: successTime,
+    pendingReminder,
+  });
+  const posts: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path.startsWith('/api/invoices/')) posts.push(path);
+  });
+  const stale = `/api${invoicePath}/reminders/${pendingReminder.id}/verify`;
+  const verify = `/api${invoicePath}/reminders/tentative-3/verify`;
+  await page.route(`**${stale}`, (route) => route.fulfill({ status: 409 }));
+  await page.route(`**${verify}`, (route) => {
+    delete invoice().pendingReminder;
+    return route.fulfill({ status: 204 });
+  });
+  const warning = page.getByRole('alert').filter({ hasText: 'Rappel à vérifier' });
+  await expect(warning).toBeVisible();
+  await page.reload();
+  await expect(warning).toBeVisible();
+  const actions = page.getByRole('button', { name: 'Action', exact: true });
+  const remind = page.getByRole('menuitem', { name: 'Envoyer un rappel' });
+  await actions.click();
+  await expect(remind).toBeDisabled();
+  await page.keyboard.press('Escape');
+  const check = page.getByRole('button', { name: 'Vérifier la tentative' });
+  await check.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Annuler' }).click();
+  await expect(warning).toBeVisible();
+  expect(posts).toEqual([]);
+
+  // Une autre session vérifie T2 et laisse T3 en attente pendant la confirmation.
+  const confirm = page.getByRole('button', { name: 'J’ai vérifié, autoriser la reprise' });
+  const t2Warning = await warning.innerText();
+  await check.click();
+  invoice().pendingReminder = { id: 'tentative-3', startedAt: '2026-12-05T14:15:00.000Z' };
+  await confirm.click();
+  await expect(page.getByText(/Reprise non confirmée/)).toBeVisible();
+  await expect(warning).toBeVisible();
+  await expect(warning).not.toHaveText(t2Warning, { useInnerText: true });
+  expect(posts).toEqual([stale]);
+  await actions.click();
+  await expect(remind).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  await check.click();
+  await confirm.click();
+  await expect(warning).toBeHidden();
+  await page.reload();
+  await expect(page.getByText('Dernier rappel envoyé').locator('..').locator('time'))
+    .toHaveAttribute('datetime', successTime);
+  await actions.click();
+  await expect(remind).toBeEnabled();
+  await remind.click();
+  await expect(page.getByRole('dialog', { name: 'Composer le rappel' })).toBeVisible();
+  expect(posts).toEqual([stale, verify]);
+});

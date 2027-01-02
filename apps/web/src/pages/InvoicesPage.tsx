@@ -56,9 +56,13 @@ export function InvoicesPage() {
     archivedOnly: showArchived,
   };
 
-  const { data, loading, error, reload: refresh } = useApiResource(() => {
-    return listInvoices({ ...filters, pageSize: 500 });
-  }, [activeFilter, showArchived]);
+  // Le composeur conserve son brouillon. Seule une liste relue après l’erreur
+  // peut confirmer que le rappel est à nouveau disponible.
+  const [reminderRevision, setReminderRevision] = useState(0);
+  const { data, loading, error, reload: refresh } = useApiResource(async () => {
+    const result = await listInvoices({ ...filters, pageSize: 500 });
+    return { ...result, reminderRevision };
+  }, [activeFilter, showArchived, reminderRevision]);
 
   const items = data?.items ?? [];
   const hitLimit = items.length === 500;
@@ -91,7 +95,9 @@ export function InvoicesPage() {
 
     try {
       const invoice = await getInvoice(id, { cache: 'no-store', requireComplete: true });
-      if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
+      if (invoice.pendingReminder) {
+        finish({ state: 'error', id, message: 'Rappel à vérifier. Ouvrez la fiche de la facture.' });
+      } else if (invoice.status === 'PAYEE' || invoice.paidAt || invoice.paymentMethod) {
         finish({ state: 'error', id, message: 'Cette facture est déjà payée.' });
       } else if (invoice.status !== 'ENVOYEE' || invoice.totalCents <= 0) {
         finish({ state: 'error', id, message: 'Cette facture ne peut plus faire l’objet d’un rappel.' });
@@ -198,6 +204,9 @@ export function InvoicesPage() {
           className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger"
         >
           {error}
+          {data?.reminderRevision !== reminderRevision && reminderRevision > 0 && (
+            <div>Rappel à vérifier. <Button onClick={refresh}>Actualiser la liste</Button></div>
+          )}
         </div>
       )}
 
@@ -334,6 +343,11 @@ export function InvoicesPage() {
           mode="remind"
           invoice={reminder.invoice}
           onClose={closeReminder}
+          reminderUnavailable={
+            loading || !!error || data?.reminderRevision !== reminderRevision ||
+            !items.some((row) => row.id === reminder.invoice.id && !row.pendingReminder)
+          }
+          onSendFailed={() => setReminderRevision((revision) => revision + 1)}
           onSent={() => notify('Rappel envoyé', 'success')}
         />
       ) : reminder && (

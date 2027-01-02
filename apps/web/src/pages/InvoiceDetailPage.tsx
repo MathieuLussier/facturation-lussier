@@ -26,6 +26,7 @@ import {
   fetchInvoiceAttachmentBlob,
   fetchInvoicePdfBlob,
   finalizeInvoiceResend,
+  verifyInvoiceReminder,
   getInvoice,
   hasInvoiceRecipientData,
   unarchiveInvoice,
@@ -80,6 +81,8 @@ export function InvoiceDetailPage() {
     load: () => Promise<Blob>;
   } | null>(null);
   const [staleSince, setStaleSince] = useState<{ id: string; attempt: number } | null>(null);
+  const [reminderCheckId, setReminderCheckId] = useState<string | null>(null);
+  const checkingReminder = !!id && id === reminderCheckId;
   const [refreshAttempt, setRefreshAttempt] = useState(0);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const editLoad = useRef<AbortController | null>(null);
@@ -108,7 +111,8 @@ export function InvoiceDetailPage() {
           invoice: await getInvoice(id, {
             signal,
             cache: 'no-store',
-            requireComplete: staleSince?.id === id && refreshAttempt > staleSince.attempt,
+            requireComplete:
+              checkingReminder || (staleSince?.id === id && refreshAttempt > staleSince.attempt),
           }),
           attempt: refreshAttempt,
         };
@@ -124,6 +128,7 @@ export function InvoiceDetailPage() {
   useLayoutEffect(() => {
     if (!invoiceData || invoiceData.invoice.id !== id || invoiceData.attempt !== refreshAttempt) return;
     setInvoice(invoiceData.invoice);
+    setReminderCheckId((current) => (current === id ? null : current));
     // Seule une relecture lancée après le signalement peut rendre la fiche à jour.
     setStaleSince((current) =>
       current && current.id === id && current.attempt < invoiceData.attempt ? null : current,
@@ -436,12 +441,32 @@ export function InvoiceDetailPage() {
       load();
     }
   };
+  const verifyReminder = async () => {
+    if (!invoice?.pendingReminder || invoice.id !== id || emailActionsDisabled) return;
+    const attempt = invoice.pendingReminder;
+    const verified = await confirm({
+      title: 'Autoriser un prochain rappel ?',
+      message: 'Confirmez que vous avez vérifié cette tentative et qu’aucun envoi n’est encore en cours. Cette action n’envoie rien et ne confirme pas la réception.',
+      confirmLabel: 'J’ai vérifié, autoriser la reprise',
+    });
+    if (!verified) return;
+    setBusy(true);
+    try {
+      await verifyInvoiceReminder(id, attempt.id);
+      notify('Vérification enregistrée. Aucun rappel envoyé.', 'success');
+    } catch {
+      notify('Reprise non confirmée. La tentative peut être en cours ou avoir changé. Vérifiez la fiche.', 'error');
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
   const openEmailComposer = (mode: 'send' | 'remind'): void => {
     if (
       emailActionsDisabled ||
       !canSend ||
       invoice.id !== id ||
-      (mode === 'remind' && invoice.status !== 'ENVOYEE')
+      (mode === 'remind' && (checkingReminder || invoice.status !== 'ENVOYEE' || invoice.pendingReminder))
     ) {
       return;
     }
@@ -520,6 +545,7 @@ export function InvoiceDetailPage() {
                 onChange={(e) => void handleScanFile(e)}
               />
               <InvoiceActionsMenu
+                reminderUnavailable={checkingReminder}
                 invoice={invoice}
                 canSend={canSend && !invoice.resendFinalizationPending}
                 busy={busy || loadingEdit}
@@ -554,6 +580,32 @@ export function InvoiceDetailPage() {
             overdue={overdue}
             archived={Boolean(invoice.archivedAt)}
           />
+        </div>
+      )}
+
+      {checkingReminder && (
+        <div className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <div role="alert">
+            <h2 className="font-semibold">Rappel à vérifier</h2>
+            <p>Les rappels sont bloqués jusqu’à la relecture de la facture.</p>
+          </div>
+          <Button disabled={loading} onClick={refreshInvoice}>Actualiser la facture</Button>
+        </div>
+      )}
+
+      {!checkingReminder && invoice?.pendingReminder && invoice.id === id && (
+        <div className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft px-4 py-3 text-fg">
+          <div role="alert">
+            <h2 className="font-semibold">Rappel à vérifier</h2>
+            <p className="text-sm">
+              Tentative commencée le {new Date(invoice.pendingReminder.startedAt).toLocaleString('fr-CA')}.
+              {' '}Un envoi peut être en cours ou avoir été accepté par le relais.
+              Vérifiez la tentative avec votre équipe avant d’autoriser un nouveau rappel.
+            </p>
+          </div>
+          <Button disabled={emailActionsDisabled} onClick={() => void verifyReminder()}>
+            Vérifier la tentative
+          </Button>
         </div>
       )}
 
@@ -851,7 +903,12 @@ export function InvoiceDetailPage() {
               mode={sendModal.mode}
               invoice={invoice}
               onClose={() => setSendModal((s) => ({ ...s, open: false }))}
-              onSendFailed={load}
+              reminderUnavailable={checkingReminder}
+              onSendFailed={() => {
+                if (sendModal.mode === 'send') return load();
+                setReminderCheckId(invoice.id);
+                refreshInvoice();
+              }}
               onSent={() => {
                 notify(sendModal.mode === 'send' ? 'Facture envoyée par courriel' : 'Rappel envoyé', 'success');
                 void load();

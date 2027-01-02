@@ -21,6 +21,7 @@ interface InvoiceActionsMenuProps {
   editDisabled?: boolean;
   canSend: boolean;
   emailActionsDisabled: boolean;
+  reminderUnavailable?: boolean;
   onRecordPayment: () => void;
   onCancelInvoice: () => void;
   onEdit: () => void;
@@ -68,6 +69,7 @@ export function InvoiceActionsMenu({
   editDisabled,
   canSend,
   emailActionsDisabled,
+  reminderUnavailable,
   onRecordPayment,
   onCancelInvoice,
   onEdit,
@@ -145,7 +147,7 @@ export function InvoiceActionsMenu({
           )}
           {invoice.status === 'ENVOYEE' && (
             <>
-              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled}>
+              <MenuItem onClick={run(onRemind)} icon={Bell} disabled={emailActionsDisabled || reminderUnavailable || !!invoice.pendingReminder}>
                 Envoyer un rappel
               </MenuItem>
               <MenuItem onClick={run(onRecordPayment)} icon={BadgeCheck}>

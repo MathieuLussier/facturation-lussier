@@ -24,6 +24,9 @@ GRANT UPDATE (
   "acceptedAttemptOrder", "acceptedAt", "acceptedRecipients", "acceptedSubject", "firstSendDueDate",
   "resendTotalCents", "resendPreviousDueDate", "resendTermDays", "resendDueDate"
 ) ON public.invoice_email_reservations TO facturation_prod_app;
+-- Le serveur date le début. Seule la vérification peut être renseignée ensuite.
+GRANT SELECT, DELETE, INSERT (id, "invoiceId"), UPDATE ("verifiedAt", "verifiedById")
+  ON public.invoice_reminder_checks TO facturation_prod_app;
 GRANT USAGE ON SEQUENCE invoice_email_attempt_order_seq TO facturation_prod_app;
 GRANT USAGE ON SEQUENCE invoices_number_seq TO facturation_prod_app;
 COMMIT;

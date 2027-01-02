@@ -293,7 +293,11 @@ function InvoiceRow({
               </Button>
             </>
           )}
-          {showReminder && (
+          {inv.pendingReminder ? (
+            <Button variant="secondary" size="sm" onClick={() => onRowClick(inv.id)}>
+              Rappel à vérifier
+            </Button>
+          ) : showReminder && (
             <Button variant="secondary" size="sm" onClick={() => onSendReminder(inv)}>
               <Bell className="h-3.5 w-3.5" aria-hidden="true" />
               Rappel

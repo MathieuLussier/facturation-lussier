@@ -90,6 +90,18 @@ export function isReminderTraceUnconfirmed(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'INVOICE_REMINDER_TRACE_UNCONFIRMED';
 }
 
+export function reminderNeedsCheck(error: unknown): boolean {
+  return isReminderTraceUnconfirmed(error) || (error instanceof ApiError && (
+    error.code === 'INVOICE_REMINDER_ACCEPTANCE_UNCONFIRMED' ||
+    error.code === 'INVOICE_REMINDER_BLOCKED'
+  ));
+}
+
+// Une réponse perdue ou un refus suivi d’un échec SQL peut laisser la garde ouverte.
+export function reminderNeedsReread(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status >= 500 || reminderNeedsCheck(error);
+}
+
 export function invoiceSendError(error: unknown): string {
   if (error instanceof ApiNetworkError) {
     return 'Connexion réseau indisponible. Rétablissez-la et vérifiez l’état de l’envoi avant de réessayer.';
@@ -103,11 +115,17 @@ export function invoiceSendError(error: unknown): string {
       case 404:
         return 'Facture introuvable. Revenez à la liste des factures.';
       case 409:
+        if (error.code === 'INVOICE_REMINDER_BLOCKED') {
+          return 'Rappel à vérifier. Consultez la fiche avant tout nouvel envoi.';
+        }
         if (isFirstSendDraftStale(error)) {
           return 'Le brouillon a changé. Aucun courriel envoyé. Vérifiez le récapitulatif actualisé et le message.';
         }
         return 'Le courriel ne peut pas être envoyé. Vérifiez l’état de la facture.';
       case 503:
+        if (error.code === 'INVOICE_REMINDER_NOT_ATTEMPTED') {
+          return 'Protection du rappel indisponible. Aucun rappel envoyé.';
+        }
         if (isReminderTraceUnconfirmed(error)) {
           return 'Rappel accepté par le relais. Enregistrement à vérifier. Ne le renvoyez pas avant vérification.';
         }

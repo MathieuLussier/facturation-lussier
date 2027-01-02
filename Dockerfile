@@ -1,5 +1,5 @@
 FROM node:24-bookworm-slim AS node-base
-RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates util-linux \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
@@ -49,6 +49,8 @@ WORKDIR /app/apps/api
 COPY --from=build --chown=node:node /app/apps/api/dist/ dist/
 RUN mkdir storage uploads && chown node:node storage uploads
 USER node
+# Le verrou du rappel doit fonctionner avec le compte de l’API.
+RUN /usr/bin/flock -n 3 3<storage
 EXPOSE 4001
 CMD ["node", "dist/main.js"]
 

@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { firstPageTextRows } from './test/pdf-text';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -1848,11 +1851,327 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         });
         expect(sendMail).toHaveBeenCalledTimes(1);
         expect(write).toHaveBeenCalledTimes(1);
-        expect(await read()).toEqual({
+        const { pendingReminder, ...current } = await read();
+        expect(current).toEqual({
           ...before,
           lastReminderSentAt: failure === 'après SQL' ? t2 : before.lastReminderSentAt,
         });
+        if (failure === 'après SQL') {
+          // Le COMMIT a réussi : date et levée de la protection sont indissociables.
+          expect(pendingReminder).toBeUndefined();
+          return;
+        }
+        expect(pendingReminder).toEqual({ id: expect.any(String), startedAt: expect.any(String) });
+        await expect(remind()).rejects.toMatchObject({ status: 409 });
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        await mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+        expect(await read()).toEqual(before);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+        expect(await db.invoiceReminderCheck.findUnique({ where: { id: pendingReminder!.id } }))
+          .toMatchObject({ invoiceId, verifiedById: sender.id, verifiedAt: expect.any(Date) });
+
+        jest.setSystemTime(new Date('2030-01-09T17:00:00.000Z'));
+        await expect(remind()).resolves.toEqual({ sent: true });
+        expect(sendMail).toHaveBeenCalledTimes(2);
+        expect(await read()).toEqual({ ...before, lastReminderSentAt: new Date().toISOString() });
       },
+    );
+
+    it('préserve la vérification humaine quand la finalisation SQL reprend après une déconnexion', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear();
+      jest.setSystemTime(new Date(t2));
+
+      const audit = () =>
+        db.invoiceReminderCheck.findMany({
+          where: { invoiceId },
+          select: { id: true, verifiedAt: true, verifiedById: true },
+        });
+      let lateWrite: Promise<number> | undefined;
+      const verified = await db.$transaction(async (tx) => {
+        // Bloquer l’UPDATE de la facture sans empêcher l’insertion de la garde (clé étrangère).
+        const [blocker] = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pg_backend_pid() AS pid FROM "invoices" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE
+        `;
+        let blocked = false;
+        const service = interceptUpdate(async (execute) => {
+          // Seul le client perd la réponse. PostgreSQL poursuit la requête réelle.
+          lateWrite = Promise.resolve(execute());
+          for (let i = 0; i < 100; i++) {
+            const waiting = await db.$queryRaw<{ pid: number }[]>`
+              SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database() AND usename = current_user
+                AND wait_event_type = 'Lock' AND ${blocker.pid} = ANY(pg_blocking_pids(pid))
+                AND query LIKE '%SET "lastReminderSentAt"%'
+            `;
+            if (waiting.length === 1) {
+              blocked = true;
+              break;
+            }
+          }
+          throw new Error('Connexion interrompue');
+        });
+
+        await expect(remind(service)).rejects.toMatchObject({
+          status: 503,
+          response: { code: 'INVOICE_REMINDER_TRACE_UNCONFIRMED' },
+        });
+        expect(blocked).toBe(true);
+        const { pendingReminder, ...unchanged } = await read();
+        expect(unchanged).toEqual(t1);
+        const id = pendingReminder!.id;
+        await mailing.verifyReminder(invoiceId, id, sender.id);
+        const proof = await audit();
+        expect(proof).toEqual([{ id, verifiedAt: expect.any(Date), verifiedById: sender.id }]);
+        return proof;
+      });
+
+      const deleted = await lateWrite;
+      expect(await audit()).toEqual(verified);
+      expect(deleted).toBe(0);
+      expect(await read()).toEqual({ ...t1, lastReminderSentAt: t2 });
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
+    it('n’appelle pas le transport si la protection ne peut pas être enregistrée', async () => {
+      const before = await read();
+      let attemptId = '';
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async createMany({ args }) {
+              const data = Array.isArray(args.data) ? args.data[0] : args.data;
+              attemptId = data.id;
+              throw new Error('Écriture indisponible');
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+      // Ici seul le test sait que la création simulée ne sera jamais validée.
+      expect(attemptId).toBeTruthy();
+      await rm(`storage/reminder-locks/${attemptId}`);
+    });
+
+    it('permet de vérifier une garde validée après l’erreur client et une lecture négative', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear();
+      const writer = new PrismaClient();
+      let attemptId = '';
+      try {
+        // Le client perd la réponse, mais PostgreSQL ne valide la création
+        // qu’après le retour du service et la lecture sur une autre session.
+        await writer.$transaction(async (tx) => {
+          const client = db.$extends({
+            query: {
+              invoiceReminderCheck: {
+                async createMany({ args }) {
+                  const data = Array.isArray(args.data) ? args.data[0] : args.data;
+                  attemptId = data.id;
+                  await tx.invoiceReminderCheck.createMany(args);
+                  throw new Error('Connexion interrompue avant confirmation');
+                },
+              },
+            },
+          });
+          const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+          await expect(remind(service)).rejects.toMatchObject({
+            status: 503,
+            response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+          });
+          expect(await db.invoiceReminderCheck.findUnique({ where: { id: attemptId } })).toBeNull();
+          expect(sendMail).not.toHaveBeenCalled();
+        });
+      } finally {
+        await writer.$disconnect();
+      }
+
+      const { pendingReminder, ...unchanged } = await read();
+      expect(unchanged).toEqual(t1);
+      expect(pendingReminder?.id).toBe(attemptId);
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      await mailing.verifyReminder(invoiceId, attemptId, sender.id);
+      expect(await read()).toEqual(t1);
+      expect(sendMail).not.toHaveBeenCalled();
+      await expect(readFile(`storage/reminder-locks/${attemptId}`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('nettoie le témoin si PostgreSQL refuse la clé étrangère de la garde', async () => {
+      const before = await read();
+      let attemptId = '';
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async createMany({ args, query }) {
+              const data = Array.isArray(args.data) ? args.data[0] : args.data;
+              attemptId = data.id;
+              return query({ ...args, data: [{ ...data, invoiceId: randomUUID() }] });
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_NOT_ATTEMPTED' },
+      });
+      expect(attemptId).toBeTruthy();
+      await expect(readFile(`storage/reminder-locks/${attemptId}`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+    });
+
+    it('conserve le refus certain et la garde si sa libération SQL échoue', async () => {
+      await remind();
+      const t1 = await read();
+      sendMail.mockClear().mockRejectedValueOnce(smtpRejection());
+      const client = db.$extends({
+        query: {
+          invoiceReminderCheck: {
+            async deleteMany() {
+              throw new Error('Libération indisponible');
+            },
+          },
+        },
+      });
+      const service = new InvoiceMailingService({ client } as PrismaService, numbering);
+      await expect(remind(service)).rejects.toMatchObject({
+        status: 503,
+        response: { code: 'INVOICE_REMINDER_REJECTED' },
+      });
+      const { pendingReminder, ...unchanged } = await read();
+      expect(unchanged).toEqual(t1);
+      expect(pendingReminder).toBeDefined();
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      await mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+      expect(await read()).toEqual(t1);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
+    it('ne recrée pas un témoin absent pour autoriser la reprise', async () => {
+      const attempt = await db.invoiceReminderCheck.create({
+        data: { id: randomUUID(), invoiceId },
+      });
+      const before = await read();
+      await expect(mailing.verifyReminder(invoiceId, attempt.id, sender.id))
+        .rejects.toMatchObject({ status: 409 });
+      await expect(remind()).rejects.toMatchObject({ status: 409 });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(await read()).toEqual(before);
+    });
+
+    it('bloque une seconde instance et la vérification pendant le transport', async () => {
+      const entered = gate();
+      const release = gate();
+      const other = new PrismaClient();
+      const second = new InvoiceMailingService({ client: other } as PrismaService, numbering);
+      sendMail.mockImplementationOnce(async () => {
+        entered.open();
+        await release.waiting;
+        return { accepted: [firstEmail.to] };
+      });
+      const pending = remind();
+      try {
+        await entered.waiting;
+        const { pendingReminder } = await read();
+        expect(pendingReminder).toBeDefined();
+        await expect(second.verifyReminder(invoiceId, pendingReminder!.id, sender.id))
+          .rejects.toMatchObject({ status: 409 });
+        await expect(remind(second)).rejects.toMatchObject({ status: 409 });
+        expect((await read()).pendingReminder).toEqual(pendingReminder);
+        expect(sendMail).toHaveBeenCalledTimes(1);
+      } finally {
+        release.open();
+        await other.$disconnect();
+      }
+      await expect(pending).resolves.toEqual({ sent: true });
+      expect((await read()).pendingReminder).toBeUndefined();
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['acceptation', 'arrêt brutal', 'fin pendant le rendu concurrent'])(
+      'protège le transport dans un autre processus après perte de la session SQL (%s)',
+      async (end) => {
+        jest.useRealTimers();
+        await remind();
+        const t1 = await read();
+        sendMail.mockClear();
+        const child = fork(require.resolve('../../test/reminder-process'), [invoiceId], {
+          execArgv: ['--require', require.resolve('tsx/cjs')],
+        });
+        const exit = once(child, 'exit');
+        try {
+          expect(await Promise.race([once(child, 'message'), exit])).toEqual(['transport']);
+          const { pendingReminder } = await read();
+          const verify = () => mailing.verifyReminder(invoiceId, pendingReminder!.id, sender.id);
+          // Cibler uniquement le verrou de cette facture fictive dans la base de test.
+          expect(await db.$queryRaw`
+            SELECT pg_terminate_backend(l.pid, 5000) AS killed
+            FROM pg_locks l JOIN pg_stat_activity a ON l.pid = a.pid
+            WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+              AND a.datname = current_database() AND a.usename = current_user
+              AND (l.classid::bigint << 32 | l.objid::bigint)
+                  = hashtextextended(${'invoice-reminder:' + invoiceId}, 0)
+          `).toEqual([{ killed: true }]);
+          await expect(verify()).rejects.toMatchObject({ status: 409 });
+          if (end === 'fin pendant le rendu concurrent') {
+            // Si B entre dans le rendu, laisser A terminer et supprimer sa garde
+            // avant que B tente l’insertion unique. B doit être bloqué bien avant.
+            const generate = jest.fn(async () => {
+              child.send('accepter');
+              expect(await exit).toEqual([0, null]);
+              return Buffer.from('PDF concurrent');
+            });
+            const concurrentPdf = { generate } as unknown as InvoicePdfService;
+            await expect(
+              mailing.sendReminder(invoiceId, firstEmail, concurrentPdf, issuer, mail),
+            ).rejects.toMatchObject({
+              status: 409,
+              response: { code: 'INVOICE_REMINDER_BLOCKED' },
+            });
+            expect(generate).not.toHaveBeenCalled();
+          } else {
+            await expect(remind()).rejects.toMatchObject({ status: 409 });
+          }
+          expect(await read()).toEqual({ ...t1, pendingReminder });
+          expect(sendMail).not.toHaveBeenCalled();
+
+          if (end === 'arrêt brutal') {
+            child.kill('SIGKILL');
+            expect(await exit).toEqual([null, 'SIGKILL']);
+            await expect(remind()).rejects.toMatchObject({ status: 409 });
+            await verify();
+            expect(await read()).toEqual(t1);
+          } else {
+            const resume = Date.now();
+            child.send('accepter');
+            expect(await exit).toEqual([0, null]);
+            const after = await read();
+            expect(Date.parse(after.lastReminderSentAt!)).toBeGreaterThanOrEqual(resume);
+            expect(after).toEqual({ ...t1, lastReminderSentAt: after.lastReminderSentAt });
+            await expect(verify()).rejects.toMatchObject({ status: 409 });
+          }
+          expect(sendMail).not.toHaveBeenCalled();
+          await expect(remind()).resolves.toEqual({ sent: true });
+          expect(sendMail).toHaveBeenCalledTimes(1);
+        } finally {
+          if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+          await exit;
+        }
+      },
+      15000,
     );
 
     describe.each(['UTC', 'America/Toronto'])('en session SQL %s', (zone) => {
@@ -1896,7 +2215,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         const started = gate();
         const resume = gate();
         const latest = '2026-11-01T06:05:00.000Z';
-        jest.setSystemTime(new Date('2026-11-01T05:55:00Z'));
+        jest.setSystemTime(new Date(latest));
         const delayed = remindInZone(async () => {
           started.open();
           await resume.waiting;
@@ -1904,13 +2223,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         try {
           await started.waiting;
           expect(await read()).toEqual(before);
-          jest.setSystemTime(new Date(latest));
-          await expect(remindInZone()).resolves.toEqual({ sent: true });
-          expect((await read()).lastReminderSentAt).toBe(latest);
+          // Le second transport est désormais exclu tant que le premier écrit.
+          await expect(remindInZone()).rejects.toMatchObject({ status: 409 });
+          expect(sendMail).toHaveBeenCalledTimes(1);
         } finally {
           resume.open();
-          await delayed;
+          await expect(delayed).resolves.toEqual({ sent: true });
         }
+        expect((await read()).lastReminderSentAt).toBe(latest);
+        // Une autre instance peut avoir une horloge antérieure au succès enregistré.
+        jest.setSystemTime(new Date('2026-11-01T05:55:00Z'));
+        await expect(remindInZone()).resolves.toEqual({ sent: true });
         expect(sendMail).toHaveBeenCalledTimes(2);
         expect(await read()).toEqual({ ...before, lastReminderSentAt: latest });
       });
@@ -1967,6 +2290,7 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
         .mockRejectedValueOnce(
           Object.assign(new Error(simulatedSmtpError), { code: 'ESOCKET', responseCode: 550 }),
         );
+      let previous: string | undefined;
       for (let i = 0; i < 2; i++) {
         await expect(remind()).rejects.toMatchObject({
           status: 503,
@@ -1976,6 +2300,17 @@ describe('Trace d’envoi de facture (PostgreSQL)', () => {
               'Acceptation du rappel par le relais non confirmée. Vérifiez avant de réessayer.',
           },
         });
+        const { pendingReminder, ...unchanged } = await read();
+        expect(unchanged).toEqual(resent);
+        expect(pendingReminder).toBeDefined();
+        if (previous) {
+          await expect(controller.verifyReminder(invoiceId, previous, sender))
+            .rejects.toMatchObject({ status: 409 });
+          expect((await read()).pendingReminder).toEqual(pendingReminder);
+        }
+        await expect(remind()).rejects.toMatchObject({ status: 409 });
+        previous = pendingReminder!.id;
+        await controller.verifyReminder(invoiceId, previous, sender);
         expect(await read()).toEqual(resent);
       }
       expect(sendMail).toHaveBeenCalledTimes(6);

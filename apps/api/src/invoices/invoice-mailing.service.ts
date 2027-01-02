@@ -33,6 +33,12 @@ import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceNumberingService, type InvoiceNumber } from './invoice-numbering.service';
 import { INCLUDE_FULL, reminderRequiresResend, toInvoice } from './invoice-mappers';
 import { recordInvoiceStatusTransition, type InvoiceStatusActor } from './invoice-status-history';
+import {
+  reminderBlocked,
+  verifyReminderCheck,
+  withProtectedReminder,
+  withReminderLock,
+} from './reminder-check';
 import { firstSendDueDate } from './first-send-due-date';
 import { attachmentAbsPath } from './attachments/attachment-storage';
 
@@ -868,6 +874,10 @@ export class InvoiceMailingService {
     }
   }
 
+  verifyReminder(id: string, attemptId: string, actorId: string): Promise<void> {
+    return verifyReminderCheck(this.prisma.client, id, attemptId, actorId);
+  }
+
   /** Envoie un rappel de paiement (facture ENVOYEE uniquement ; sans changement de statut). */
   async sendReminder(
     id: string,
@@ -875,6 +885,19 @@ export class InvoiceMailingService {
     pdf: InvoicePdfService,
     issuerService: IssuerService,
     mail: MailService,
+  ): Promise<{ sent: boolean }> {
+    return withReminderLock(id, (pid) =>
+      this.deliverReminder(id, dto, pdf, issuerService, mail, pid),
+    );
+  }
+
+  private async deliverReminder(
+    id: string,
+    dto: SendInvoiceRequest,
+    pdf: InvoicePdfService,
+    issuerService: IssuerService,
+    mail: MailService,
+    lockPid: number,
   ): Promise<{ sent: boolean }> {
     const to = mail.resolveRecipient(dto.to);
     const invoice = await this.findInvoice(id);
@@ -892,27 +915,60 @@ export class InvoiceMailingService {
     if (error) throw new BadRequestException(error);
     const buffer = await pdf.generate(invoice, issuer);
 
-    // Une seule lecture PostgreSQL pour le solde et le dernier succès. Un renvoi
-    // accepté pendant le rendu peut les avoir alignés sur un autre montant.
+    return withProtectedReminder(this.prisma.client, id, (attemptId) =>
+      this.submitReminder(
+        id,
+        attemptId,
+        lockPid,
+        dto.expectedReminderTotalCents,
+        invoice.totalCents,
+        () =>
+          mail.sendInvoiceEmail({
+            to,
+            subject: dto.subject,
+            body,
+            pdfBuffer: buffer,
+            attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
+            extraAttachments,
+          }),
+      ),
+    );
+  }
+
+  private async submitReminder(
+    id: string,
+    attemptId: string,
+    lockPid: number,
+    expectedTotal: number | undefined,
+    preparedTotal: number,
+    deliver: () => Promise<string[]>,
+  ): Promise<{ sent: boolean }> {
+    const db = this.prisma.client;
+    const release = () =>
+      db.invoiceReminderCheck.deleteMany({ where: { id: attemptId, invoiceId: id, verifiedAt: null } });
+
+    // Dernière lecture APRÈS la protection : paiement ou correction pendant le rendu.
     // Une modification reste possible entre cette lecture et la remise SMTP.
-    const [current] = await this.prisma.client.$queryRaw<ReminderState[]>`
-      SELECT i."status", i."totalCents", i."paidAt", i."paymentMethod", t."lastSuccessTotalCents"
-      FROM "invoices" i
-      LEFT JOIN "invoice_email_traces" t ON t."invoiceId" = i."id"
-      WHERE i."id" = ${id}
-    `;
-    if (!current) throw new NotFoundException('Facture introuvable');
-    // Le premier succès peut dater du rendu. Vérifier alors le texte et le PDF.
-    assertReminderEligible(current, dto.expectedReminderTotalCents, invoice.totalCents);
     try {
-      await mail.sendInvoiceEmail({
-        to,
-        subject: dto.subject,
-        body,
-        pdfBuffer: buffer,
-        attachmentName: `facture-${invoice.reference ?? invoice.number}.pdf`,
-        extraAttachments,
-      });
+      const [current] = await db.$queryRaw<ReminderState[]>`
+        SELECT i."status", i."totalCents", i."paidAt", i."paymentMethod", t."lastSuccessTotalCents"
+        FROM "invoices" i
+        JOIN "invoice_reminder_checks" c ON c."invoiceId" = i."id"
+        LEFT JOIN "invoice_email_traces" t ON t."invoiceId" = i."id"
+        WHERE i."id" = ${id} AND c."id" = ${attemptId}::uuid AND c."verifiedAt" IS NULL
+          AND EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE pid = ${lockPid} AND locktype = 'advisory' AND granted
+          )
+      `;
+      if (!current) throw reminderBlocked();
+      assertReminderEligible(current, expectedTotal, preparedTotal);
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    try {
+      await deliver();
     } catch (error) {
       if (error instanceof InvoiceEmailUnconfirmedException) {
         throw new ServiceUnavailableException({
@@ -923,20 +979,34 @@ export class InvoiceMailingService {
         });
       }
       if (!(error instanceof InvoiceEmailRejectedException)) throw error;
+      try {
+        await release();
+      } catch {
+        // Le refus est certain, mais le blocage peut subsister si la base est indisponible.
+        this.logger.warn(`Libération du rappel refusé non confirmée pour la facture ${id}.`);
+      }
       throw new ServiceUnavailableException({
         statusCode: 503,
         code: 'INVOICE_REMINDER_REJECTED',
         message: 'Le relais a refusé le rappel. Vérifiez le destinataire avant de réessayer.',
       });
     }
-    // Deux rappels acceptés peuvent être enregistrés dans l’ordre inverse.
+    // Date et levée du blocage sont atomiques dans PostgreSQL seulement.
+    // GREATEST conserve aussi la date la plus récente si les horloges divergent.
     // Ne pas modifier updatedAt, qui sert au contrôle des éditions de la facture.
     const acceptedAt = new Date();
     try {
       const saved = await this.prisma.client.$executeRaw`
-        UPDATE "invoices"
-        SET "lastReminderSentAt" = GREATEST("lastReminderSentAt", ${emailTimestamp(acceptedAt)})
-        WHERE "id" = ${id}
+        WITH saved AS (
+          UPDATE "invoices" i
+          SET "lastReminderSentAt" = GREATEST(i."lastReminderSentAt", ${emailTimestamp(acceptedAt)})
+          FROM "invoice_reminder_checks" c
+          WHERE i."id" = ${id} AND c."invoiceId" = i."id"
+            AND c."id" = ${attemptId}::uuid AND c."verifiedAt" IS NULL
+          RETURNING c."id"
+        )
+        DELETE FROM "invoice_reminder_checks"
+        WHERE "id" IN (SELECT "id" FROM saved) AND "verifiedAt" IS NULL
       `;
       if (saved === 1) return { sent: true };
     } catch {

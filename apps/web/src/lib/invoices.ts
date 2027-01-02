@@ -55,7 +55,7 @@ export function getInvoiceStats(): Promise<InvoiceStats> {
 }
 
 export function listInvoices(params: ListInvoicesParams = {}): Promise<Paginated<Invoice>> {
-  return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`);
+  return apiFetch<Paginated<Invoice>>(`/invoices${buildInvoicesQuery(params)}`, { cache: 'no-store' });
 }
 
 const invoiceStatuses: readonly InvoiceStatus[] = ['BROUILLON', 'ENVOYEE', 'PAYEE', 'ANNULEE'];
@@ -224,6 +224,10 @@ export function sendInvoice(id: string, data: SendInvoiceRequest): Promise<SendI
 
 export function finalizeInvoiceResend(id: string): Promise<void> {
   return apiFetch<void>(`/invoices/${id}/finalize-resend`, { method: 'POST' });
+}
+
+export function verifyInvoiceReminder(id: string, attemptId: string): Promise<void> {
+  return apiFetch<void>(`/invoices/${id}/reminders/${attemptId}/verify`, { method: 'POST' });
 }
 
 /** Envoie un rappel de paiement par courriel (facture ENVOYEE). */

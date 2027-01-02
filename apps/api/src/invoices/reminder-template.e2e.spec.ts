@@ -8,6 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../app.module';
 import { MailService, type SendMailOptions } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { withProtectedReminder } from './reminder-check';
 import { firstPageTextRows } from './test/pdf-text';
 
 it('réserve le modèle à l’admin et permet au membre de corriger un rappel incomplet', async () => {
@@ -102,6 +103,22 @@ it('réserve le modèle à l’admin et permet au membre de corriger un rappel i
           expect(await client.issuerProfile.findFirst()).toMatchObject(template);
           const saved = await client.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
           expect(saved).toEqual({ ...invoice, lastReminderSentAt: expect.any(Date) });
+
+          // Après interruption, les mêmes droits suffisent pour vérifier sans envoyer.
+          await expect(
+            withProtectedReminder(client, invoice.id, async () => {
+              throw new Error('Interruption fictive');
+            }),
+          ).rejects.toThrow('Interruption fictive');
+          const attempt = await client.invoiceReminderCheck.findFirstOrThrow({
+            where: { invoiceId: invoice.id, verifiedAt: null },
+          });
+          const verify = `/invoices/${invoice.id}/reminders/${attempt.id}/verify`;
+          await api.post(verify).expect(401);
+          await api.post(verify).set('Authorization', member).expect(204);
+          await api.post(verify).set('Authorization', admin).expect(409);
+          expect(delivery).toHaveBeenCalledTimes(1);
+          expect(await client.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).toEqual(saved);
         } finally {
           await app.close();
         }
